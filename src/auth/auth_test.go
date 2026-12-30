@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -81,6 +82,16 @@ func TestHashIsStrongArgon2id(t *testing.T) {
 	}
 	if matches(stored, password+"x") {
 		t.Error("a wrong password matches")
+	}
+}
+
+// Go keeps free memory for minutes, and a hash uses 64 MB.
+func TestHashGivesTheMemoryBack(t *testing.T) {
+	hash(password, nil)
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	if kept := (m.HeapSys - m.HeapReleased) >> 20; kept > 20 {
+		t.Errorf("the program keeps %d MB after a hash, want 20 MB or less", kept)
 	}
 }
 

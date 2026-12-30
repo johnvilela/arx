@@ -18,6 +18,19 @@ const schema = `
 		email TEXT NOT NULL,
 		password TEXT NOT NULL -- Argon2id hash
 	) STRICT;
+	CREATE TABLE IF NOT EXISTS sessions (
+		token BLOB PRIMARY KEY, -- SHA-256 of the token in the cookie
+		expires_at INTEGER NOT NULL
+	) STRICT, WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS login_failures (
+		ip TEXT NOT NULL,
+		at INTEGER NOT NULL
+	) STRICT;
+	-- A new password must end the sessions of the old one in the same step.
+	CREATE TRIGGER IF NOT EXISTS admin_changed AFTER UPDATE ON admin BEGIN
+		DELETE FROM sessions;
+		DELETE FROM login_failures;
+	END;
 `
 
 // Open opens the database at path and creates it when it does not exist.

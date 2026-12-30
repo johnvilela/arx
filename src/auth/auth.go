@@ -1,4 +1,4 @@
-// Package auth keeps the admin of arx.
+// Package auth keeps the admin of arx and the sessions.
 package auth
 
 import (
@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -18,7 +20,10 @@ import (
 )
 
 // Auth reads and changes the admin in the database.
-type Auth struct{ db *sql.DB }
+type Auth struct {
+	db    *sql.DB
+	login sync.Mutex
+}
 
 func New(db *sql.DB) *Auth { return &Auth{db: db} }
 
@@ -55,7 +60,8 @@ func CheckPassword(password string) error {
 	return nil
 }
 
-// SetAdmin creates the admin, or replaces it. Arx has only one.
+// SetAdmin creates the admin, or replaces it and ends its sessions. Arx has
+// only one admin.
 func (a *Auth) SetAdmin(ctx context.Context, email, password string) error {
 	if err := errors.Join(CheckEmail(email), CheckPassword(password)); err != nil {
 		return err
@@ -80,6 +86,7 @@ func (a *Auth) HasAdmin(ctx context.Context) (has bool, err error) {
 func hash(password string, salt []byte) string {
 	const memory, passes, threads = 64 * 1024, 3, 4
 	key := argon2.IDKey([]byte(password), salt, passes, memory, threads, 32)
+	debug.FreeOSMemory() // Without this, arx keeps the memory for minutes.
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, memory, passes, threads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
 }

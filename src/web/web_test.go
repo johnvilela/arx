@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"arx/src/auth"
 	"arx/src/storage"
 )
 
@@ -21,14 +23,45 @@ func openDB(t *testing.T) *sql.DB {
 	return db
 }
 
-func request(db *sql.DB, method, path string) *httptest.ResponseRecorder {
+const (
+	email    = "admin@example.com"
+	password = "Corr3ct-horse"
+)
+
+func send(db *sql.DB, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	NewServer(db).Handler.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+	NewServer(db).Handler.ServeHTTP(rec, req)
 	return rec
+}
+
+func request(db *sql.DB, method, path string) *httptest.ResponseRecorder {
+	return send(db, httptest.NewRequest(method, path, nil))
+}
+
+func loginRequest(email, password string) *http.Request {
+	form := url.Values{"email": {email}, "password": {password}}
+	req := httptest.NewRequest("POST", "/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return req
+}
+
+// login creates the admin and returns the cookie of a new session.
+func login(t *testing.T, db *sql.DB) *http.Cookie {
+	t.Helper()
+	if err := auth.New(db).SetAdmin(t.Context(), email, password); err != nil {
+		t.Fatal(err)
+	}
+	rec := send(db, loginRequest(email, password))
+	cookies := rec.Result().Cookies()
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || len(cookies) != 1 {
+		t.Fatalf("login = %d, %v, want a redirect to / with one cookie", rec.Code, rec.Header())
+	}
+	return cookies[0]
 }
 
 func TestRoutes(t *testing.T) {
 	db := openDB(t)
+	cookie := login(t, db)
 	for _, tc := range []struct {
 		method, path string
 		status       int
@@ -36,13 +69,16 @@ func TestRoutes(t *testing.T) {
 		body         string
 	}{
 		{"GET", "/", 200, "text/html", "Hello, world"},
+		{"GET", "/login", 200, "text/html", "Log in"},
 		{"GET", "/style.css", 200, "text/css", "body"},
 		{"GET", "/healthz", 200, "text/plain", "ok"},
 		{"GET", "/missing", 404, "text/plain", ""},
 		{"POST", "/", 405, "text/plain", ""},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			rec := request(db, tc.method, tc.path)
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.AddCookie(cookie)
+			rec := send(db, req)
 			if rec.Code != tc.status {
 				t.Errorf("status = %d, want %d", rec.Code, tc.status)
 			}
@@ -54,6 +90,130 @@ func TestRoutes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEveryPageNeedsASessionUnlessItIsPublic(t *testing.T) {
+	db := openDB(t)
+	for _, path := range []string{"/login", "/style.css", "/healthz"} {
+		if rec := request(db, "GET", path); rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", path, rec.Code)
+		}
+	}
+	for _, target := range []string{"GET /", "POST /", "POST /logout", "GET /missing", "DELETE /login", "GET /login/x"} {
+		method, path, _ := strings.Cut(target, " ")
+		for _, cookie := range []string{"", "arx_session=", "arx_session=x"} {
+			req := httptest.NewRequest(method, path, nil)
+			req.Header.Set("Cookie", cookie)
+			rec := send(db, req)
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+				t.Errorf("%s with cookie %q = %d, want a redirect to /login", target, cookie, rec.Code)
+			}
+		}
+	}
+}
+
+func TestSessionCookieIsSafe(t *testing.T) {
+	cookie := login(t, openDB(t))
+	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" || cookie.Domain != "" {
+		t.Errorf("cookie = %v, want HttpOnly, Secure, SameSite=Strict, Path=/ and no domain", cookie)
+	}
+	if cookie.MaxAge != 86400 {
+		t.Errorf("max age = %d, want 24 hours", cookie.MaxAge)
+	}
+}
+
+func TestLoginShowsTheProblem(t *testing.T) {
+	db := openDB(t)
+	login(t, db)
+	const evil = `"><script>alert(1)</script>`
+	for i := range 6 {
+		rec := send(db, loginRequest(evil, password))
+		status, message := http.StatusUnauthorized, "The email or the password is wrong."
+		if i == 5 {
+			status, message = http.StatusTooManyRequests, "Too many attempts. Try again in 15 minutes."
+		}
+		if rec.Code != status || !strings.Contains(rec.Body.String(), message) {
+			t.Errorf("attempt %d = %d, want %d and %q", i+1, rec.Code, status, message)
+		}
+		if strings.Contains(rec.Body.String(), "<script>") || strings.Contains(rec.Body.String(), password) {
+			t.Error("the page contains the script or the password from the request")
+		}
+		if len(rec.Result().Cookies()) != 0 {
+			t.Error("a failed login has a cookie")
+		}
+	}
+}
+
+func TestLoginRefusesABigForm(t *testing.T) {
+	db := openDB(t)
+	login(t, db)
+	if rec := send(db, loginRequest(email, strings.Repeat("a", 1<<20))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("status = %d, want 413", rec.Code)
+	}
+}
+
+func TestLoginRefusesABrokenForm(t *testing.T) {
+	req := httptest.NewRequest("POST", "/login", strings.NewReader("email=%zz"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if rec := send(openDB(t), req); rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestRequestsFromOtherSitesAreRefused(t *testing.T) {
+	db := openDB(t)
+	cookie := login(t, db)
+	logout := httptest.NewRequest("POST", "/logout", nil)
+	logout.AddCookie(cookie)
+	for _, req := range []*http.Request{loginRequest(email, password), logout} {
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		if rec := send(db, req); rec.Code != http.StatusForbidden {
+			t.Errorf("%s = %d, want 403", req.URL, rec.Code)
+		}
+	}
+}
+
+func TestLogoutEndsTheSession(t *testing.T) {
+	db := openDB(t)
+	cookie := login(t, db)
+	req := httptest.NewRequest("POST", "/logout", nil)
+	req.AddCookie(cookie)
+	rec := send(db, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Errorf("logout = %d, want a redirect to /login", rec.Code)
+	}
+	if cookies := rec.Result().Cookies(); len(cookies) != 1 || cookies[0].MaxAge >= 0 {
+		t.Errorf("cookies = %v, want one that deletes the session", cookies)
+	}
+	req = httptest.NewRequest("GET", "/", nil)
+	req.AddCookie(cookie)
+	if rec := send(db, req); rec.Code != http.StatusSeeOther {
+		t.Errorf("GET / with the old cookie = %d, want 303", rec.Code)
+	}
+}
+
+func TestDatabaseErrorsAreHidden(t *testing.T) {
+	db := openDB(t)
+	cookie := login(t, db)
+	// The session is valid, but the logout cannot delete it.
+	if _, err := db.Exec("CREATE TRIGGER a BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'sql secret'); END"); err != nil {
+		t.Fatal(err)
+	}
+	logout := httptest.NewRequest("POST", "/logout", nil)
+	logout.AddCookie(cookie)
+	check := func(req *http.Request) {
+		t.Helper()
+		rec := send(db, req)
+		if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "sql") {
+			t.Errorf("%s = %d %q, want 500 without details", req.URL, rec.Code, rec.Body)
+		}
+	}
+	check(logout)
+	db.Close()
+	home := httptest.NewRequest("GET", "/", nil)
+	home.AddCookie(cookie)
+	check(home)
+	check(loginRequest(email, password))
 }
 
 func TestHealthFailsWithoutDatabase(t *testing.T) {
@@ -76,6 +236,7 @@ func TestSecurityHeadersAreInEveryResponse(t *testing.T) {
 			"Content-Security-Policy": "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 			"X-Content-Type-Options":  "nosniff",
 			"Referrer-Policy":         "no-referrer",
+			"Cache-Control":           "no-store",
 		} {
 			if got := header.Get(name); got != want {
 				t.Errorf("%s: %s = %q, want %q", path, name, got, want)
