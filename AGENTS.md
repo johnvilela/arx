@@ -1,0 +1,32 @@
+# Arx
+
+Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one Linux VPS and deploys and manages apps from a simple and beautiful web page. Light means fewer features, never less safety: arx must be at least as safe as Dokploy.
+
+## Project rules
+
+- Use TDD for everything: write a failing test, see it fail for the expected reason, write the minimum code to pass, then refactor with green tests.
+- Keep 100% statement coverage: `make cover` must pass. Reach it with real failures (a closed database, a missing folder), not with mocks.
+- Prefer the Go standard library. Explain an essential dependency before you add it.
+- Write the smallest code that fully solves the task.
+- Keep project rules in this file; do not duplicate them as ai-memory pages.
+
+## Security
+
+- Deny by default. Every new route needs authentication, unless it is public on purpose and a test says so.
+- Listen on localhost by default. Never send credentials over plain HTTP on a public address.
+- Never put a secret in a log, an error response, a URL or the repository. Never store a password or a token as plain text.
+- Pass arguments to commands as a list. Never build a shell command from input.
+- Use placeholders in SQL. Never build a query from input.
+- Keep the Content-Security-Policy strict: no inline scripts or styles, and no files from other sites.
+- Test the attack too, not only the correct use.
+
+## Validation
+
+- `make -j check` runs the vet, format, race, coverage and vulnerability checks.
+- `make dev` runs arx with a development database. `make prod` builds `bin/arx`.
+
+## Commits
+
+- Write commit messages in the commitlint (Conventional Commits) pattern: `type(scope?): subject`, e.g. `feat: add login page`.
+- Never add a `Co-Authored-By` trailer, or any other attribution, for an AI agent.
+- `make setup` turns on the hook that checks these two rules. Never skip it with `--no-verify`.

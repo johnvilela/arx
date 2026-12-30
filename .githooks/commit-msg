@@ -1,0 +1,30 @@
+#!/bin/sh
+# Accept only Conventional Commits, without attribution to an AI agent.
+# 'make setup' turns this hook on.
+
+fail() {
+  echo "commit-msg: $1" >&2
+  exit 1
+}
+
+# Drop the diff that 'git commit --verbose' adds, and the comments.
+message=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1")
+header=$(printf '%s\n' "$message" | sed -n 1p)
+second=$(printf '%s\n' "$message" | sed -n 2p)
+
+if printf '%s\n' "$message" | grep -qiE '^co-authored-by:.*(claude|anthropic|codex|openai|chatgpt|copilot|gemini|cursor|opencode)|generated (with|by) .*(claude|codex|chatgpt|copilot|gemini|cursor|opencode)'; then
+  fail "remove the attribution to an AI agent"
+fi
+
+case $header in
+  "Merge "*) exit 0 ;;
+esac
+
+types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
+printf '%s\n' "$header" | LC_ALL=C grep -qE "^($types)(\([a-z0-9._/-]+\))?!?: [^A-Z[:space:]]" ||
+  fail "write the header as 'type(scope): subject', with a lower case subject. Types: $types"
+case $header in
+  *.) fail "remove the full stop at the end of the header" ;;
+esac
+[ "${#header}" -le 100 ] || fail "the header has more than 100 characters"
+[ -z "$second" ] || fail "leave a blank line after the header"
