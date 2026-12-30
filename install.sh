@@ -233,6 +233,18 @@ start_service() {
   }
 }
 
+# The user arx runs the command, so that the service can write the database.
+# The questions come from the terminal: the input of the script is the script.
+create_admin() {
+  set -- runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db "$binary" admin
+  if (: </dev/tty) 2>/dev/null; then
+    "$@" --if-missing </dev/tty && return
+  else
+    "$@" --if-missing </dev/null >/dev/null 2>&1 && return
+  fi
+  admin_command="sudo $*"
+}
+
 # The address that this SSH session uses, or the first one of the server.
 server_address() {
   address=$(echo "${SSH_CONNECTION:-}" | cut -d ' ' -f 3)
@@ -270,20 +282,28 @@ main() {
   step "Create the user arx" create_user
   step "Install the service" install_files
   step "Start arx" start_service
+  admin_command=""
+  create_admin
 
   if [ -n "$update" ]; then
     box "arx is up to date"
     echo "  Your data and your settings did not change."
     echo
-    return
+  else
+    box "arx is ready"
+    echo "  Only this server can open the page. On your computer, run:"
+    echo
+    echo "    ${bold}ssh -L 8080:127.0.0.1:8080 ${SUDO_USER:-root}@$(server_address)${reset}"
+    echo
+    echo "  Then open ${bold}http://127.0.0.1:8080${reset}"
+    echo
   fi
-  box "arx is ready"
-  echo "  Only this server can open the page. On your computer, run:"
-  echo
-  echo "    ${bold}ssh -L 8080:127.0.0.1:8080 ${SUDO_USER:-root}@$(server_address)${reset}"
-  echo
-  echo "  Then open ${bold}http://127.0.0.1:8080${reset}"
-  echo
+  if [ -n "$admin_command" ]; then
+    echo "  arx has no admin, so nobody can log in. Create it on this server:"
+    echo
+    echo "    ${bold}$admin_command${reset}"
+    echo
+  fi
 }
 
 # The last line starts everything: a download that stops halfway runs nothing.

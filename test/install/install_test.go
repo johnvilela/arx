@@ -5,6 +5,8 @@
 package install
 
 import (
+	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +75,47 @@ func (s server) fails(t *testing.T, script, message string) {
 	}
 }
 
+// inTerminal runs a script in a terminal. It types each answer after its
+// question is on the screen, and returns the screen.
+func (s server) inTerminal(t *testing.T, script string, dialog ...[2]string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", "-e", "TERM=xterm", "-e", "LANG=C.UTF-8", s.id, "script", "-qec", script, "/dev/null")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var screen []byte
+	seen := 0
+	for buffer := make([]byte, 4096); ; {
+		n, err := out.Read(buffer)
+		screen = append(screen, buffer[:n]...)
+		if len(dialog) > 0 {
+			if i := strings.Index(string(screen[seen:]), dialog[0][0]); i >= 0 {
+				seen += i + len(dialog[0][0])
+				time.Sleep(200 * time.Millisecond) // arx hides the password after the question
+				io.WriteString(in, dialog[0][1]+"\n")
+				dialog = dialog[1:]
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if err := cmd.Wait(); err != nil || len(dialog) > 0 {
+		t.Fatalf("%v, questions that did not come: %q\n%s", err, dialog, screen)
+	}
+	return string(screen)
+}
+
 // waitForBoot returns when systemd has started every service.
 func (s server) waitForBoot(t *testing.T) {
 	t.Helper()
@@ -112,9 +155,30 @@ func TestInstall(t *testing.T) {
 			s.ok(t, "rm -r /snap")
 			s.want(t, "ls /usr/local/bin/arx /etc/systemd/system/arx.service 2>/dev/null; id -u arx 2>/dev/null; command -v dockerd", "")
 
-			if out := s.ok(t, pipe); !strings.Contains(out, "ssh -L 8080:127.0.0.1:8080") {
-				t.Errorf("the output does not explain how to open the page:\n%s", out)
+			// Without a terminal nobody can answer, so the installer explains how to create the admin.
+			const newAdmin = "sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin"
+			if out := s.ok(t, pipe); !strings.Contains(out, "ssh -L 8080:127.0.0.1:8080") || !strings.Contains(out, newAdmin) {
+				t.Errorf("the output does not explain how to open the page and create the admin:\n%s", out)
 			}
+			const login = "curl -s -o /dev/null -w '%{http_code}' -d 'email=admin@example.com&password=Corr3ct-horse' http://127.0.0.1:8080/login"
+			s.want(t, login, "401")
+
+			s.ok(t, "systemctl stop arx") // like a new server
+			screen := s.inTerminal(t, pipe, [2]string{"Email: ", "admin@example.com"},
+				[2]string{"Password: ", "weak"}, [2]string{"Password: ", "Corr3ct-horse"}, [2]string{"Repeat the password: ", "Corr3ct-horse"})
+			if strings.Contains(screen, "Corr3ct-horse") {
+				t.Errorf("the screen shows the password:\n%s", screen)
+			}
+			if !strings.Contains(screen, "arx is ready") || strings.Contains(screen, newAdmin) {
+				t.Errorf("the screen does not end like a good install:\n%s", screen)
+			}
+			s.want(t, login, "303")
+			s.want(t, "ls -l /var/lib/arx | grep -v ^total | grep -vc 'arx arx'", "0")
+			session := s.ok(t, "curl -si -d 'email=admin@example.com&password=Corr3ct-horse' http://127.0.0.1:8080/login | grep -io 'arx_session=[A-Z0-9]*'")
+			home := func(port string) string {
+				return "curl -s -H 'Cookie: " + session + "' http://127.0.0.1:" + port + "/ | grep -o 'Log out'"
+			}
+			s.want(t, home("8080"), "Log out")
 			s.want(t, "systemctl is-active arx", "active")
 			s.want(t, "systemctl is-enabled arx", "enabled")
 			s.want(t, "curl -fsS http://127.0.0.1:8080/healthz", "ok")
@@ -153,7 +217,11 @@ func TestInstall(t *testing.T) {
 			// The installer starts a Docker that is installed and stopped.
 			s.ok(t, "systemctl disable --now docker.service docker.socket")
 			// In a terminal, the steps have a spinner and the cursor comes back.
-			out := docker(t, "exec", "-t", "-e", "TERM=xterm", "-e", "LANG=C.UTF-8", s.id, "sh", "-c", pipe)
+			// The admin exists, so there is no question.
+			out := s.inTerminal(t, pipe)
+			if strings.Contains(out, "Email") {
+				t.Errorf("an update asks for the admin:\n%s", out)
+			}
 			for _, want := range []string{"⠋", "✓", "╭", "\x1b[?25h"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("the output in a terminal does not contain %q:\n%q", want, out)
@@ -169,6 +237,7 @@ func TestInstall(t *testing.T) {
 			s.want(t, "ls /run/before-reboot 2>/dev/null", "")
 			s.want(t, "systemctl is-active arx docker", "active\nactive")
 			s.want(t, "curl -fsS http://127.0.0.1:9090/healthz; ls /var/lib/arx/keep", "ok\n/var/lib/arx/keep")
+			s.want(t, home("9090"), "Log out")
 
 			// The port of the new settings is in use.
 			s.ok(t, "systemctl stop arx && rm -r /etc/systemd/system/arx.service.d && printf '[Service]\\nEnvironment=ARX_DB=/var/lib/other.db ARX_ADDR=127.0.0.1:8080\\nExecStart=/usr/local/bin/arx\\n' > /etc/systemd/system/other.service && systemctl daemon-reload && systemctl start other && sleep 1 && curl -fsS http://127.0.0.1:8080/healthz")

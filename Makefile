@@ -11,6 +11,7 @@ setup:
 	git config core.hooksPath .githooks
 
 dev:
+	ARX_DB=arx-dev.db go run ./src admin --if-missing
 	ARX_DB=arx-dev.db go run ./src
 
 prod:
