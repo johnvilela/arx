@@ -6,7 +6,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 
 - Use TDD for everything: write a failing test, see it fail for the expected reason, write the minimum code to pass, then refactor with green tests.
 - Keep 100% statement coverage: `make cover` must pass. Reach it with real failures (a closed database, a missing folder), not with mocks.
-- Prefer the Go standard library. Explain an essential dependency before you add it.
+- Avoid external dependencies: each one adds attack surface. Use the Go standard library, then a module that is already in `go.sum`. Add a new one only when the alternative is less safe, such as our own cryptography, and explain it to the user.
 - Write the smallest code that fully solves the task.
 - Keep project rules in this file; do not duplicate them as ai-memory pages.
 
@@ -35,7 +35,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 
 ## Commits
 
-- Commit each small feature on its own as soon as it is done and `make -j check` passes. Do not mix features in one commit.
+- Commit each small feature on its own as soon as it is done and `make -j check` passes. Do not mix features in one commit. Push when the whole task is done. Never create a tag: a tag publishes a release.
 - Write commit messages in the commitlint (Conventional Commits) pattern: `type(scope?): subject`, e.g. `feat: add login page`.
 - Never add a `Co-Authored-By` trailer, or any other attribution, for an AI agent.
 - `make setup` turns on the hook that checks these two rules. Never skip it with `--no-verify`.
