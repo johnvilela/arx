@@ -32,7 +32,7 @@ vet:
 
 # Fail when a test fails or when one statement has no test.
 cover:
-	go test -race -coverprofile=cover.out ./...
+	go test -race -timeout 60s -coverprofile=cover.out ./...
 	@! grep ' 0$$' cover.out
 
 vuln:

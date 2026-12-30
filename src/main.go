@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -26,19 +27,28 @@ var exit = os.Exit
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Getenv, os.Stdout); err != nil {
+	if err := run(ctx, os.Args[1:], os.Getenv, os.Stdin, os.Stdout); err != nil {
 		log.Print(err)
 		exit(1)
 	}
 }
 
-// run serves arx until ctx is cancelled.
-func run(ctx context.Context, getenv func(string) string, out io.Writer) error {
+// run serves arx until ctx is cancelled, or runs the command in args.
+func run(ctx context.Context, args []string, getenv func(string) string, in *os.File, out io.Writer) error {
+	ifMissing := slices.Equal(args, []string{"admin", "--if-missing"})
+	isAdmin := ifMissing || slices.Equal(args, []string{"admin"})
+	if len(args) > 0 && !isAdmin {
+		return errors.New("usage: arx [admin [--if-missing]]")
+	}
+
 	db, err := storage.Open(cmp.Or(getenv("ARX_DB"), "arx.db"))
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
 	defer db.Close()
+	if isAdmin {
+		return admin(ctx, db, in, out, ifMissing)
+	}
 
 	engine, err := docker.Version(ctx, cmp.Or(getenv("ARX_DOCKER_SOCKET"), "/var/run/docker.sock"))
 	if err != nil {

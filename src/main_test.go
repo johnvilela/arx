@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func start(t *testing.T, values map[string]string) (string, func() error) {
 	out, in := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := run(ctx, env(settings), in)
+		err := run(ctx, nil, env(settings), nil, in)
 		in.Close()
 		done <- err
 	}()
@@ -138,6 +139,7 @@ func TestServeReturnsListenerError(t *testing.T) {
 
 func TestMainExitsWithOneOnError(t *testing.T) {
 	t.Setenv("ARX_DB", filepath.Join(t.TempDir(), "missing", "arx.db"))
+	os.Args = []string{"arx"}
 	code := 0
 	exit = func(c int) { code = c }
 	main()
