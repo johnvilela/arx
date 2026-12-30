@@ -15,6 +15,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 - Deny by default. Every new route needs authentication, unless it is public on purpose and a test says so.
 - Listen on localhost by default. Never send credentials over plain HTTP on a public address.
 - Never put a secret in a log, an error response, a URL or the repository. Never store a password or a token as plain text.
+- Access to Docker is root access to the server. Never pass input from a request to Docker without authentication and validation, and never expose the socket.
 - Pass arguments to commands as a list. Never build a shell command from input.
 - Use placeholders in SQL. Never build a query from input.
 - Keep the Content-Security-Policy strict: no inline scripts or styles, and no files from other sites.
@@ -22,11 +23,13 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 
 ## Validation
 
-- `make -j check` runs the vet, format, race, coverage and vulnerability checks.
+- `make -j check` runs the vet, format, race, coverage and vulnerability checks, and `make install-test`.
+- `make install-test` runs `install.sh` on real distributions in containers. It needs Docker. Keep `install.sh` in POSIX sh, without other downloads.
 - `make dev` runs arx with a development database. `make prod` builds `bin/arx`.
 
 ## Commits
 
+- Commit each small feature on its own as soon as it is done and `make -j check` passes. Do not mix features in one commit.
 - Write commit messages in the commitlint (Conventional Commits) pattern: `type(scope?): subject`, e.g. `feat: add login page`.
 - Never add a `Co-Authored-By` trailer, or any other attribution, for an AI agent.
 - `make setup` turns on the hook that checks these two rules. Never skip it with `--no-verify`.

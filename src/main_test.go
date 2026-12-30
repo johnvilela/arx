@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -16,25 +17,51 @@ func env(values map[string]string) func(string) string {
 	return func(name string) string { return values[name] }
 }
 
-func TestRunServesUntilCancelled(t *testing.T) {
+// fakeDocker answers like Docker Engine and returns its socket.
+func fakeDocker(t *testing.T) string {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"Components":[{"Name":"Engine","Version":"29.10.1"}]}`)
+	}))
+	return socket
+}
+
+// start calls run with a new database and a fake Docker. It returns the
+// first line of the output, and a function that stops run.
+func start(t *testing.T, values map[string]string) (string, func() error) {
+	t.Helper()
+	settings := map[string]string{
+		"ARX_DB":            filepath.Join(t.TempDir(), "arx.db"),
+		"ARX_DOCKER_SOCKET": fakeDocker(t),
+	}
+	maps.Copy(settings, values)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
 	out, in := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := run(ctx, env(map[string]string{
-			"ARX_ADDR": "127.0.0.1:0",
-			"ARX_DB":   filepath.Join(t.TempDir(), "arx.db"),
-		}), in)
+		err := run(ctx, env(settings), in)
 		in.Close()
 		done <- err
 	}()
-
-	line, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil {
-		t.Fatalf("no address was printed: %v", err)
+	line, _ := bufio.NewReader(out).ReadString('\n')
+	return line, func() error {
+		cancel()
+		return <-done
 	}
-	url := strings.TrimSpace(strings.TrimPrefix(line, "arx is listening on "))
+}
+
+func TestRunServesUntilCancelled(t *testing.T) {
+	line, stop := start(t, map[string]string{"ARX_ADDR": "127.0.0.1:0"})
+	url, ok := strings.CutSuffix(strings.TrimPrefix(line, "arx is listening on "), " with Docker Engine 29.10.1\n")
+	if !ok {
+		t.Errorf("output = %q, want the version of Docker Engine", line)
+	}
 	res, err := http.Get(url + "/healthz")
 	if err != nil {
 		t.Fatal(err)
@@ -43,42 +70,58 @@ func TestRunServesUntilCancelled(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", res.StatusCode)
 	}
-
-	cancel()
-	if err := <-done; err != nil {
+	if err := stop(); err != nil {
 		t.Errorf("run after cancel = %v, want nil", err)
 	}
 }
 
 func TestRunListensOnLocalhostByDefault(t *testing.T) {
-	t.Chdir(t.TempDir())
 	// The port is in use or free: the address is in the output or in the error.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var out strings.Builder
-	err := run(ctx, env(nil), &out)
-	text := out.String()
-	if err != nil {
-		text += err.Error()
+	line, stop := start(t, nil)
+	if err := stop(); err != nil {
+		line += err.Error()
 	}
-	if !strings.Contains(text, "127.0.0.1:8080") {
-		t.Errorf("output = %q, want the address 127.0.0.1:8080", text)
+	if !strings.Contains(line, "127.0.0.1:8080") {
+		t.Errorf("output = %q, want the address 127.0.0.1:8080", line)
 	}
 }
 
 func TestRunFailsOnBadSettings(t *testing.T) {
-	dir := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "missing", "file")
 	for name, values := range map[string]map[string]string{
-		"database": {"ARX_ADDR": "127.0.0.1:0", "ARX_DB": filepath.Join(dir, "missing", "arx.db")},
-		"address":  {"ARX_ADDR": "not an address", "ARX_DB": filepath.Join(dir, "arx.db")},
+		"open the database":        {"ARX_DB": missing},
+		"connect to Docker Engine": {"ARX_DOCKER_SOCKET": missing},
+		"listen":                   {"ARX_ADDR": "not an address"},
+		"tell systemd":             {"NOTIFY_SOCKET": missing},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			if err := run(ctx, env(values), io.Discard); err == nil {
-				t.Error("want an error")
+			settings := map[string]string{"ARX_ADDR": "127.0.0.1:0"}
+			maps.Copy(settings, values)
+			_, stop := start(t, settings)
+			if err := stop(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("error = %v, want %q", err, name)
 			}
 		})
+	}
+}
+
+func TestRunTellsSystemdWhenItIsReady(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "notify")
+	conn, err := net.ListenPacket("unixgram", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	_, stop := start(t, map[string]string{"ARX_ADDR": "127.0.0.1:0", "NOTIFY_SOCKET": socket})
+	message := make([]byte, 64)
+	n, _, err := conn.ReadFrom(message)
+	if got := string(message[:n]); got != "READY=1" {
+		t.Errorf("message = %q, %v, want READY=1", got, err)
+	}
+	if err := stop(); err != nil {
+		t.Error(err)
 	}
 }
 
