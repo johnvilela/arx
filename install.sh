@@ -178,6 +178,13 @@ Environment=ARX_DB=/var/lib/arx/arx.db
 Restart=on-failure
 RestartSec=5
 
+# arx comes before the apps when they compete for CPU, disk or memory: the
+# default weight is 100. When memory ends, Linux stops an app and not arx.
+CPUWeight=1000
+IOWeight=1000
+MemorySwapMax=0
+OOMScoreAdjust=-900
+
 User=arx
 Group=arx
 # Only this service can use Docker. The user arx is not in the group.

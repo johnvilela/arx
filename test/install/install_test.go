@@ -96,7 +96,7 @@ func TestInstall(t *testing.T) {
 				"--tmpfs=/run", "--tmpfs=/tmp",
 				"--stop-signal=SIGRTMIN+3", // systemd shuts down on this signal
 				// Docker Engine in the container needs a network and folders that are not on overlayfs.
-				"--cap-add=NET_ADMIN", "--tmpfs=/var/lib/docker", "--tmpfs=/var/lib/containerd", image)
+				"--cap-add=NET_ADMIN", "--cap-add=SYS_RESOURCE", "--tmpfs=/var/lib/docker", "--tmpfs=/var/lib/containerd", image)
 			s.waitForBoot(t)
 			s.ok(t, "cp -r /dist /release")
 
@@ -127,6 +127,11 @@ func TestInstall(t *testing.T) {
 			s.want(t, "stat -c '%U %a' /var/lib/arx", "arx 700")
 			s.want(t, "stat -c '%U %a' /var/lib/arx/arx.db", "arx 600")
 			s.want(t, "grep -E '^(CapEff|NoNewPrivs|Seccomp):' /proc/$(pidof arx)/status | tr -s '\\t\\n' ' '", "CapEff: 0000000000000000 NoNewPrivs: 1 Seccomp: 2")
+			// arx comes before the apps when the server has no free CPU, disk or memory.
+			s.want(t, "cat /proc/$(pidof arx)/oom_score_adj; cd /sys/fs/cgroup/system.slice/arx.service && cat cpu.weight memory.swap.max", "-900\n1000\n0")
+			// arx stays light. Raise a limit only for a good reason.
+			s.ok(t, "awk '/VmRSS/ { print; exit $2 > 20 * 1024 }' /proc/$(pidof arx)/status")
+			s.ok(t, "test $(stat -c %s /usr/local/bin/arx) -lt 15000000")
 			s.fails(t, "curl -sS -m 2 http://$(hostname -i | cut -d' ' -f1):8080/", "onnect")
 			s.want(t, "ls -A /tmp | grep -v -e systemd -e unix", "")
 

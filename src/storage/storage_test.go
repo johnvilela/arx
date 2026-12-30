@@ -3,6 +3,7 @@ package storage
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -30,6 +31,31 @@ func TestOpenSetsPragmas(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("the database is not at the given path: %v", err)
+	}
+}
+
+// To open a connection is much slower than a query.
+func TestOpenKeepsConnectionsUnderLoad(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "arx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var group sync.WaitGroup
+	for range 64 {
+		group.Go(func() {
+			for range 20 {
+				var one int
+				if err := db.QueryRow("SELECT 1").Scan(&one); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	group.Wait()
+	if closed := db.Stats().MaxIdleClosed; closed != 0 {
+		t.Errorf("%d connections were closed and opened again, want 0", closed)
 	}
 }
 

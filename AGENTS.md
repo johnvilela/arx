@@ -10,6 +10,12 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 - Write the smallest code that fully solves the task.
 - Keep project rules in this file; do not duplicate them as ai-memory pages.
 
+## Performance
+
+- Keep arx light: `make install-test` fails when it uses more than 20 MB of memory at rest or when the binary has more than 15 MB.
+- Do no work at rest: no polling when an event or a request can start the work.
+- Measure before and after an optimization. Do not keep one that has no measured effect.
+
 ## Security
 
 - Deny by default. Every new route needs authentication, unless it is public on purpose and a test says so.
