@@ -3,6 +3,7 @@ package web
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -83,7 +84,10 @@ func changeFailed(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, runner.ErrDocker):
 		code = http.StatusBadGateway
 	default:
-		internalError(w, errors.New("could not update the project database"))
+		// The log needs the reason. An error that comes here is of SQLite or
+		// of a file of arx: it has no value of the form and no secret. An
+		// error with one must be a refusal, which only the page shows.
+		internalError(w, fmt.Errorf("could not update the project database: %w", err))
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

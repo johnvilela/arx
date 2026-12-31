@@ -1,6 +1,8 @@
 package web
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -109,6 +111,53 @@ func TestProjectErrors(t *testing.T) {
 	post("project", 500)
 	if code, _ := s.send(httptest.NewRequest("GET", "/projects", nil)); code != 500 {
 		t.Fatal(code)
+	}
+}
+
+// The log of arx has the reason of a change that the database refused. It
+// has nothing that the admin typed, and nothing of a refusal: the page shows
+// a refusal.
+func TestFailedChangeLogsTheReasonWithoutTheForm(t *testing.T) {
+	s := shop(t)
+	s.jobs.Port = 8080
+	if _, err := s.db.Exec(`CREATE TRIGGER full_services BEFORE UPDATE ON services BEGIN SELECT RAISE(ABORT,'the disk is full'); END;
+		CREATE TRIGGER full_jobs BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT,'the disk is full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	save := func(ports string) *http.Request {
+		return form("/services/1", "action", "service", "id", "1", "project", "1", "name", "Private", "kind", "image",
+			"source", "ghcr.io/private/image:1", "env", "TOKEN=typed", "volumes", "private:/app", "ports", ports)
+	}
+	said := capture(t)
+	for name, req := range map[string]*http.Request{
+		"a Deploy click": form("/services/1/jobs", "action", "deploy"),
+		"a save":         save("8082:80"),
+		"a deletion":     form("/services/1/delete", "action", "delete-service", "id", "1"),
+	} {
+		said.Reset()
+		if code, body := s.send(req); code != http.StatusInternalServerError || body != "internal error\n" {
+			t.Errorf("%s = %d %q, want 500 without details", name, code, body)
+		}
+		got := said.String()
+		if !strings.Contains(got, "could not update the project database: constraint failed: the disk is full") {
+			t.Errorf("%s: the log = %q, want the reason", name, got)
+		}
+		for _, typed := range []string{"Private", "ghcr.io", "TOKEN", "typed", "private:/app", "8082"} {
+			if strings.Contains(got, typed) {
+				t.Errorf("%s: the log has %q of the form: %q", name, typed, got)
+			}
+		}
+	}
+	// The text of this refusal has a value of the form.
+	said.Reset()
+	if code, body := s.send(save("8080:80")); code != http.StatusUnprocessableEntity || !strings.Contains(body, "The port 8080 is the port of arx itself") || said.Len() != 0 {
+		t.Errorf("a refusal = %d, want 422 with the reason on the page and nothing in the log: %q", code, said)
+	}
+	// A visitor that went away in the middle of a change is no problem of arx.
+	answer := httptest.NewRecorder()
+	changeFailed(answer, form("/services/1/jobs"), fmt.Errorf("the save: %w", context.Canceled))
+	if answer.Code != http.StatusInternalServerError || said.Len() != 0 {
+		t.Errorf("a visitor that went away = %d, want 500 and nothing in the log: %q", answer.Code, said)
 	}
 }
 
