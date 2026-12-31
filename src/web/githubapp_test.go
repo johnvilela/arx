@@ -613,12 +613,20 @@ func TestOnlyTheGitHubAppFormGoesToAnotherSite(t *testing.T) {
 // work: the admin disconnects the first one before.
 func TestGitHubAppIsConnectedOneTime(t *testing.T) {
 	api := fakeAPI(t)
+	api.hold = make(chan struct{})
 	s := newSite(t, ip)
 	b := s.browser()
-	// The admin started a connection in another tab before.
-	old := s.browser()
-	state := old.start(t, s.cookie)
-	b.connectApp(t, s.cookie)
+	target := "/github/connect?code=good-code&state=" + b.start(t, s.cookie)
+	first := make(chan int)
+	go func() { first <- b.get(target, s.cookie).Code }()
+	api.hold <- struct{}{} // arx waits for GitHub now.
+	// The admin opens the page in another tab: arx has no App yet, so the
+	// page has the form, with a new state.
+	state := b.start(t, s.cookie)
+	close(api.hold)
+	if code := <-first; code != http.StatusSeeOther {
+		t.Fatalf("the first connection = %d, want 303", code)
+	}
 
 	rec := b.get("/github", s.cookie)
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "manifest") {
@@ -626,8 +634,10 @@ func TestGitHubAppIsConnectedOneTime(t *testing.T) {
 	}
 	wantText(t, rec.Body.String(), "arx is connected to the GitHub App <strong>arx-test</strong>", `<a href="/">`)
 
+	// The form of the other tab makes a second App on GitHub. Its key would
+	// take the place of the first one, and arx would then lose the two.
 	asked := len(api.asked)
-	rec = old.get("/github/connect?code=another-code&state="+state, s.cookie)
+	rec = b.get("/github/connect?code=another-code&state="+state, s.cookie)
 	if rec.Code != http.StatusConflict || len(api.asked) != asked {
 		t.Errorf("a second connection = %d, arx asked GitHub %v", rec.Code, api.asked[asked:])
 	}

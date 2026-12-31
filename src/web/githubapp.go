@@ -207,7 +207,9 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			return
 		}
 		if old != nil {
-			// A second App would take the place of the first one.
+			// A page that opened while arx waited for GitHub has a state that
+			// is still good. The key of a second App would take the place of
+			// the first one, and arx would then keep none of the two.
 			w.WriteHeader(http.StatusConflict)
 			pages.ExecuteTemplate(w, "github.html", gitHubPage{App: old.Slug})
 			return
