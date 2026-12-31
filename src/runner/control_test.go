@@ -184,6 +184,63 @@ func TestRunFailsTheServiceOfAStartAStopOrARestartOfTheLastRun(t *testing.T) {
 	}
 }
 
+// arx stops in the middle of a stop, with the time to save the job. Docker
+// ends what it began: the page must not show the state from before.
+func TestAStopThatArxCutFailsTheService(t *testing.T) {
+	r, web := start(t)
+	waiting(t)
+	setState(t, r, web, "Deployed")
+	stop := run(t, r)
+	id, err := r.Add(t.Context(), web, "stop", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, _ := watch(t, r, id)
+	wantLine(t, output, "started\n")
+	stop()
+	if job, err := Get(t.Context(), r.db, id); err != nil || job.State != "Failed" {
+		t.Errorf("job = %+v, %v, want a failed job", job, err)
+	}
+	if got := state(t, r, web); got != "Failed" {
+		t.Errorf("state = %s, want Failed", got)
+	}
+}
+
+// Without an answer of Docker, nobody knows what the containers do. The
+// time limit of arx ends a command like this, with its own text.
+func TestAControlWithoutAnAnswerOfDockerFailsTheService(t *testing.T) {
+	r, web := start(t)
+	calls := recording(t)
+	r.socket = "docker.sock" // Not a full path: arx refuses it before Docker.
+	run(t, r)
+	for _, before := range []string{"Deployed", "Stopped"} {
+		setState(t, r, web, before)
+		if output, job := act(t, r, web, "restart"); job.State != "Failed" || output != "\ninvalid Docker target\n" {
+			t.Errorf("job = %+v, want a failed job with the reason:\n%s", job, output)
+		}
+		if got := state(t, r, web); got != "Failed" {
+			t.Errorf("state after a restart of a service that was %s = %s, want Failed", before, got)
+		}
+	}
+	// A saved edit already asks for a deployment.
+	setState(t, r, web, "Changed")
+	act(t, r, web, "restart")
+	if got := state(t, r, web); got != "Changed" {
+		t.Errorf("state = %s, want Changed", got)
+	}
+	// The job tells when the state cannot follow.
+	setState(t, r, web, "Deployed")
+	if _, err := r.db.Exec("CREATE TRIGGER fixed BEFORE UPDATE OF state ON services BEGIN SELECT RAISE(ABORT,'blocked'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if output, job := act(t, r, web, "restart"); job.State != "Failed" || !strings.Contains(output, "invalid Docker target") || !strings.Contains(output, "blocked") {
+		t.Errorf("job = %+v, want a failed job with the two reasons:\n%s", job, output)
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Docker ran: %v", err)
+	}
+}
+
 // Docker has nothing of a draft. There, stop and restart would end without
 // an error and without a container.
 func TestAddRefusesToControlAServiceWithoutADeployment(t *testing.T) {
