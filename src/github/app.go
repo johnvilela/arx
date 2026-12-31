@@ -7,11 +7,14 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -90,4 +93,60 @@ func Convert(ctx context.Context, code string) (App, error) {
 		return App{}, errAnswer
 	}
 	return App{answer.ID, answer.Slug, answer.Owner.Login, answer.Key, answer.HookSecret}, nil
+}
+
+// ErrNoAccess tells that the App is not installed on the repository.
+var ErrNoAccess = errors.New("the GitHub App is not installed on this repository")
+
+// A token goes into a header and a command: these characters are safe in
+// the two. GitHub uses them all.
+var tokenText = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]*$`)
+
+// RepoToken returns a token that can only read the code of one repository.
+// GitHub ends it after 1 hour.
+func RepoToken(ctx context.Context, appID int64, key, owner, repo string) (string, error) {
+	// A source can end with .git: the name of a repository cannot.
+	repo = strings.TrimSuffix(repo, ".git")
+	if !repository.MatchString(owner + "/" + repo) {
+		return "", errors.New("this is not a repository of GitHub")
+	}
+	proof, err := jwt(appID, key, time.Now())
+	if err != nil {
+		return "", err
+	}
+	var installation struct{ ID int64 }
+	err = call(ctx, proof, "GET", "/repos/"+owner+"/"+repo+"/installation", nil, &installation, http.StatusOK)
+	if err == errMissing {
+		return "", ErrNoAccess
+	}
+	if err == nil && installation.ID <= 0 {
+		err = errAnswer
+	}
+	if err != nil {
+		return "", err
+	}
+	// These types always have a JSON form.
+	body, _ := json.Marshal(map[string]any{"repositories": []string{repo}, "permissions": map[string]string{"contents": "read"}})
+	var access struct {
+		Token        string
+		Permissions  map[string]string
+		Repositories []struct{ Name string }
+	}
+	err = call(ctx, proof, "POST", "/app/installations/"+strconv.FormatInt(installation.ID, 10)+"/access_tokens", body, &access, http.StatusCreated)
+	if err != nil {
+		return "", err
+	}
+	// GitHub tells what the token can do: arx refuses a token that can do
+	// more than it asked. GitHub adds the right to read the metadata.
+	narrow := tokenText.MatchString(access.Token)
+	for name, level := range access.Permissions {
+		narrow = narrow && level == "read" && (name == "contents" || name == "metadata")
+	}
+	for _, other := range access.Repositories {
+		narrow = narrow && strings.EqualFold(other.Name, repo)
+	}
+	if !narrow {
+		return "", errAnswer
+	}
+	return access.Token, nil
 }

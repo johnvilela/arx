@@ -12,11 +12,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,9 +46,9 @@ func keyPEM() string {
 	return pemOf("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(appKey()))
 }
 
-// signed fails when text is not a JWT of the App: RS256 with its key, issued
-// 60 seconds before now and good for a short time.
-func signed(t *testing.T, text string, now time.Time) {
+// signed fails when text is not a JWT of the App: RS256 with its key. It
+// returns when the JWT starts and when it ends.
+func signed(t *testing.T, text string) (issued, until int64) {
 	t.Helper()
 	parts := strings.Split(text, ".")
 	if len(parts) != 3 {
@@ -72,14 +74,11 @@ func signed(t *testing.T, text string, now time.Time) {
 	if err := json.Unmarshal(raw[1], &claims); err != nil || claims.Iss != "4242" {
 		t.Errorf("claims = %s, %v, want the ID of the App as the issuer", raw[1], err)
 	}
-	// The clocks of arx and GitHub can differ, and GitHub refuses more than 10 minutes.
-	if claims.Iat != now.Unix()-60 || claims.Exp < now.Unix()+60 || claims.Exp > now.Unix()+600 {
-		t.Errorf("issued at %d, good until %d, now is %d", claims.Iat, claims.Exp, now.Unix())
-	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if err := rsa.VerifyPKCS1v15(&appKey().PublicKey, crypto.SHA256, digest[:], raw[2]); err != nil {
 		t.Errorf("the signature is not of the key of the App: %v", err)
 	}
+	return claims.Iat, claims.Exp
 }
 
 func TestJWT(t *testing.T) {
@@ -91,7 +90,10 @@ func TestJWT(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		signed(t, text, now)
+		// The clocks of arx and GitHub can differ, and GitHub refuses more than 10 minutes.
+		if issued, until := signed(t, text); issued != now.Unix()-60 || until < now.Unix()+60 || until > now.Unix()+600 {
+			t.Errorf("%s: issued at %d, good until %d, now is %d", name, issued, until, now.Unix())
+		}
 	}
 }
 
@@ -239,15 +241,40 @@ func TestAnswerWithoutAnApp(t *testing.T) {
 	}
 }
 
+// everything is an answer that each call can read: a call that takes it
+// from a bad server shows a result.
+func everything() []byte {
+	return conversion(map[string]any{"token": "ghs_supersecret", "message": "sensitive"})
+}
+
+// installed answers the first question of RepoToken, so the second one gets
+// the answer of bad.
+func installed(bad http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/installation") {
+			w.Write([]byte(`{"id":987}`))
+			return
+		}
+		bad(w, r)
+	}
+}
+
 // refuses puts a bad server in the place of GitHub: no call gets a result
 // from it, and no error tells a secret.
 func refuses(t *testing.T, bad http.HandlerFunc) {
 	t.Helper()
-	fake(t, bad)
-	app, err := Convert(t.Context(), code)
-	hidden(t, err)
-	if app != (App{}) {
-		t.Errorf("made the App %d %q of %q", app.ID, app.Slug, app.Owner)
+	for _, handler := range []http.HandlerFunc{bad, installed(bad)} {
+		fake(t, handler)
+		app, err := Convert(t.Context(), code)
+		hidden(t, err)
+		if app != (App{}) {
+			t.Errorf("made the App %d %q of %q", app.ID, app.Slug, app.Owner)
+		}
+		token, err := RepoToken(t.Context(), appID, keyPEM(), "org", "repo")
+		hidden(t, err)
+		if token != "" {
+			t.Error("got a token")
+		}
 	}
 }
 
@@ -257,7 +284,7 @@ func TestAppDoesNotFollowARedirect(t *testing.T) {
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached.Store(true)
 		w.WriteHeader(http.StatusCreated)
-		w.Write(conversion(nil))
+		w.Write(everything())
 	}))
 	defer other.Close()
 	for _, status := range []int{301, 302, 303, 307, 308} {
@@ -274,7 +301,7 @@ func TestAppNeedsTheRightStatus(t *testing.T) {
 	for _, status := range []int{202, 204, 400, 401, 403, 404, 422, 429, 500} {
 		refuses(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(status)
-			w.Write(conversion(map[string]any{"message": "sensitive"}))
+			w.Write(everything())
 		})
 	}
 }
@@ -286,14 +313,14 @@ func TestAppDoesNotWaitForASlowServer(t *testing.T) {
 	// The headers and a part of the answer come, the rest does not.
 	refuses(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		w.Write(conversion(nil)[:20])
+		w.Write(everything()[:20])
 		w.(http.Flusher).Flush()
 		select {
 		case <-r.Context().Done():
-		case <-time.After(2 * time.Second):
+		case <-time.After(5 * time.Second):
 		}
 	})
-	if time.Since(start) > time.Second {
+	if time.Since(start) > 2*time.Second {
 		t.Errorf("waited %v", time.Since(start))
 	}
 }
@@ -307,7 +334,7 @@ func TestAppDoesNotReadAHugeAnswer(t *testing.T) {
 			w.Write(bytes.Repeat([]byte("x"), 1<<16))
 		}
 		w.Write([]byte(`",`))
-		w.Write(conversion(nil)[1:])
+		w.Write(everything()[1:])
 	})
 }
 
@@ -321,5 +348,174 @@ func TestErrorDoesNotTellTheAddress(t *testing.T) {
 	hidden(t, err)
 	if app != (App{}) {
 		t.Errorf("made the App %d without GitHub", app.ID)
+	}
+	token, err := RepoToken(t.Context(), appID, keyPEM(), "org", "repo")
+	hidden(t, err)
+	if token != "" {
+		t.Error("got a token without GitHub")
+	}
+}
+
+// proven fails when a request has no new JWT of the App.
+func proven(t *testing.T, r *http.Request) {
+	t.Helper()
+	text, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	issued, until := signed(t, text)
+	if now := time.Now().Unix(); !bearer || issued > now-60 || issued < now-120 || until <= now {
+		t.Errorf("the JWT is from %d to %d, now is %d, in a Bearer header: %v", issued, until, now, bearer)
+	}
+}
+
+const repoToken = "ghs_supersecret.Token-42_x"
+
+// The answer of GitHub with a token. GitHub writes the name of the
+// repository in its own case.
+const access = `{"token":"` + repoToken + `","expires_at":"2030-01-01T00:00:00Z","permissions":{"contents":"read","metadata":"read"},
+	"repository_selection":"selected","repositories":[{"id":1,"name":"My_Repo.go","full_name":"my-org/My_Repo.go"}]}`
+
+func TestRepoToken(t *testing.T) {
+	// A source can end with .git: the name of the repository does not.
+	for _, repo := range []string{"my_repo.go", "my_repo.go.git"} {
+		var requests atomic.Int32
+		fake(t, func(w http.ResponseWriter, r *http.Request) {
+			proven(t, r)
+			var body any
+			json.NewDecoder(r.Body).Decode(&body)
+			switch request := r.Method + " " + r.URL.String(); requests.Add(1) {
+			case 1:
+				if request != "GET /repos/my-org/my_repo.go/installation" || body != nil {
+					t.Errorf("request 1 = %s with the body %v", request, body)
+				}
+				w.Write([]byte(`{"id":987,"app_id":4242,"repository_selection":"all"}`))
+			case 2:
+				// One repository and only the right to read its code: a bug cannot ask for more.
+				want := map[string]any{"repositories": []any{"my_repo.go"}, "permissions": map[string]any{"contents": "read"}}
+				if request != "POST /app/installations/987/access_tokens" || !reflect.DeepEqual(body, want) {
+					t.Errorf("request 2 = %s with the body %v, want %v", request, body, want)
+				}
+				w.WriteHeader(http.StatusCreated)
+				w.Write([]byte(access))
+			default:
+				t.Errorf("request 3 = %s", request)
+			}
+		})
+		token, err := RepoToken(t.Context(), appID, keyPEM(), "my-org", repo)
+		if token != repoToken || err != nil || requests.Load() != 2 {
+			t.Errorf("%s: the right token: %v, %v, after %d requests", repo, token == repoToken, err, requests.Load())
+		}
+	}
+}
+
+func TestAppIsNotOnTheRepository(t *testing.T) {
+	var requests atomic.Int32
+	fake(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		w.Write(everything())
+	})
+	token, err := RepoToken(t.Context(), appID, keyPEM(), "org", "repo")
+	if token != "" || err != ErrNoAccess || requests.Load() != 1 {
+		t.Errorf("a token: %v, %v, after %d requests", token != "", err, requests.Load())
+	}
+	// GitHub accepts the key: arx can still try without a token.
+	if errors.Is(err, ErrRefused) {
+		t.Error("an App that is not on the repository is a refused App")
+	}
+}
+
+func TestGitHubRefusesTheApp(t *testing.T) {
+	refused := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			w.Write(everything())
+		}
+	}
+	// A missing installation at the second request is not a missing App.
+	for _, handler := range []http.HandlerFunc{refused(401), refused(403), installed(refused(401)), installed(refused(403)), installed(refused(404))} {
+		fake(t, handler)
+		if token, err := RepoToken(t.Context(), appID, keyPEM(), "org", "repo"); token != "" || !errors.Is(err, ErrRefused) || err == ErrNoAccess {
+			t.Errorf("a token: %v, %v", token != "", err)
+		}
+	}
+}
+
+func TestAnswerWithoutAnInstallation(t *testing.T) {
+	for _, answer := range []string{"", "sensitive", `{"id":`, `{"id":"987"}`, `{"id":0}`, `{"id":-987}`, `{"id":9.5}`, `{"id":12345678901234567890}`, `{}`, `[]`, `null`} {
+		var requests atomic.Int32
+		fake(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(map[bool]int{true: http.StatusOK, false: http.StatusCreated}[r.Method == "GET"])
+			w.Write([]byte(answer))
+		})
+		token, err := RepoToken(t.Context(), appID, keyPEM(), "org", "repo")
+		hidden(t, err)
+		if token != "" || requests.Load() != 1 {
+			t.Errorf("%q: a token: %v, after %d requests", answer, token != "", requests.Load())
+		}
+	}
+}
+
+func TestAnswerWithoutAToken(t *testing.T) {
+	for _, answer := range []string{
+		"", "sensitive", `{"token":`, `{"token":5}`, `{"token":""}`, `{"token":null}`, `{}`, `[]`, `null`,
+		// arx puts the token in a command and in a header.
+		`{"token":"ghs_supersecret token"}`, `{"token":"ghs_supersecret\n"}`, `{"token":"ghs_supersecret\r\nX-Evil: 1"}`, `{"token":"ghs_supersecret\u0000"}`,
+		`{"token":"ghs_supersecret@evil.example"}`, `{"token":"ghs_supersecret/../a"}`, `{"token":"ghs_supersecret:a"}`, `{"token":"ghs_supersecret'"}`,
+		`{"token":"ghs_supersecret\""}`, `{"token":"ghs_supersecret$(id)"}`, `{"token":"--upload-pack=a"}`, `{"token":"ghs_supersecret é"}`,
+		// GitHub tells what the token can do: more than arx asked is a danger.
+		`{"token":"ghs_supersecret","permissions":{"contents":"write"}}`,
+		`{"token":"ghs_supersecret","permissions":{"contents":"read","metadata":"write"}}`,
+		`{"token":"ghs_supersecret","permissions":{"contents":"read","secrets":"read"}}`,
+		`{"token":"ghs_supersecret","permissions":{"contents":5}}`,
+		`{"token":"ghs_supersecret","permissions":["contents"]}`,
+		`{"token":"ghs_supersecret","repositories":[{"name":"repo"},{"name":"other"}]}`,
+		`{"token":"ghs_supersecret","repositories":[{"name":"other"}]}`,
+		`{"token":"ghs_supersecret","repositories":[{}]}`,
+		`{"token":"ghs_supersecret","repositories":["repo"]}`,
+		`{"token":"ghs_supersecret","repositories":"repo"}`,
+	} {
+		fake(t, installed(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(answer))
+		}))
+		token, err := RepoToken(t.Context(), appID, keyPEM(), "org", "repo")
+		hidden(t, err)
+		if token != "" {
+			t.Errorf("%q: got a token", answer)
+		}
+	}
+	// An old answer of GitHub does not tell what the token can do.
+	fake(t, installed(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"token":"` + repoToken + `"}`))
+	}))
+	if token, err := RepoToken(t.Context(), appID, keyPEM(), "org", "repo"); token != repoToken || err != nil {
+		t.Errorf("the right token: %v, %v", token == repoToken, err)
+	}
+}
+
+// A name from a source must not choose another path of the API, and a text
+// that is not the key must not go out.
+func TestRepoTokenAsksNothingWithBadInput(t *testing.T) {
+	fake(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("GitHub got %s %s", r.Method, r.RequestURI)
+		w.WriteHeader(http.StatusCreated)
+		w.Write(everything())
+	})
+	for _, name := range []string{"", ".", "..", "a/b", "a/../b", "../../user", "a?b", "a#b", "a%2Fb", "a b", "a\nb", "a\n", "a\\b", "a@b", "a:b", ".hidden", "-a", ".git", "my.org"} {
+		for _, names := range [][2]string{{name, "repo"}, {"org", name}} {
+			// A dot is only for a repository.
+			if names == [2]string{"org", "my.org"} {
+				continue
+			}
+			if token, err := RepoToken(t.Context(), appID, keyPEM(), names[0], names[1]); token != "" || err == nil {
+				t.Errorf("%q: a token: %v, %v", names, token != "", err)
+			}
+		}
+	}
+	for name, key := range badKeys() {
+		if token, err := RepoToken(t.Context(), appID, key, "org", "repo"); token != "" || err != errKey {
+			t.Errorf("%s: a token: %v, %v", name, token != "", err)
+		}
 	}
 }
