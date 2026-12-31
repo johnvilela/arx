@@ -124,7 +124,7 @@ Arx accepts these events only with the signature of GitHub (`X-Hub-Signature-256
 
 ### Webhook of a service
 
-For GitLab, a script or a CI job. On the page of a service, choose **Make a webhook**. Arx shows the address and a secret one time: copy them. **New secret** replaces the secret, and **Remove** turns the webhook off. Arx encrypts the secret in SQLite with the same key file as the variables.
+For GitLab, a script or a CI job. On the page of a service, choose **Make a webhook**. Arx shows the address and a secret one time: copy them. **New secret** replaces the secret, and **Remove** turns the webhook off. Both hold at once: the old secret opens nothing more, also for a request that is open at that moment. Arx encrypts the secret in SQLite with the same key file as the variables.
 
 Send a `POST` request to the address, with the secret in one of three ways:
 

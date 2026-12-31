@@ -161,6 +161,18 @@ func TestSignatureOfGitHub(t *testing.T) {
 			t.Errorf("%s opens a webhook without tokens, or not one with tokens", name)
 		}
 	}
+	// Without a secret, nothing proves a request: not a token that is not
+	// there, and not a signature that everybody can make.
+	for name, header := range map[string]http.Header{
+		"no proof":                         {},
+		"an empty bearer token":            {"Authorization": {"Bearer "}},
+		"an empty token of GitLab":         {"X-Gitlab-Token": {""}},
+		"the signature of an empty secret": {"X-Hub-Signature-256": {signed("", body)}},
+	} {
+		if ok(header, "", body, false) || ok(header, "", body, true) {
+			t.Errorf("%s opens a webhook that has no secret", name)
+		}
+	}
 }
 
 func TestWebhookDeploys(t *testing.T) {

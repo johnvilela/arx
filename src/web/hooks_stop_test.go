@@ -9,56 +9,63 @@ import (
 	"testing"
 )
 
+// during sends a request like call does, and calls admin while the request
+// is open: arx has the first part of the body then, and waits for the rest.
+func (s *site) during(t *testing.T, admin func(), path, body string, headers ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	open, send := io.Pipe()
+	req, rec := httptest.NewRequest("POST", path, open), httptest.NewRecorder()
+	for i := 0; i < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
+	}()
+	// The write returns when arx has this part.
+	if _, err := send.Write([]byte(body[:1])); err != nil {
+		t.Fatal(err)
+	}
+	admin()
+	if _, err := send.Write([]byte(body[1:])); err != nil {
+		t.Fatal(err)
+	}
+	send.Close()
+	<-done
+	return rec
+}
+
 // A caller can keep its request open: arx waits some seconds for the body.
 // The admin stops the service in that time. The request must not add a
 // deployment behind the stop: it would start the service again.
 func TestWebhookOpenDuringAStopDeploysNothing(t *testing.T) {
 	body := appPush("org/app", "refs/heads/main", "open")
-	for name, request := range map[string]func(t *testing.T, s *site, body io.Reader) *http.Request{
-		"a push to the App": func(t *testing.T, s *site, open io.Reader) *http.Request {
-			req := httptest.NewRequest("POST", "/hooks/github", open)
-			req.Header.Set("X-GitHub-Event", "push")
-			req.Header.Set("X-Hub-Signature-256", signed(appSecret, body))
-			return req
+	for name, request := range map[string]func(t *testing.T, s *site) (path string, headers []string){
+		"a push to the App": func(t *testing.T, s *site) (string, []string) {
+			return "/hooks/github", []string{"X-GitHub-Event", "push", "X-Hub-Signature-256", signed(appSecret, body)}
 		},
-		"a push to the webhook": func(t *testing.T, s *site, open io.Reader) *http.Request {
-			req := httptest.NewRequest("POST", s.hookPath(t, 1), open)
-			req.Header.Set("X-GitHub-Event", "push")
-			req.Header.Set("X-Hub-Signature-256", signed(s.newHook(t, 1), body))
-			return req
+		"a push to the webhook": func(t *testing.T, s *site) (string, []string) {
+			return s.hookPath(t, 1), []string{"X-GitHub-Event", "push", "X-Hub-Signature-256", signed(s.newHook(t, 1), body)}
 		},
-		"a script": func(t *testing.T, s *site, open io.Reader) *http.Request {
-			req := httptest.NewRequest("POST", s.hookPath(t, 1), open)
-			req.Header.Set("Authorization", "Bearer "+s.newHook(t, 1))
-			return req
+		"a script": func(t *testing.T, s *site) (string, []string) {
+			return s.hookPath(t, 1), []string{"Authorization", "Bearer " + s.newHook(t, 1)}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := connected(t)
-			open, send := io.Pipe()
-			req, rec := request(t, s, open), httptest.NewRecorder()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
-			}()
-			// The write returns when arx has this part: arx waits for the rest.
-			if _, err := send.Write([]byte(body[:1])); err != nil {
-				t.Fatal(err)
-			}
-			// The admin stops the service, and the stop ends.
-			stop, err := s.jobs.Add(t.Context(), 1, "stop", "manual", "")
-			if err == nil {
-				_, err = s.db.Exec("UPDATE jobs SET state='Done'; UPDATE services SET state='Stopped'")
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := send.Write([]byte(body[1:])); err != nil {
-				t.Fatal(err)
-			}
-			send.Close()
-			<-done
+			path, headers := request(t, s)
+			var stop int64
+			rec := s.during(t, func() {
+				// The admin stops the service, and the stop ends.
+				var err error
+				if stop, err = s.jobs.Add(t.Context(), 1, "stop", "manual", ""); err == nil {
+					_, err = s.db.Exec("UPDATE jobs SET state='Done'; UPDATE services SET state='Stopped'")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}, path, body, headers...)
 			if rec.Code != http.StatusOK || rec.Body.String() != onlyAdmin {
 				t.Errorf("the request that was open during the stop = %d %q, want 200 and the reason", rec.Code, rec.Body)
 			}

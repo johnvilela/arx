@@ -121,14 +121,14 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 	// An unknown address, a service without a webhook and a wrong secret get
 	// the same status and text.
 	var service catalog.Service
-	var secret string
-	if runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64); err == nil {
-		if service, secret, err = catalog.Hook(r.Context(), h.db, runID); err != nil {
-			internalError(w, err)
-			return
+	body, signature, ok := hookBody(w, r, true, func() (secret string, err error) {
+		runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return "", nil
 		}
-	}
-	body, signature, ok := hookBody(w, r, secret, true)
+		service, secret, err = catalog.Hook(r.Context(), h.db, runID)
+		return secret, err
+	})
 	if !ok {
 		return
 	}
@@ -158,8 +158,8 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The statement that adds the job refused: the service is new, or the
-	// admin stopped it, also after the start of this request. The rare
-	// service that somebody deleted in this moment gets the same answer.
+	// admin stopped it, also after the start of this request. A service that
+	// somebody deleted after the check of the secret gets the same answer.
 	if errors.Is(err, catalog.ErrInvalid) {
 		io.WriteString(w, onlyAdmin)
 		return
@@ -178,12 +178,7 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 // request.
 func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 	// Without the App there is no secret.
-	secret, err := catalog.AppHook(r.Context(), h.db)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	body, signature, ok := hookBody(w, r, secret, false)
+	body, signature, ok := hookBody(w, r, false, func() (string, error) { return catalog.AppHook(r.Context(), h.db) })
 	if !ok {
 		return
 	}
@@ -192,6 +187,7 @@ func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	count, waits, first := 0, false, true
+	var err error
 	if r.Header.Get("X-GitHub-Event") == "push" {
 		first = h.first(signature, func() bool {
 			count, waits, err = h.push(r.Context(), push)
@@ -272,25 +268,43 @@ func (h *hooks) first(signature string, add func() bool) bool {
 // signature of a caller that did not send the secret itself. Every other
 // request gets the same status and text, also when there is no secret: then
 // nobody reads its body.
+// secret reads the secret in the database. The first call only tells that
+// there is a webhook. The secret that proves the request is the one of the
+// second call, after the body: when the admin makes a new secret, removes
+// the webhook, deletes the service or disconnects the App, the reason can be
+// that the old secret leaked, so it must open nothing from then on, also for
+// a request that was open at that moment.
+// shortcut: the old secret still opens between the second call and the
+// statement that adds the job. This is the time of some statements of arx,
+// and no caller can make it longer. Check the secret in that statement if
+// this matters.
 // shortcut: the network shows if arx reads a body, so a caller learns that an
 // address has a webhook, and nothing about the secret. To hide it, arx must
 // read every body: do that only if the address of a webhook becomes a secret.
-func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool) (body []byte, signature string, ok bool) {
-	if secret != "" {
+func hookBody(w http.ResponseWriter, r *http.Request, tokens bool, secret func() (string, error)) (body []byte, signature string, ok bool) {
+	proof, err := secret()
+	if err == nil && proof != "" {
 		// A slow caller does not keep its slot. After that time the server
 		// closes the connection: what comes later is no new request.
 		connection := http.NewResponseController(w)
 		connection.SetReadDeadline(time.Now().Add(hookWait))
-		var err error
-		if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, hookSize)); err == nil {
+		var late error
+		if body, late = io.ReadAll(http.MaxBytesReader(w, r.Body, hookSize)); late == nil {
 			// The time was for the body, not for the work of arx.
 			connection.SetReadDeadline(time.Time{})
-			if signature, ok = authentic(r.Header, secret, body, tokens); ok {
-				return body, signature, true
+			if proof, err = secret(); err == nil {
+				signature, ok = authentic(r.Header, proof, body, tokens)
 			}
 		}
 	}
-	http.NotFound(w, r)
+	switch {
+	case ok:
+		return body, signature, true
+	case err != nil:
+		internalError(w, err)
+	default:
+		http.NotFound(w, r)
+	}
 	return nil, "", false
 }
 
@@ -300,7 +314,12 @@ func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool
 // authentic returns: it tells that GitHub sent this body one time, not who
 // sends it now. The time of the answer does not tell how much of a wrong
 // value is correct.
+// Without a secret, nothing proves a request: a token that is not there is
+// equal to no secret, and everybody can make the signature.
 func authentic(header http.Header, secret string, body []byte, tokens bool) (signature string, ok bool) {
+	if secret == "" {
+		return "", false
+	}
 	equal := func(name, want string) bool { return hmac.Equal([]byte(header.Get(name)), []byte(want)) }
 	if tokens && (equal("X-Gitlab-Token", secret) || equal("Authorization", "Bearer "+secret)) {
 		return "", true
