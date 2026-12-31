@@ -27,6 +27,18 @@ func closeSoon(t *testing.T, server *httptest.Server) {
 	}
 }
 
+// smallBuffers makes the system keep little text for a visitor that does not
+// read: a short page is then enough to fill it.
+type smallBuffers struct{ net.Listener }
+
+func (l smallBuffers) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		err = conn.(*net.TCPConn).SetWriteBuffer(4096)
+	}
+	return conn, err
+}
+
 // sleepy opens a page on a real server like a browser tab that then sleeps:
 // it reads the page until the word "started", takes no more text and stays
 // connected. The visitor has little time to take each part of the page.
@@ -34,9 +46,14 @@ func (s *site) sleepy(t *testing.T, path string) *httptest.Server {
 	t.Helper()
 	patience = 200 * time.Millisecond
 	t.Cleanup(func() { patience = 30 * time.Second })
-	server := httptest.NewServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
+	server := httptest.NewUnstartedServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
+	server.Listener = smallBuffers{server.Listener}
+	server.Start()
 	t.Cleanup(server.Close)
 	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err == nil {
+		err = conn.(*net.TCPConn).SetReadBuffer(4096)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +74,9 @@ func (s *site) sleepy(t *testing.T, path string) *httptest.Server {
 // without an end.
 func TestJobPageEndsWhenTheVisitorTakesNoText(t *testing.T) {
 	s := shop(t)
-	// On the page, each < has four characters: the output is larger than
-	// what the system keeps for a visitor that does not read.
-	fakeDocker(t, `echo started; head -c 4000000 /dev/zero | tr '\0' '<'`)
+	// The output is much larger than what the system keeps for a visitor
+	// that does not read.
+	fakeDocker(t, `echo started; head -c 500000 /dev/zero | tr '\0' '<'`)
 	s.work(t)
 	server := s.sleepy(t, s.deploy(t))
 	closeSoon(t, server)
