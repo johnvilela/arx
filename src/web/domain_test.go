@@ -109,6 +109,7 @@ type site struct {
 	proxy  *proxy.Dashboard
 	cookie *http.Cookie
 	dir    string
+	socket string
 }
 
 func newSite(t *testing.T, ip string) *site {
@@ -124,7 +125,7 @@ func newSite(t *testing.T, ip string) *site {
 func (s *site) send(req *http.Request) (int, string) {
 	req.AddCookie(s.cookie)
 	rec := httptest.NewRecorder()
-	NewServer(s.db, s.proxy).Handler.ServeHTTP(rec, req)
+	NewServer(s.db, s.proxy, s.socket).Handler.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
 }
 

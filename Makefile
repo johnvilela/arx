@@ -1,4 +1,4 @@
-.PHONY: setup dev prod release check vet cover vuln install-test vps vps-stop vps-reset vps-test
+.PHONY: setup dev prod release check vet cover vuln browser-test install-test vps vps-stop vps-reset vps-test
 
 # The version of the vulnerability scanner.
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
@@ -29,10 +29,10 @@ release:
 	cd dist && sha256sum arx-* > checksums.txt
 
 # Run it with 'make -j check' to run the parts at the same time.
-check: vet cover vuln install-test
+check: vet cover vuln browser-test install-test
 
 vet:
-	go vet -tags install,vps ./...
+	go vet -tags browser,install,vps ./...
 	@test -z "$$(gofmt -l src test)" || { gofmt -d src test; exit 1; }
 
 # Fail when a test fails or when one statement has no test.
@@ -48,6 +48,10 @@ $(TRAEFIK):
 	curl -fsSL https://github.com/traefik/traefik/releases/download/$(TRAEFIK_VERSION)/$(@F) -o $@.new
 	grep -q "$$(sha256sum <$@.new | cut -d ' ' -f 1)" install.sh
 	mv $@.new $@
+
+# Run the JavaScript of the pages in a real browser. It needs Chromium or Chrome.
+browser-test:
+	go test -count=1 -tags browser -timeout 120s -run 'Page|Forms|User' ./src/web
 
 # Run install.sh on real distributions, in containers. It needs Docker.
 install-test: release $(TRAEFIK)

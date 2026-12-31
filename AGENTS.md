@@ -30,10 +30,17 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 - Keep the Content-Security-Policy strict: no inline scripts or styles, and no files from other sites.
 - Test the attack too, not only the correct use.
 
+## Pages
+
+- Use only HTML, CSS and JavaScript: no framework, no build step and no files from other sites. Every page must work without JavaScript.
+- The look is an old terminal, full width. Orange is the only color: green, yellow and red only show the state of something, always with a text.
+- Take the values from the variables in `style.css`. A new public file goes in `assets` in `web.go`, so browsers can cache it.
+
 ## Validation
 
-- `make -j check` runs the vet, format, race, coverage and vulnerability checks, and `make install-test`.
+- `make -j check` runs the vet, format, race, coverage and vulnerability checks, `make browser-test` and `make install-test`.
 - `make install-test` runs `install.sh` on real distributions in containers. It needs Docker. Pebble takes the place of Let's Encrypt: never use the real one in a test. Keep `install.sh` in POSIX sh, and check every download.
+- `make browser-test` runs the JavaScript of the pages in headless Chromium or Chrome.
 - `make vps` enters a light test server, `make vps-stop` stops it and `make vps-reset` deletes it. After a change in `test/vps`, run `make vps-test`: `make check` does not run it. Try the installer there, and never on the PC of the user.
 - `make dev` runs arx with a development database. `make prod` builds `bin/arx`.
 

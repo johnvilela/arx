@@ -30,7 +30,7 @@ const (
 
 func send(db *sql.DB, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	NewServer(db, nil).Handler.ServeHTTP(rec, req)
+	NewServer(db, nil, "missing.sock").Handler.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -68,9 +68,13 @@ func TestRoutes(t *testing.T) {
 		contentType  string
 		body         string
 	}{
-		{"GET", "/", 200, "text/html", "Hello, world"},
+		{"GET", "/", 200, "text/html", "Docker Engine"},
 		{"GET", "/login", 200, "text/html", "Log in"},
 		{"GET", "/style.css", 200, "text/css", "body"},
+		{"GET", "/app.js", 200, "text/javascript", "refresh"},
+		{"GET", "/logo.svg", 200, "image/svg+xml", "<svg"},
+		{"GET", "/icon.svg", 200, "image/svg+xml", "<svg"},
+		{"GET", "/vt323.woff2", 200, "font/woff2", "wOF2"},
 		{"GET", "/healthz", 200, "text/plain", "ok"},
 		{"GET", "/missing", 404, "text/plain", ""},
 		{"POST", "/", 405, "text/plain", ""},
@@ -94,7 +98,7 @@ func TestRoutes(t *testing.T) {
 
 func TestEveryPageNeedsASessionUnlessItIsPublic(t *testing.T) {
 	db := openDB(t)
-	for _, path := range []string{"/login", "/style.css", "/healthz"} {
+	for _, path := range []string{"/login", "/style.css", "/app.js", "/logo.svg", "/icon.svg", "/vt323.woff2", "/healthz"} {
 		if rec := request(db, "GET", path); rec.Code != http.StatusOK {
 			t.Errorf("GET %s = %d, want 200", path, rec.Code)
 		}
@@ -233,7 +237,7 @@ func TestSecurityHeadersAreInEveryResponse(t *testing.T) {
 	for _, path := range []string{"/", "/missing"} {
 		header := request(db, "GET", path).Header()
 		for name, want := range map[string]string{
-			"Content-Security-Policy": "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+			"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 			"X-Content-Type-Options":  "nosniff",
 			"Referrer-Policy":         "no-referrer",
 			"Cache-Control":           "no-store",
@@ -246,7 +250,7 @@ func TestSecurityHeadersAreInEveryResponse(t *testing.T) {
 }
 
 func TestServerLimitsSlowClients(t *testing.T) {
-	srv := NewServer(openDB(t), nil)
+	srv := NewServer(openDB(t), nil, "missing.sock")
 	if srv.ReadHeaderTimeout == 0 || srv.ReadTimeout == 0 || srv.WriteTimeout == 0 || srv.IdleTimeout == 0 {
 		t.Error("every timeout of the server must be set")
 	}

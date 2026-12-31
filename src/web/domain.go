@@ -8,18 +8,27 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"arx/src/docker"
+	"arx/src/host"
 	"arx/src/proxy"
 )
 
 // The proxy runs on this server. The tests replace its address.
 var proxyAddress = "127.0.0.1:443"
 
+// The tests replace the folder.
+var procDir = "/proc"
+
 // homeData is what the home page shows.
 type homeData struct {
+	Name       string       // The name of the server.
+	Host       *host.Status // Nil when arx cannot read it.
+	Engine     string       // The version of Docker Engine, or empty when it does not answer.
 	Proxy      bool
 	IP, Domain string
 	Here       bool // The visitor uses the domain now.
@@ -30,7 +39,7 @@ type homeData struct {
 }
 
 // handleDomain changes, removes (empty) or tries again (the same) the domain.
-func handleDomain(dashboard *proxy.Dashboard, w http.ResponseWriter, r *http.Request) {
+func handleDomain(dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, r *http.Request) {
 	if !parseForm(w, r) {
 		return
 	}
@@ -53,7 +62,7 @@ func handleDomain(dashboard *proxy.Dashboard, w http.ResponseWriter, r *http.Req
 			_, problem = lookUp(r.Context(), name, dashboard.IP)
 		}
 		if problem != "" {
-			showHome(dashboard, w, r, http.StatusUnprocessableEntity, name, problem)
+			showHome(dashboard, socket, w, r, http.StatusUnprocessableEntity, name, problem)
 			return
 		}
 	}
@@ -66,8 +75,15 @@ func handleDomain(dashboard *proxy.Dashboard, w http.ResponseWriter, r *http.Req
 
 // showHome shows the home page, with the input and the problem of a refused
 // form.
-func showHome(dashboard *proxy.Dashboard, w http.ResponseWriter, r *http.Request, status int, input, problem string) {
+func showHome(dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, r *http.Request, status int, input, problem string) {
 	page := homeData{Input: input, Problem: problem}
+	page.Name, _ = os.Hostname()
+	if status, err := host.Read(procDir, "/"); err != nil {
+		log.Print(err)
+	} else {
+		page.Host = &status
+	}
+	page.Engine = engineVersion(r.Context(), socket)
 	if dashboard != nil {
 		domain, err := dashboard.Domain(r.Context())
 		if err != nil {
@@ -87,6 +103,17 @@ func showHome(dashboard *proxy.Dashboard, w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	homePage.Execute(w, page)
+}
+
+// engineVersion returns an empty text when Docker Engine does not answer.
+func engineVersion(ctx context.Context, socket string) string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	version, err := docker.Version(ctx, socket)
+	if err != nil {
+		log.Print(err)
+	}
+	return version
 }
 
 // lookUp returns a problem when the domain has no address. It returns a hint

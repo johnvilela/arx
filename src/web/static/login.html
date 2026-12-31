@@ -1,23 +1,23 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {{template "head"}}
     <title>Log in · arx</title>
-    <link rel="stylesheet" href="/style.css">
   </head>
-  <body>
-    <main class="narrow">
-      <p class="name">arx</p>
-      <h1>Log in</h1>
-      <form method="post" action="/login">
-        {{with .}}<p class="problem" role="alert">{{.Problem}}</p>{{end}}
-        <label for="email">Email</label>
-        <input id="email" name="email" type="email" autocomplete="username" required autofocus value="{{with .}}{{.Email}}{{end}}">
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required>
-        <button>Log in</button>
-      </form>
+  <body class="center">
+    <main class="login">
+      <img class="logo" src="/logo.svg?v={{version}}" alt="arx" width="238" height="70">
+      <section class="panel" aria-labelledby="title">
+        <h1 id="title">Log in</h1>
+        <form method="post" action="/login">
+          {{with .}}<p class="problem" role="alert">{{.Problem}}</p>{{end}}
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="username" required autofocus value="{{with .}}{{.Email}}{{end}}">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button class="primary">Log in</button>
+        </form>
+      </section>
     </main>
   </body>
 </html>

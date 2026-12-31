@@ -2,8 +2,10 @@
 package web
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"html/template"
 	"io"
@@ -20,24 +22,42 @@ import (
 var static embed.FS
 
 var (
-	loginPage = template.Must(template.ParseFS(static, "static/login.html"))
-	homePage  = template.Must(template.ParseFS(static, "static/home.html"))
+	pages = template.Must(template.New("").Funcs(template.FuncMap{
+		"version": func() string { return version },
+	}).ParseFS(static, "static/*.html"))
+	loginPage = pages.Lookup("login.html")
+	homePage  = pages.Lookup("home.html")
 )
+
+// The public files, without the font: its content never changes.
+var assets = []string{"style.css", "app.js", "logo.svg", "icon.svg"}
+
+// version changes when one of the assets changes. It is in their links, so
+// browsers can keep them forever.
+var version = func() string {
+	hash := sha256.New()
+	for _, name := range assets {
+		content, _ := static.ReadFile("static/" + name)
+		hash.Write(content)
+	}
+	return hex.EncodeToString(hash.Sum(nil)[:6])
+}()
 
 const sessionCookie = "arx_session"
 
 // NewServer returns the HTTP server of arx, without an address. The
-// dashboard is nil when arx runs without a proxy.
-func NewServer(db *sql.DB, dashboard *proxy.Dashboard) *http.Server {
+// dashboard is nil when arx runs without a proxy. The socket is the one of
+// Docker Engine.
+func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string) *http.Server {
 	sessions := auth.New(db)
 
 	// The routes for the admin.
 	private := http.NewServeMux()
 	private.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		showHome(dashboard, w, r, http.StatusOK, "", "")
+		showHome(dashboard, socket, w, r, http.StatusOK, "", "")
 	})
 	if dashboard != nil {
-		private.HandleFunc("POST /domain", func(w http.ResponseWriter, r *http.Request) { handleDomain(dashboard, w, r) })
+		private.HandleFunc("POST /domain", func(w http.ResponseWriter, r *http.Request) { handleDomain(dashboard, socket, w, r) })
 	}
 	private.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		if err := sessions.Logout(r.Context(), token(r)); err != nil {
@@ -51,7 +71,12 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard) *http.Server {
 	// The routes for everybody. All others need a session.
 	mux := http.NewServeMux()
 	mux.Handle("/", requireSession(sessions, private))
-	mux.HandleFunc("GET /style.css", file("static/style.css"))
+	for _, name := range assets {
+		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
+			serveFile(w, r, name, r.FormValue("v") == version)
+		})
+	}
+	mux.HandleFunc("GET /vt323.woff2", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, "vt323.woff2", true) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.PingContext(r.Context()); err != nil {
 			log.Printf("health check: %v", err)
@@ -164,8 +189,13 @@ func setSession(w http.ResponseWriter, token string, maxAge int) {
 	})
 }
 
-func file(name string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, name) }
+// serveFile sends a public file. Browsers can keep it only when its link
+// changes with its content.
+func serveFile(w http.ResponseWriter, r *http.Request, name string, keep bool) {
+	if keep {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	http.ServeFileFS(w, r, static, "static/"+name)
 }
 
 // internalError keeps the details in the log.
@@ -178,7 +208,7 @@ func internalError(w http.ResponseWriter, err error) {
 func secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")

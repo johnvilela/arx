@@ -1,0 +1,145 @@
+//go:build browser
+
+package web
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// browse opens the home page in a real browser. It returns the page after
+// some seconds, when script ran and the page refreshed itself. The function
+// change runs before the answers after the first one, and can send its own.
+func browse(t *testing.T, s *site, script string, change func(w http.ResponseWriter) bool) string {
+	t.Helper()
+	browser := ""
+	for _, name := range []string{"chromium", "google-chrome", "chromium-browser"} {
+		if path, err := exec.LookPath(name); err == nil {
+			browser = path
+			break
+		}
+	}
+	if browser == "" {
+		t.Fatal("install Chromium or Google Chrome")
+	}
+
+	first := true
+	arx := NewServer(s.db, s.proxy, s.socket).Handler
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/test.js" {
+			w.Header().Set("Content-Type", "text/javascript")
+			io.WriteString(w, script)
+			return
+		}
+		if r.URL.Path == "/" {
+			if !first && change(w) {
+				return
+			}
+			r.AddCookie(s.cookie)
+		}
+		rec := httptest.NewRecorder()
+		arx.ServeHTTP(rec, r)
+		body := rec.Body.String()
+		if r.URL.Path == "/" && first {
+			first = false
+			body = strings.Replace(body, "</body>", `<script src="/test.js"></script></body>`, 1)
+		}
+		for name, values := range rec.Header() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(rec.Code)
+		io.WriteString(w, body)
+	}))
+	defer server.Close()
+
+	var problems strings.Builder
+	cmd := exec.CommandContext(t.Context(), browser, "--headless=new", "--user-data-dir="+t.TempDir(),
+		"--enable-logging=stderr", "--virtual-time-budget=8000", "--dump-dom", server.URL)
+	cmd.Stderr = &problems
+	page, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, &problems)
+	}
+	for line := range strings.Lines(problems.String()) {
+		if strings.Contains(line, "Content Security Policy") || strings.Contains(line, "Uncaught") {
+			t.Errorf("the browser has a problem: %s", line)
+		}
+	}
+	return string(page)
+}
+
+func waitingSite(t *testing.T) *site {
+	t.Helper()
+	s := newSite(t, ip)
+	s.socket = dockerSocket(t)
+	if err := s.proxy.SetDomain(t.Context(), "waiting.example.org"); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+const lostHidden = `role="alert" hidden=""`
+
+func TestPageRefreshesItself(t *testing.T) {
+	s := waitingSite(t)
+	page := browse(t, s, `
+		document.getElementById("domain").setAttribute("data-same", "");
+		document.querySelector("#server .panel").setAttribute("data-old", "");`,
+		func(http.ResponseWriter) bool {
+			if err := s.proxy.SetDomain(t.Context(), domain); err != nil {
+				t.Error(err)
+			}
+			return false
+		})
+	wantText(t, page, "HTTPS works", "https://"+domain, "data-same", lostHidden)
+	if strings.Contains(page, "Not ready") || strings.Contains(page, "data-old") {
+		t.Errorf("the page has old values:\n%s", page)
+	}
+}
+
+func TestPageTellsWhenArxDoesNotAnswer(t *testing.T) {
+	page := browse(t, waitingSite(t), "", func(w http.ResponseWriter) bool {
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	})
+	wantText(t, page, "Not ready", "arx does not answer")
+	if strings.Contains(page, lostHidden) {
+		t.Error("the page hides that arx does not answer")
+	}
+}
+
+func TestPageOpensTheLoginWhenTheSessionEnds(t *testing.T) {
+	s := waitingSite(t)
+	page := browse(t, s, "", func(http.ResponseWriter) bool {
+		s.cookie = &http.Cookie{Name: sessionCookie, Value: "x"}
+		return false
+	})
+	wantText(t, page, `action="/login"`)
+}
+
+func TestFormsShowThatTheyAreOnTheirWay(t *testing.T) {
+	same := func(http.ResponseWriter) bool { return false }
+	const send = `const form = document.querySelector("form");
+		const send = () => form.dispatchEvent(new SubmitEvent("submit", { bubbles: true }));`
+	page := browse(t, waitingSite(t), send+`addEventListener("load", () => setTimeout(send, 100));`, same)
+	wantText(t, page, `action="/logout" data-busy=""`)
+	page = browse(t, waitingSite(t), send+`send(); addEventListener("load", () => setTimeout(() => dispatchEvent(new Event("pageshow")), 100));`, same)
+	if strings.Contains(page, "data-busy") {
+		t.Error("the form is busy after the user goes back")
+	}
+}
+
+func TestTheUserConfirmsTheRemoval(t *testing.T) {
+	page := browse(t, waitingSite(t), `
+		const dialog = document.getElementById("remove"), open = [dialog.checkVisibility()];
+		document.querySelector("[popovertarget=remove]").click();
+		open.push(dialog.checkVisibility());
+		document.querySelector("[popovertargetaction=hide]").click();
+		open.push(dialog.checkVisibility());
+		document.title = open.join();`, func(http.ResponseWriter) bool { return false })
+	wantText(t, page, "<title>false,true,false</title>")
+}

@@ -51,7 +51,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 		return admin(ctx, db, in, out, ifMissing)
 	}
 
-	engine, err := docker.Version(ctx, cmp.Or(getenv("ARX_DOCKER_SOCKET"), "/var/run/docker.sock"))
+	socket := cmp.Or(getenv("ARX_DOCKER_SOCKET"), "/var/run/docker.sock")
+	engine, err := docker.Version(ctx, socket)
 	if err != nil {
 		return fmt.Errorf("connect to Docker Engine: %w", err)
 	}
@@ -73,7 +74,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	if err := notifyReady(getenv("NOTIFY_SOCKET")); err != nil {
 		return fmt.Errorf("tell systemd that arx is ready: %w", err)
 	}
-	return serve(ctx, web.NewServer(db, dashboard), ln)
+	return serve(ctx, web.NewServer(db, dashboard, socket), ln)
 }
 
 // notifyReady tells systemd that arx accepts connections. The socket is
