@@ -31,12 +31,18 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 			return
 		}
 		defer changes.Unlock()
-		if err := changeProject(w, r, db, jobs); err != nil {
+		service, err := changeProject(w, r, db, jobs)
+		if err != nil {
 			changeFailed(w, err)
 			return
 		}
-		// Back to the page of the form.
-		http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
+		// After the save of a service, its page has the next step. The other
+		// changes are on the list.
+		next := "/projects"
+		if service > 0 {
+			next = "/services/" + strconv.FormatInt(service, 10)
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
 	}
 	mux.HandleFunc("POST /projects", func(w http.ResponseWriter, r *http.Request) {
 		if parseForm(w, r) {
@@ -75,12 +81,14 @@ func changeFailed(w http.ResponseWriter, err error) {
 	pages.ExecuteTemplate(w, "project-error", err.Error())
 }
 
-func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *runner.Runner) error {
+// changeProject makes the change of a form. It returns the ID of the service
+// that it saved, or 0.
+func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *runner.Runner) (saved int64, err error) {
 	ctx := r.Context()
 	field := r.PostForm.Get
 	id, err := strconv.ParseInt(field("id"), 10, 64)
 	if err != nil || id < 0 {
-		return catalog.ErrInvalid
+		return 0, catalog.ErrInvalid
 	}
 	action := field("action")
 	switch action {
@@ -90,10 +98,10 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 		err = catalog.DeleteProject(ctx, db, id)
 	case "service":
 		if err := jobs.CheckPort(field("ports")); err != nil {
-			return err
+			return 0, err
 		}
 		project, _ := strconv.ParseInt(field("project"), 10, 64)
-		_, err = catalog.SaveService(ctx, db, catalog.Service{
+		saved, err = catalog.SaveService(ctx, db, catalog.Service{
 			ID: id, ProjectID: project, Name: field("name"),
 			Kind: field("kind"), Source: field("source"), Branch: field("branch"),
 			Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
@@ -105,7 +113,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 		err = jobs.Remove(ctx, id)
 	default:
-		return catalog.ErrInvalid
+		return 0, catalog.ErrInvalid
 	}
-	return err
+	return saved, err
 }

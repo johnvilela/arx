@@ -437,6 +437,22 @@ func TestServicePageSavesTheSettings(t *testing.T) {
 	}
 }
 
+// The next step after the save of a new service is on its page: the
+// deployment. The other changes of the list stay on the list.
+func TestNewServiceGoesToItsPage(t *testing.T) {
+	s := shop(t)
+	create := form("/projects", "action", "service", "id", "0", "project", "1", "name", "Api", "kind", "image", "source", "redis")
+	if code, place := s.redirect(create); code != http.StatusSeeOther || place != "/services/2" {
+		t.Errorf("new service = %d %s, want a redirect to /services/2", code, place)
+	}
+	if _, body := s.get("/services/2"); !strings.Contains(body, "<title>Api · arx</title>") {
+		t.Errorf("the page is not the one of the new service:\n%s", body)
+	}
+	if code, place := s.redirect(form("/projects", "action", "project", "id", "1", "name", "Store")); code != http.StatusSeeOther || place != "/projects" {
+		t.Errorf("new name of a project = %d %s, want a redirect to /projects", code, place)
+	}
+}
+
 // The page of a service changes only the settings of that service: a form
 // with another ID or another action does nothing there.
 func TestServicePageChangesOnlyItsService(t *testing.T) {

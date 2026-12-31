@@ -41,7 +41,7 @@ sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin
 
 ## Projects and services
 
-Open **Projects**, create a project and choose **New service**. Save the settings, then choose the name of the service. Each service has its own page with its state, its history, its webhook, its settings and its deletion. The status shows the result of the last deployment, stop or start, or a saved edit awaiting deployment (Changed), not a live container health check.
+Open **Projects**, create a project and choose **New service**. Save the settings: arx opens the page of the new service. Later, choose the name of a service in the list to open its page. Each service has its own page with its state, its history, its webhook, its settings and its deletion. The status shows the result of the last deployment, stop or start, or a saved edit awaiting deployment (Changed), not a live container health check.
 
 **Deploy** adds a job to a queue. Arx runs the jobs in the background, one at a time, in the order of arrival. A second click while a deployment waits adds no second job. The page of a job shows the output of Docker while the job runs, also without JavaScript. You can close the page: the job continues. **Cancel** stops a job that waits or runs. The button is on the page of the job, and on the page of the service while the job waits or runs. A job that runs when arx stops fails: deploy again. A job that waits runs when arx starts again.
 
