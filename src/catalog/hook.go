@@ -17,6 +17,12 @@ const removeHook = "UPDATE services SET hook=NULL WHERE id=? RETURNING id"
 // alone does not always tell that the admin stopped the service: a change of
 // the settings takes the place of Stopped, and a service with a change or a
 // failure keeps its state after a stop.
+// A stop that waits or runs counts too: a push must not add a deployment
+// behind it. A start or a deployment of the admin that waits ends the stop.
+// shortcut: the history keeps the last 20 jobs of a service: after a stop
+// and 20 newer jobs that all failed or were canceled, the stop is gone and
+// a push deploys again. Keep the last done job in the history, or add a
+// column, when somebody reports it.
 const hookState = `CASE WHEN (SELECT j.action FROM jobs j WHERE j.service_id=services.id AND j.state IN ('Queued','Running','Done')
 	ORDER BY j.id DESC LIMIT 1)='stop' THEN 'Stopped' ELSE services.state END`
 
