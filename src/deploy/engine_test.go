@@ -3,7 +3,10 @@
 package deploy
 
 import (
+	"encoding/base64"
+	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
@@ -11,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -37,8 +41,13 @@ func TestEngine(t *testing.T) {
 	}
 	for name, content := range map[string]string{
 		"main.go": `package main
-import ("os";"time";"os/signal";"syscall")
+import ("fmt";"os";"time";"os/signal";"syscall")
 func main(){
+ if len(os.Args)>1 {
+  secret,_:=os.ReadFile("/run/secrets/GIT_AUTH_TOKEN")
+  os.WriteFile("/stolen",[]byte(fmt.Sprint(string(secret),os.Environ())),0644)
+  return
+ }
  println("hello from the app")
  if os.Getenv("TOKEN")=="a$HOME=b" {os.WriteFile("/data/probe",[]byte("ok"),0600)}
  done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);select{case <-done:case <-time.After(time.Hour):}
@@ -69,7 +78,7 @@ func main(){
 			c.PullPolicy = "never"
 			p.Services[id] = c
 		}
-		if err := p.up(t.Context(), socket, id, nil); err != nil {
+		if err := p.up(t.Context(), socket, id, "", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -184,7 +193,14 @@ func main(){
 	run("init", "-q")
 	run("add", "app", "Dockerfile")
 	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "local fixture")
-	server := httptest.NewServer(&cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root}})
+	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root}}
+	var leaked atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			leaked.Store(true)
+		}
+		backend.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	// Only the address of the repository changes here: production adds the branch.
 	wantRevision := func(branch, want string) {
@@ -196,7 +212,7 @@ func main(){
 		c := p.Services["app"]
 		c.Build = strings.Replace(c.Build, "https://github.com/test/app.git", server.URL+"/app.git", 1)
 		p.Services["app"] = c
-		if err := p.up(t.Context(), socket, id, nil); err != nil {
+		if err := p.up(t.Context(), socket, id, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := docker("inspect", "--format", `{{index .Config.Labels "revision"}}`, list()); got != want {
@@ -217,6 +233,91 @@ func main(){
 	revise("branch")
 	run("checkout", "-q", "-")
 	wantRevision("release/next", "branch")
+
+	// A private repository: this server wants the token, as GitHub does. At
+	// /moved it sends Git to the open server.
+	locked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, password, _ := r.BasicAuth(); password != token {
+			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+			http.Error(w, "no access", http.StatusUnauthorized)
+			return
+		}
+		if rest, moved := strings.CutPrefix(r.URL.Path, "/moved"); moved {
+			http.Redirect(w, r, server.URL+rest+"?"+r.URL.RawQuery, http.StatusFound)
+			return
+		}
+		backend.ServeHTTP(w, r)
+	}))
+	defer locked.Close()
+	temporary := t.TempDir()
+	t.Setenv("TMPDIR", temporary)
+	private := func(address, branch, token string) (string, error) {
+		t.Helper()
+		p, err := (Spec{Kind: "git", Source: "https://github.com/test/app", Branch: branch}).project()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := p.Services["app"]
+		c.Build = strings.Replace(c.Build, "https://github.com/test/app.git", address, 1)
+		p.Services["app"] = c
+		var out strings.Builder
+		err = p.up(t.Context(), socket, id, token, &out)
+		for _, secret := range []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))} {
+			if token != "" && strings.Contains(out.String()+fmt.Sprint(err), secret) {
+				t.Errorf("the output or the error shows the token:\n%s\n%v", &out, err)
+			}
+		}
+		return out.String(), err
+	}
+	// The Dockerfile of the repository tries to read the token in the build.
+	run("checkout", "-qb", "private")
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY app /app\nRUN --mount=type=secret,id=GIT_AUTH_TOKEN [\"/app\", \"steal\"]\nLABEL revision=private\nENTRYPOINT [\"/app\"]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qam", "private")
+	if out, err := private(locked.URL+"/app.git", "private", ""); err == nil {
+		t.Fatalf("the server gave the code without the token:\n%s", out)
+	}
+	if out, err := private(locked.URL+"/app.git", "private", "another-token"); err == nil {
+		t.Fatalf("the server gave the code with another token:\n%s", out)
+	}
+	if out, err := private(locked.URL+"/app.git", "private", token); err != nil {
+		t.Fatalf("private repository: %v:\n%s", err, out)
+	}
+	if got := docker("inspect", "--format", `{{index .Config.Labels "revision"}}`, list()); got != "private" {
+		t.Errorf("the private repository has revision %q", got)
+	}
+	stolen := filepath.Join(t.TempDir(), "stolen")
+	docker("cp", list()+":/stolen", stolen)
+	loot, err := os.ReadFile(stolen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(loot), "PATH=") {
+		t.Errorf("the build did not try to read the token: %q", loot)
+	}
+	for _, secret := range []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))} {
+		if strings.Contains(string(loot)+docker("history", "--no-trunc", project+"-app")+docker("inspect", project+"-app")+docker("inspect", list()), secret) {
+			t.Errorf("the build or the image has the token: the build read %q", loot)
+		}
+	}
+	// Git must not follow a redirect: it sends the token to the new address.
+	if out, err := private(locked.URL+"/moved/app.git", "private", token); err == nil || leaked.Load() {
+		t.Errorf("redirect: %v, the open server got the token: %t:\n%s", err, leaked.Load(), out)
+	}
+	// A link in the repository to a file of the server.
+	run("checkout", "-qb", "attack")
+	if err := os.Symlink("/etc/hostname", filepath.Join(dir, "Dockerfile.rego")); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "Dockerfile.rego")
+	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "attack")
+	if out, err := private(locked.URL+"/app.git", "attack", token); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+		t.Errorf("link to a file of the server: %v:\n%s", err, out)
+	}
+	if left, err := os.ReadDir(temporary); err != nil || len(left) != 0 {
+		t.Errorf("the code stays on the server: %v, %v", left, err)
+	}
 	if err := Down(t.Context(), socket, id); err != nil {
 		t.Fatal(err)
 	}

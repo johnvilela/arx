@@ -1,0 +1,191 @@
+package deploy
+
+import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const token = "ghs_never-show-this-token"
+
+// private is a Git service that needs the token.
+var private = Spec{ID: 7, Kind: "git", Source: "https://github.com/example/demo", Branch: "release/1.2", Token: token}
+
+// fakeTools puts shell scripts with the names git and docker first in PATH.
+// Each one writes what it gets to a file with its name in the folder that
+// fakeTools returns: the arguments, a line "--", then the environment. The
+// folder that Git must fill is in $dest, and the one that Docker builds in
+// $build.
+func fakeTools(t *testing.T, git, docker string) (record string) {
+	t.Helper()
+	record = t.TempDir()
+	fakeDocker(t, `{ echo "$@"; echo --; env; echo --; cat; } > `+record+`/docker
+build=$(sed -n 's/.*"build":"\([^"]*\)".*/\1/p' `+record+`/docker)
+`+docker)
+	script := `{ echo "$@"; echo --; env; } > ` + record + `/git
+for dest; do :; done
+` + git
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "git"), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// got returns what a fake tool wrote, or nothing when it did not run.
+func got(t *testing.T, record, tool string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(record, tool))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestPrivateSource(t *testing.T) {
+	record := fakeTools(t, `echo "Cloning"; mkdir "$dest/.git"; echo FROM scratch > "$dest/Dockerfile"; ln -s Dockerfile "$dest/link"`, `ls -A "$build"`)
+	var out strings.Builder
+	if err := Up(t.Context(), "/run/docker.sock", private, &out); err != nil {
+		t.Fatal(err)
+	}
+	args, env, _ := strings.Cut(got(t, record, "git"), "\n--\n")
+	dir := args[strings.LastIndex(args, " ")+1:]
+	if want := "clone --depth 1 --no-tags --branch=release/1.2 -- https://github.com/example/demo.git " + dir; args != want || !filepath.IsAbs(dir) {
+		t.Errorf("git got the arguments %q, want %q", args, want)
+	}
+	// Only Git has the token, and only in its environment: every user of the
+	// server can read the arguments of a process.
+	header := "GIT_CONFIG_VALUE_0=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+	// Git has no settings of the server or of a user, asks no question, and
+	// follows no redirect: it would send the token to the new address.
+	want := []string{
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_KEY_0=http.https://github.com/example/demo.git.extraHeader",
+		"GIT_CONFIG_KEY_1=http.followRedirects",
+		"GIT_CONFIG_NOSYSTEM=1",
+		header,
+		"GIT_CONFIG_VALUE_1=false",
+		"GIT_TERMINAL_PROMPT=0",
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+	}
+	// The shell of the fake adds its own variables.
+	lines := slices.DeleteFunc(strings.Split(strings.TrimSpace(env), "\n"), func(line string) bool {
+		name, _, _ := strings.Cut(line, "=")
+		return slices.Contains([]string{"PWD", "OLDPWD", "SHLVL", "_"}, name)
+	})
+	slices.Sort(lines)
+	if !slices.Equal(lines, want) {
+		t.Errorf("git got the environment:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	// Docker builds the folder: the files of the repository without the
+	// folder of Git, as with a public repository.
+	if !strings.Contains(got(t, record, "docker"), `"build":"`+dir+`"`) || out.String() != "Cloning\nDockerfile\nlink\n" {
+		t.Errorf("Docker did not build the code:\n%s\noutput: %q", got(t, record, "docker"), out.String())
+	}
+	for _, secret := range []string{token, header[len("GIT_CONFIG_VALUE_0=Authorization: Basic "):]} {
+		if strings.Contains(args+got(t, record, "docker")+out.String(), secret) {
+			t.Error("the token left the environment of Git")
+		}
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Errorf("the code stays on the server: %v", err)
+	}
+}
+
+// The Docker CLI reads some files of the folder on the server. A repository
+// can make one of them a link to a file of the server, such as the key of arx:
+// Buildx 0.39 prints a line of the target of Dockerfile.rego in its error.
+func TestRefuseASourceThatReadsTheServer(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(target, []byte("the-key-of-arx"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, attack := range []string{
+		`ln -s ` + target + ` "$dest/Dockerfile"`,
+		`ln -s ` + target + ` "$dest/.dockerignore"`,
+		`ln -s ` + target + ` "$dest/Dockerfile.rego"`,
+		`ln -s ` + target + ` "$dest/Dockerfile.dockerignore"`,
+		`ln -s ` + target + ` "$dest/dockerfile"`,
+		`ln -s ` + target + ` "$dest/.DockerIgnore"`,
+		`echo FROM scratch > "$dest/real"; ln -s real "$dest/Dockerfile"`,
+		`mkdir "$dest/Dockerfile"`,
+		`mkfifo "$dest/Dockerfile"`,
+	} {
+		record := fakeTools(t, attack, "")
+		var out strings.Builder
+		err := Up(t.Context(), "/run/docker.sock", private, &out)
+		if err == nil || !strings.Contains(err.Error(), "is not a regular file") || got(t, record, "docker") != "" {
+			t.Errorf("%s: %v, Docker ran: %t, want a refusal", attack, err, got(t, record, "docker") != "")
+		}
+		args, _, _ := strings.Cut(got(t, record, "git"), "\n--\n")
+		if _, err := os.Lstat(args[strings.LastIndex(args, " ")+1:]); !os.IsNotExist(err) {
+			t.Errorf("%s: the code stays on the server: %v", attack, err)
+		}
+	}
+	// A link with another name stays in the folder: Docker does not follow it.
+	record := fakeTools(t, `echo FROM scratch > "$dest/Dockerfile"; ln -s `+target+` "$dest/README"; mkdir "$dest/sub"; ln -s `+target+` "$dest/sub/Dockerfile"`, "")
+	if err := Up(t.Context(), "/run/docker.sock", private, nil); err != nil || got(t, record, "docker") == "" {
+		t.Errorf("a link with another name: %v", err)
+	}
+}
+
+func TestPrivateSourceFailure(t *testing.T) {
+	for _, git := range []string{
+		// GitHub refuses the token.
+		`echo "fatal: no access"; echo FROM scratch > "$dest/Dockerfile"; exit 128`,
+		// Docker must not build the folder of another program.
+		`rmdir "$dest"`,
+	} {
+		record := fakeTools(t, git, "")
+		var out strings.Builder
+		err := Up(t.Context(), "/run/docker.sock", private, &out)
+		if err == nil || got(t, record, "docker") != "" {
+			t.Errorf("%s: %v, Docker ran: %t, want a failure before Docker", git, err, got(t, record, "docker") != "")
+		}
+		if strings.Contains(err.Error()+out.String(), token) {
+			t.Errorf("%s: the token is in the error or the output", git)
+		}
+		args, _, _ := strings.Cut(got(t, record, "git"), "\n--\n")
+		if _, err := os.Lstat(args[strings.LastIndex(args, " ")+1:]); !os.IsNotExist(err) {
+			t.Errorf("%s: the code stays on the server: %v", git, err)
+		}
+	}
+	// No folder for the code.
+	record := fakeTools(t, "", "")
+	t.Setenv("TMPDIR", filepath.Join(record, "missing"))
+	if err := Up(t.Context(), "/run/docker.sock", private, nil); err == nil || got(t, record, "git")+got(t, record, "docker") != "" {
+		t.Errorf("without a temporary folder: %v, want a failure before Git", err)
+	}
+}
+
+// Only a Git source has code to get, and a public one needs no token: Docker
+// gets it, and nothing of the repository comes to the disk of the server.
+func TestOnlyAPrivateGitSourceUsesGit(t *testing.T) {
+	for _, s := range []Spec{
+		{ID: 7, Kind: "git", Source: "https://github.com/example/demo"},
+		{ID: 7, Kind: "image", Source: "nginx", Token: token},
+		{ID: 7, Kind: "compose", Source: "services:\n  app:\n    image: nginx", Token: token},
+	} {
+		record := fakeTools(t, "", "")
+		if err := Up(t.Context(), "/run/docker.sock", s, nil); err != nil {
+			t.Fatal(err)
+		}
+		if docker := got(t, record, "docker"); got(t, record, "git") != "" || strings.Contains(docker, token) || s.Kind == "git" && !strings.Contains(docker, `"build":"https://github.com/example/demo.git"`) {
+			t.Errorf("%s: Git ran: %t, Docker got:\n%s", s.Kind, got(t, record, "git") != "", docker)
+		}
+	}
+}
+
+// The limit is for the two steps together, and the words are the same.
+func TestSlowPrivateSource(t *testing.T) {
+	record := fakeTools(t, "sleep 60", "")
+	limit = 100 * time.Millisecond
+	t.Cleanup(func() { limit = 10 * time.Minute })
+	if err := Up(t.Context(), "/run/docker.sock", private, nil); err != errSlow || got(t, record, "docker") != "" {
+		t.Errorf("slow download: %v, want the limit in plain words and no build", err)
+	}
+}
