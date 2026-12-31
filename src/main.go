@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"slices"
 	"syscall"
 	"time"
@@ -60,6 +61,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	if isAdmin {
 		return admin(ctx, db, in, out, ifMissing)
 	}
+
+	// Go keeps memory for each CPU that it uses, and arx has work for few: on
+	// 12 CPUs, 4 save 0.3 MB after a login and 1 MB after many page loads.
+	runtime.GOMAXPROCS(min(4, runtime.GOMAXPROCS(0)))
 
 	socket := cmp.Or(getenv("ARX_DOCKER_SOCKET"), "/var/run/docker.sock")
 	engine, err := docker.Version(ctx, socket)

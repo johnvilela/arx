@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +83,16 @@ func TestRunServesUntilCancelled(t *testing.T) {
 	}
 	if err := stop(); err != nil {
 		t.Errorf("run after cancel = %v, want nil", err)
+	}
+}
+
+// Go keeps memory for each CPU that it uses, and arx has work for few.
+func TestRunUsesFourCPUsAtMost(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8)) // Like a server with 8 CPUs.
+	_, stop := start(t, map[string]string{"ARX_ADDR": "127.0.0.1:0"})
+	defer stop()
+	if cpus := runtime.GOMAXPROCS(0); cpus != 4 {
+		t.Errorf("arx uses %d CPUs, want 4", cpus)
 	}
 }
 
