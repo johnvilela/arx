@@ -138,10 +138,10 @@ func TestServices(t *testing.T) {
 			t.Fatalf("updated env = %q, %v", got.Env, err)
 		}
 	}
-	if err := DeleteService(ctx, db, id); err != nil {
+	// The runner deletes a service, with its jobs.
+	if _, err := db.Exec("DELETE FROM services WHERE id=?", id); err != nil {
 		t.Fatal(err)
 	}
-	invalid(t, DeleteService(ctx, db, id))
 	_, err = Get(ctx, db, id)
 	invalid(t, err)
 	s.ID = 0
@@ -327,34 +327,6 @@ func TestKeyCreationNeedsDatabaseDirectory(t *testing.T) {
 	}
 	if _, err := envCipher(t.Context(), db, true); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing directory: %v", err)
-	}
-}
-
-func TestCleanupIDWithoutSecrets(t *testing.T) {
-	db, path := database(t)
-	ctx := t.Context()
-	s := service(t, db)
-	id, err := SaveService(ctx, db, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored, err := Get(ctx, db, id)
-	if err != nil || stored.RunID <= 0 {
-		t.Fatal("missing run id", err)
-	}
-	if err := os.Remove(path + ".key"); err != nil {
-		t.Fatal(err)
-	}
-	_, err = CleanupID(ctx, db, id+1)
-	invalid(t, err)
-	if got, err := CleanupID(ctx, db, id); err != nil || got != 0 {
-		t.Fatalf("draft: %v, %v", got, err)
-	}
-	if err := SetState(ctx, db, id, "Failed"); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := CleanupID(ctx, db, id); err != nil || got != stored.RunID {
-		t.Fatalf("failed deployment: %v, %v", got, err)
 	}
 }
 

@@ -157,11 +157,6 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	return s.ID, tx.Commit()
 }
 
-func DeleteService(ctx context.Context, db *sql.DB, id int64) error {
-	_, err := result(db.QueryRowContext(ctx, "DELETE FROM services WHERE id=? RETURNING id", id))
-	return err
-}
-
 func SetState(ctx context.Context, db *sql.DB, id int64, state string) error {
 	_, err := result(db.QueryRowContext(ctx, "UPDATE services SET state=? WHERE id=? RETURNING id", state, id))
 	return err
@@ -184,14 +179,4 @@ func Get(ctx context.Context, db *sql.DB, id int64) (Service, error) {
 		s.Env = string(plain)
 	}
 	return s, err
-}
-
-// CleanupID works even when the key for deployment secrets is lost.
-func CleanupID(ctx context.Context, db *sql.DB, id int64) (int64, error) {
-	var cleanup int64
-	err := db.QueryRowContext(ctx, "SELECT CASE WHEN state='Draft' THEN 0 ELSE run_id END FROM services WHERE id=?", id).Scan(&cleanup)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("%w. Service not found.", ErrInvalid)
-	}
-	return cleanup, err
 }
