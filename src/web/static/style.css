@@ -676,21 +676,10 @@ select {
   gap: 0.75rem;
 }
 
-/* Its history */
-.jobs {
-  padding: 0;
-  list-style: none;
-}
-
+/* Its history: a list like the addresses, with the parts of a job at the
+   start of the line */
 .jobs li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 1.5rem;
-  padding: 0.5rem 0;
-}
-
-.jobs li + li {
-  border-top: 1px dashed var(--line);
+  justify-content: flex-start;
 }
 
 .jobs a,
