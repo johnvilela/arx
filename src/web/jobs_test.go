@@ -78,7 +78,9 @@ func TestServicePage(t *testing.T) {
 		"Saved keys: TOKEN", "data:/app", `value="8081:80"`, `name="action" value="service"`,
 		// The settings form sends the ID of its service to this address.
 		"<form class=\"editor\" method=\"post\">\n  <input type=\"hidden\" name=\"id\" value=\"1\">",
-		`action="/services/1/delete"`, `name="action" value="delete-service"`)
+		`action="/services/1/delete"`, `name="action" value="delete-service"`,
+		// arx cannot remove what other sites keep.
+		"A webhook on GitHub or GitLab that calls this service stays there: remove it there.")
 	for _, path := range []string{"/services/2", "/services/0", "/services/-1", "/services/abc", "/services/1x", "/services/1/x", "/services/"} {
 		if code, body := s.get(path); code != http.StatusNotFound || strings.Contains(body, "Web") {
 			t.Errorf("GET %s = %d, want 404", path, code)
