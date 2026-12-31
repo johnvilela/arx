@@ -93,7 +93,9 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	mux.HandleFunc("GET /vt323.woff2", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, "vt323.woff2", true) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.PingContext(r.Context()); err != nil {
-			log.Printf("health check: %v", err)
+			if !gone(err) {
+				log.Printf("health check: %v", err)
+			}
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -216,9 +218,15 @@ func serveFile(w http.ResponseWriter, r *http.Request, name string, keep bool) {
 	http.ServeFileFS(w, r, static, "static/"+name)
 }
 
+// gone tells that the visitor went away before the answer. This is no
+// problem of arx: without a session, anybody could fill the log this way.
+func gone(err error) bool { return errors.Is(err, context.Canceled) }
+
 // internalError keeps the details in the log.
 func internalError(w http.ResponseWriter, err error) {
-	log.Print(err)
+	if !gone(err) {
+		log.Print(err)
+	}
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 

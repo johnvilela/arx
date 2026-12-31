@@ -1,10 +1,14 @@
 package web
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -227,6 +231,41 @@ func TestDatabaseErrorsAreHidden(t *testing.T) {
 	home.AddCookie(cookie)
 	check(home)
 	check(loginRequest(email, password))
+}
+
+// A visitor that went away is no problem of arx. Without a session, anybody
+// could fill the log this way.
+func TestAVisitorThatWentAwayIsNotInTheLog(t *testing.T) {
+	s, hook, _ := hooked(t)
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	visit := func(ctx context.Context, method, path string) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, nil).WithContext(ctx)
+		req.AddCookie(s.cookie)
+		rec := httptest.NewRecorder()
+		NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
+		if rec.Code < 500 || strings.Contains(rec.Body.String(), "cancel") {
+			t.Errorf("%s %s = %d %q, want a failure without details", method, path, rec.Code, rec.Body)
+		}
+	}
+	visit(gone, "GET", "/")
+	visit(gone, "GET", "/healthz")
+	visit(gone, "POST", hook)
+	visit(gone, "POST", "/hooks/1")
+	if output.Len() != 0 {
+		t.Errorf("the log has a visitor that went away:\n%s", &output)
+	}
+	// A problem of arx is in the log.
+	s.db.Close()
+	visit(t.Context(), "GET", "/")
+	visit(t.Context(), "GET", "/healthz")
+	if strings.Count(output.String(), "\n") != 2 {
+		t.Errorf("the log has not the two problems of arx:\n%s", &output)
+	}
 }
 
 func TestHealthFailsWithoutDatabase(t *testing.T) {
