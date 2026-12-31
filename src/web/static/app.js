@@ -21,6 +21,8 @@ async function refresh() {
       const page = new DOMParser().parseFromString(await answer.text(), "text/html");
       for (const part of document.querySelectorAll("[data-live]")) {
         const next = page.getElementById(part.id);
+        // Keep troubleshooting open while the certificate is pending.
+        if (part.querySelector("details[open]")) next.querySelector("details")?.setAttribute("open", "");
         // A part without a change keeps its focus and its selected text.
         if (!part.isEqualNode(next)) part.replaceChildren(...next.childNodes);
       }

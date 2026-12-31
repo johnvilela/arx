@@ -11,8 +11,8 @@
   --background: #0b0500;
   --raised: #1c0e02;
   --text: #ff9124;
-  --bright: #ffb55c;
-  --dim: #d0701c;
+  --bright: #ffc071;
+  --dim: #df8334;
   --line: #a35310;
   --glow: #ff7a0066;
   --good: #5fe08a;
@@ -27,11 +27,13 @@
 body {
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
   min-height: 100vh;
+  min-height: 100svh;
   margin: 0;
   background: var(--background);
   color: var(--text);
-  font: 1.375rem/1.4 VT323, ui-monospace, monospace;
+  font: 1.25rem/1.4 VT323, ui-monospace, monospace;
 }
 
 /* The lines of an old screen. */
@@ -93,10 +95,27 @@ a:hover {
 header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 1rem;
   padding: 0.5rem clamp(1rem, 2.5vw, 2.5rem);
   border-bottom: 1px solid var(--line);
   background: var(--raised);
+}
+
+.caption {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 1rem;
+  color: var(--bright);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.caption::after {
+  flex: 1;
+  height: 11px;
+  background: repeating-linear-gradient(var(--line) 0 1px, transparent 1px 5px);
+  content: "";
 }
 
 header img,
@@ -106,6 +125,7 @@ header img,
 
 main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2rem;
   padding: 1.75rem clamp(1rem, 2.5vw, 2.5rem) 2.5rem;
 }
@@ -119,7 +139,7 @@ main {
 }
 
 h1 {
-  font-size: 2.25rem;
+  font-size: 2.75rem;
   line-height: 1.1;
   overflow-wrap: anywhere;
 }
@@ -150,7 +170,7 @@ h1 span {
 .columns {
   display: grid;
   gap: 2rem 1.5rem;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .columns {
@@ -163,6 +183,7 @@ h1 span {
   min-width: 0;
   padding: 1.5rem 1.25rem 1.25rem;
   border: 1px solid var(--line);
+  background: linear-gradient(transparent, #ff7a0009);
   overflow-wrap: anywhere;
 }
 
@@ -173,14 +194,25 @@ h1 span {
   left: 0.75rem;
   padding: 0 0.5rem;
   background: var(--background);
+  letter-spacing: 0.05em;
   font-size: 1.375rem;
   line-height: 1.4;
   text-transform: uppercase;
 }
 
+.tiles .panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.tiles p:last-child {
+  text-wrap: balance;
+  margin-top: auto;
+}
+
 .value {
   color: var(--bright);
-  font-size: 2.25rem;
+  font-size: 2.625rem;
   line-height: 1.2;
 }
 
@@ -294,6 +326,12 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
   background: var(--raised);
 }
 
+summary {
+  color: var(--bright);
+  cursor: pointer;
+  line-height: 2.75rem;
+}
+
 .notice ul {
   margin: 0.5rem 0 1rem;
   padding-left: 1.5rem;
@@ -329,6 +367,7 @@ button {
 }
 
 input {
+  min-width: 0;
   width: 100%;
   background: var(--raised);
   caret-color: var(--bright);
@@ -439,6 +478,8 @@ form + .danger {
 
 .login .logo {
   justify-self: center;
+  max-width: 100%;
+  height: auto;
   margin-bottom: 0.5rem;
 }
 
@@ -449,6 +490,53 @@ form + .danger {
 .login button {
   justify-self: stretch;
   margin-top: 0.5rem;
+}
+
+@container (min-width: 66rem) {
+  .tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 36rem) {
+  .caption {
+    font-size: 0;
+    gap: 0;
+  }
+
+  main {
+    padding: 1.25rem 0.75rem;
+    gap: 1.5rem;
+  }
+
+  h1 {
+    font-size: 2rem;
+  }
+
+  .tiles {
+    gap: 1.5rem 0.75rem;
+    font-size: 1.125rem;
+  }
+
+  .panel {
+    padding: 1.125rem 0.75rem 0.875rem;
+  }
+
+  .panel > h2 {
+    left: 0.375rem;
+    padding: 0 0.25rem;
+    font-size: 1.125rem;
+    letter-spacing: normal;
+  }
+
+  .value {
+    font-size: 1.75rem;
+  }
+
+  .row input,
+  .row .primary {
+    flex-basis: 100%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

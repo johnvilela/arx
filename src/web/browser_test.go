@@ -143,3 +143,20 @@ func TestTheUserConfirmsTheRemoval(t *testing.T) {
 		document.title = open.join();`, func(http.ResponseWriter) bool { return false })
 	wantText(t, page, "<title>false,true,false</title>")
 }
+
+func TestPageLayout(t *testing.T) {
+	page := browse(t, waitingSite(t), `
+		addEventListener("load", () => {
+			// Chrome limits window sizes, so resize the page container.
+			const body = document.body;
+			const help = document.querySelector(".notice details");
+			document.title = [320, 768, 1280].map(width => {
+				body.style.width = width + "px";
+				const grid = getComputedStyle(document.querySelector("#server"));
+				return grid.gridTemplateColumns.split(" ").length + "/" + (body.scrollWidth <= width);
+			}).join();
+			if (!help || help.open) document.title = "Expected collapsed HTTPS help";
+			else help.open = true;
+		});`, func(http.ResponseWriter) bool { return false })
+	wantText(t, page, "<title>2/true,2/true,4/true</title>", "<details open")
+}

@@ -7,6 +7,7 @@
   <body>
     <header>
       <img src="/logo.svg?v={{version}}" alt="arx" width="68" height="20">
+      <span class="caption">Server console</span>
       <form method="post" action="/logout">
         <button>Log out</button>
       </form>
@@ -16,14 +17,14 @@
         <h1><span>arx@</span>{{.Name}}</h1>
         <p id="up" data-live>{{with .Host}}Up {{.Up}}{{end}}</p>
       </div>
-      <p id="lost" class="problem" role="alert" hidden>arx does not answer. The values on this page can be old.</p>
+      <p id="lost" class="problem" role="alert" hidden>arx does not answer. Values may be out of date. Reconnecting…</p>
 
       <div id="server" class="tiles" data-live>
         <section class="panel" aria-labelledby="docker">
           <h2 id="docker">Docker Engine</h2>
           {{with .Engine}}
           <p class="value"><span class="state good">Running</span></p>
-          <p>Version {{.}}</p>
+          <p>v{{.}}</p>
           {{else}}
           <p class="value"><span class="state bad">Not running</span></p>
           <p>Run <code>sudo systemctl restart docker</code> on the server.</p>
@@ -58,7 +59,7 @@
       {{if .Proxy}}
       <div class="columns">
         <section class="panel" aria-labelledby="address">
-          <h2 id="address">Address of arx</h2>
+          <h2 id="address">Server addresses</h2>
           <div id="addresses" data-live aria-live="polite">
             {{if or .IP .Domain}}
             <ul class="addresses">
@@ -75,16 +76,19 @@
             {{end}}
             {{if and .Domain (not .Ready)}}
             <div class="notice">
-              <p>The certificate can take a minute after you save. This page checks it again by itself. If it is still not ready:</p>
-              <ul>
-                {{with .Hint}}<li>{{.}}</li>{{end}}
-                <li>Open the ports 80 and 443 in the firewall of your VPS provider.</li>
-                <li>Correct the problem first, then try again: Let's Encrypt accepts only 5 failures per hour.</li>
-                <li>If the domain worked before, its certificate can be expired. Then run <code>sudo systemctl restart arx-proxy</code> on the server.</li>
-              </ul>
-              <form method="post" action="/domain">
-                <button name="domain" value="{{.Domain}}">Try again</button>
-              </form>
+              <p>Waiting for the HTTPS certificate. Arx checks automatically.</p>
+              {{with .Hint}}<p class="wait">{{.}}</p>{{end}}
+              <details>
+                <summary>Troubleshoot HTTPS</summary>
+                <ul>
+                  <li>Open the ports 80 and 443 in the firewall of your VPS provider.</li>
+                  <li>Correct the problem first, then try again: Let's Encrypt accepts only 5 failures per hour.</li>
+                  <li>If the domain worked before, its certificate can be expired. Then run <code>sudo systemctl restart arx-proxy</code> on the server.</li>
+                </ul>
+                <form method="post" action="/domain">
+                  <button name="domain" value="{{.Domain}}">Try again</button>
+                </form>
+              </details>
             </div>
             {{end}}
           </div>
@@ -97,7 +101,7 @@
           {{else}}
           <form method="post" action="/domain">
             <label for="domain">{{if .Domain}}Change the domain{{else}}Add a domain{{end}}</label>
-            <p id="help">First, create a DNS record of type A{{with .IP}} with the value <code>{{.}}</code>{{else}} with the public IPv4 address of this server{{end}}.</p>
+            <p id="help">Point the DNS A record to{{with .IP}} <code>{{.}}</code>{{else}} the public IPv4 address of this server{{end}}.</p>
             {{with .Problem}}<p id="problem" class="problem" role="alert">{{.}}</p>{{end}}
             <div class="row">
               <input id="domain" name="domain" value="{{.Input}}" placeholder="arx.example.com" required maxlength="253" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" {{if .Problem}}aria-invalid="true" aria-describedby="problem help"{{else}}aria-describedby="help"{{end}}>
