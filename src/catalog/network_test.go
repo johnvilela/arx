@@ -212,3 +212,85 @@ func TestDeleteProjectAsksDockerOnlyForItsNetwork(t *testing.T) {
 		}
 	}
 }
+
+// Docker gives a host port to the containers of a deployment, and a stopped
+// container takes its port again at the next start. So a port stays with its
+// service after an edit, until the next deployment of that service that ends
+// well.
+func TestHostPortStaysWithTheContainers(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	save := func(s Service) int64 {
+		t.Helper()
+		id, err := SaveService(ctx, db, s)
+		if err != nil {
+			t.Fatalf("save %s with the port %s: %v", s.Name, s.Ports, err)
+		}
+		return id
+	}
+	// deploy does what the runner does around Docker.
+	deploy := func(s Service, worked bool) {
+		t.Helper()
+		if _, err := PrepareNetwork(ctx, db, s); err != nil {
+			t.Fatalf("deploy %s with the port %s: %v", s.Name, s.Ports, err)
+		}
+		if worked {
+			if err := ReleaseAliases(ctx, db, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	private := service(t, db)
+	private.Name, private.Env, private.Ports = "Private", "", "8081:80"
+	private.ID = save(private)
+	deploy(private, true)
+	// The admin gives another port to the service, and does not deploy it:
+	// its containers have the old port.
+	private.Ports = "8082:80"
+	save(private)
+	site := Service{ProjectID: private.ProjectID, Name: "Site", Kind: "image", Source: "nginx", Ports: "8081:80"}
+	_, err := SaveService(ctx, db, site)
+	reason(t, err, heldPort)
+	// A deployment that failed can leave a container on each of the two ports.
+	deploy(private, false)
+	_, err = SaveService(ctx, db, site)
+	reason(t, err, heldPort)
+	// The deployment that ends well frees the old port, and keeps the new one.
+	deploy(private, true)
+	site.ID = save(site)
+	site.Ports = "8082:80"
+	_, err = SaveService(ctx, db, site)
+	reason(t, err, samePort)
+	// A database from before this rule can have one port in two services.
+	// arx then starts no container of the one or the other on that port.
+	site.Ports = "8081:80"
+	if _, err := db.Exec("UPDATE services SET ports='8081:80' WHERE id=?", private.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = PrepareNetwork(ctx, db, site)
+	reason(t, err, samePort)
+	if _, err := db.Exec("UPDATE services SET ports='8082:80' WHERE id=?", private.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The containers of a failed deployment keep the port after an edit too.
+	deploy(site, false)
+	site.Ports = "8083:80"
+	save(site)
+	other := Service{ProjectID: private.ProjectID, Name: "Other", Kind: "image", Source: "nginx", Ports: "8081:80"}
+	_, err = SaveService(ctx, db, other)
+	reason(t, err, heldPort)
+	_, err = PrepareNetwork(ctx, db, Service{ID: private.ID, ProjectID: private.ProjectID, Name: "Private", Ports: "8081:80"})
+	reason(t, err, heldPort)
+	// A service without a port, after its deployment, has no port. A deleted
+	// service has none.
+	site.Ports = ""
+	save(site)
+	deploy(site, true)
+	other.ID = save(other)
+	deploy(other, true)
+	if _, err := db.Exec("DELETE FROM services WHERE id=?", other.ID); err != nil {
+		t.Fatal(err)
+	}
+	site.Ports = "8081:80"
+	save(site)
+}

@@ -42,6 +42,8 @@ const (
 	projectName = "Another project has that name. Use another name."
 	serviceName = "Another service of the project has that name. Use another name."
 	sameAddress = "Two services of a project cannot have names that give the same address. Rename one of them. A renamed service keeps its old address until its next deployment."
+	samePort    = "Another service uses that host port. Use another host port: each service needs its own."
+	heldPort    = "The containers of another service still have that host port, from its last deployment. Deploy that service again, or use another host port."
 )
 
 func TestProjects(t *testing.T) {
@@ -643,4 +645,15 @@ func TestFailedSecretChangeKeepsTheOldOne(t *testing.T) {
 	if _, err := Secret(ctx, db, "github"); err == nil {
 		t.Error("read from closed database")
 	}
+}
+
+func TestHostPortHasOneService(t *testing.T) {
+	db, _ := database(t)
+	s := service(t, db)
+	if _, err := SaveService(t.Context(), db, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Name, s.Ports = "Api", "8080:81"
+	_, err := SaveService(t.Context(), db, s)
+	reason(t, err, samePort)
 }

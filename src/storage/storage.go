@@ -81,6 +81,18 @@ const jobs = `
 // now, and no page removes that token.
 const oldToken = "DELETE FROM secrets WHERE name = 'github'; DELETE FROM settings WHERE name = 'github'"
 
+// The host ports that the containers of a service can have: Docker gives a
+// stopped container its port again at the next start, also after an edit of
+// the settings. The containers of a draft have none.
+const heldPorts = `
+	CREATE TABLE held_ports (
+		service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+		port INTEGER NOT NULL,
+		PRIMARY KEY(service_id,port)
+	) STRICT, WITHOUT ROWID;
+	INSERT INTO held_ports SELECT id, cast(ports AS INTEGER) FROM services WHERE ports<>'' AND state<>'Draft'
+`
+
 // Each start runs the migrations that the database does not have. Never
 // change a migration that is in a release: add a new one at the end.
 var migrations = []string{
@@ -104,6 +116,7 @@ var migrations = []string{
 		PRIMARY KEY(service_id,slug)
 	 ) STRICT, WITHOUT ROWID`,
 	"ALTER TABLE services ADD COLUMN resolved BLOB",
+	heldPorts,
 }
 
 func migrate(db *sql.DB) error {

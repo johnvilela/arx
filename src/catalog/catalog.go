@@ -200,6 +200,9 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	if err == nil {
 		err = checkAlias(ctx, tx, s)
 	}
+	if err == nil {
+		err = checkPort(ctx, tx, s)
+	}
 	if err == nil && replace {
 		err = saveEnv(ctx, tx, s)
 	}

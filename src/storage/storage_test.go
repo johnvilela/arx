@@ -461,3 +461,39 @@ func TestOpenRemovesTheOldGitHubToken(t *testing.T) {
 		t.Errorf("after the upgrade: %q, %v, want all but the token", left, err)
 	}
 }
+
+// The containers that a database from before this rule has keep their host
+// ports: a service with a port that Docker can have holds it after the
+// upgrade. A draft has no container.
+func TestOpenKeepsTheHostPortsOfTheContainers(t *testing.T) {
+	all := migrations
+	defer func() { migrations = all }()
+	migrations = all[:slices.Index(all, heldPorts)]
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const service = "INSERT INTO services(project_id,name,kind,source,volumes,ports,state) VALUES (1,"
+	if _, err := db.Exec(`INSERT INTO projects(name) VALUES ('Site');` +
+		service + `'Web','image','nginx','','8081:80','Deployed'), (1,'Old','image','nginx','','8082:80','Stopped'), (1,'Draft','image','nginx','','8083:80','Draft'), (1,'Worker','image','nginx','','','Deployed')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	migrations = all
+	if db, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var got string
+	if err := db.QueryRow("SELECT group_concat(name||'='||port, ' ') FROM (SELECT name, port FROM held_ports JOIN services ON services.id=service_id ORDER BY port)").Scan(&got); err != nil || got != "Web=8081 Old=8082" {
+		t.Errorf("held ports = %q, %v, want those of the services that can have containers", got, err)
+	}
+	// The ports go with the service.
+	if _, err := db.Exec("DELETE FROM services WHERE name='Web'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT group_concat(port) FROM held_ports").Scan(&got); err != nil || got != "8082" {
+		t.Errorf("held ports after the deletion = %q, %v, want 8082", got, err)
+	}
+}
