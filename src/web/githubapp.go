@@ -224,7 +224,7 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 		case errors.Is(err, github.ErrRefused):
 			status, page.Trouble = http.StatusUnprocessableEntity, "GitHub no longer accepts this code."
 		case err != nil:
-			log.Print(err) // A fixed text, without the code and the key: see github.Convert.
+			log.Printf("connect the GitHub App: %v", err) // A fixed text, without the code and the key: see github.Convert.
 			page.Trouble, page.Again = "GitHub did not answer as arx expects.", true
 			pending.again(state, turn)
 		case app.HookSecret == "":

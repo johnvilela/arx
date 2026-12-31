@@ -506,6 +506,10 @@ func TestGitHubAppThatArxCannotUse(t *testing.T) {
 		if told := rec.Body.String() + logged.String(); len(api.asked) != 1 || strings.Contains(told, "PRIVATE KEY") || strings.Contains(told, "the-hook-secret") || strings.Contains(told, "good-code") {
 			t.Errorf("%s: arx asked GitHub %v, or a secret is in the page or the log:\n%s", name, api.asked, logged)
 		}
+		// The log line says what arx did, not only what GitHub answered.
+		if tc.text == "GitHub did not answer as arx expects." && !strings.Contains(logged.String(), "connect the GitHub App: ") {
+			t.Errorf("%s: the log does not say what failed:\n%s", name, logged)
+		}
 	}
 }
 
