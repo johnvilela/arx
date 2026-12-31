@@ -73,7 +73,7 @@ services:
 
 The following settings apply to the only container or to `app` in a stack.
 
-- **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Back up the database and its separate `ARX_DB` key file (default on the VPS is `/var/lib/arx/arx.db.key`) securely. Keep the key private with mode 0600.
+- **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. A value can use the address or a variable of another service of the project: see [References in variables](#references-in-variables). Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Back up the database and its separate `ARX_DB` key file (default on the VPS is `/var/lib/arx/arx.db.key`) securely. Keep the key private with mode 0600.
 - **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and its stack network but leaves volumes in Docker. A new service gets its own volumes.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
@@ -85,6 +85,29 @@ The following settings apply to the only container or to `app` in a stack.
 For example, a service named `My DB` is available at `my-db.internal` on its container port. No host port is necessary. Arx converts names to lowercase, replaces groups of punctuation and spaces with one hyphen, and uses up to 63 characters. Two services in a project cannot use the same address. After a rename, deploy the service again to release its old address.
 
 In a Compose stack, only `app` joins the project network. The sidecars stay on the stack network. A stack with multiple containers and no `app` stays private to that stack. Deleting the last service keeps the project network until you delete the project. If the network is missing, deploy again to create it.
+
+## References in variables
+
+A variable can take the address or a variable of another service of the same project. Arx puts the values in when it deploys:
+
+- `$docker.db` gives the address of the service `db` on the project network: `db.internal`.
+- `$docker.db.POSTGRES_PASSWORD` gives the value of that variable of the service `db`.
+- `$docker.custom_db_url` is the short form. It works for a key with an underscore that exactly one other service of the project has, whatever the name of that service.
+- `$$docker.` gives the text `$docker.` itself.
+
+The name of the service is its address without `.internal`: see [Project networks](#project-networks). For example, an app next to a service `db` can have:
+
+```
+DATABASE_URL=postgres://app:$docker.db.POSTGRES_PASSWORD@$docker.db:5432/app
+```
+
+Or the service `db` has `DATABASE_URL` with its full address, and the app has `DATABASE_URL=$docker.DATABASE_URL`.
+
+A referenced value can have references too. One pair of double quotes around a whole value with a reference goes away, as in a `.env` file. The values with all references together can have 64 KiB.
+
+To change a password, change it in one service and deploy the services that use it. The page of a service says when a value that it uses changed after its last deployment, or when arx no longer finds it: the service runs with the old value until you deploy it again. A deployment fails before Docker starts when a reference has no value, and the output says which variable.
+
+A reference never leaves its project, and a page never shows a value. A variable that had the text `$docker.` before the update that added references stays as it is until you save the variables again.
 
 ## Connect GitHub
 

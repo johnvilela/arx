@@ -19,9 +19,11 @@ import (
 
 // servicePage is what the page of a service shows.
 type servicePage struct {
-	Project catalog.Project
-	Service catalog.Service // Without the values of its variables.
-	Jobs    []runner.Job    // The history, from the newest job.
+	Slug              string
+	ReferencesChanged bool
+	Project           catalog.Project
+	Service           catalog.Service // Without the values of its variables.
+	Jobs              []runner.Job    // The history, from the newest job.
 	// The job that runs, then the jobs that wait in the order in which
 	// they run.
 	Queue []runner.Job
@@ -50,6 +52,8 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 			}
 		}
 		page.Removing = jobs.Removing(id)
+		page.Slug = catalog.Slug(page.Service.Name)
+		page.ReferencesChanged = catalog.ReferencesChanged(r.Context(), db, id)
 		pages.ExecuteTemplate(w, "service.html", page)
 	})
 	mux.HandleFunc("POST /services/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {

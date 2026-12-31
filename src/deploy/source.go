@@ -63,6 +63,9 @@ func services(source string) map[string]string {
 	return entries
 }
 
+// ValidKey checks the name of an environment variable.
+func ValidKey(k string) bool { return key.MatchString(k) }
+
 // ValidSettings checks line-oriented environment and named volume fields.
 // Ports bind only to the server's loopback interface.
 func ValidSettings(env, volumes, ports string) bool {
@@ -73,7 +76,7 @@ func ValidSettings(env, volumes, ports string) bool {
 		keys := make(map[string]bool)
 		for line := range strings.SplitSeq(env, "\n") {
 			k, _, ok := strings.Cut(line, "=")
-			if !ok || !key.MatchString(k) || keys[k] {
+			if !ok || !ValidKey(k) || keys[k] {
 				return false
 			}
 			keys[k] = true

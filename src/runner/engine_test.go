@@ -89,9 +89,10 @@ func main(){done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);sel
 	r, web := start(t)
 	r.socket = proxy
 	ctx := t.Context()
+	service(t, r.db, 1, "DB")
 	save := func(image string) {
 		t.Helper()
-		if _, err := catalog.SaveService(ctx, r.db, catalog.Service{ID: web, ProjectID: 1, Name: "Web", Kind: "image", Source: image}); err != nil {
+		if _, err := catalog.SaveService(ctx, r.db, catalog.Service{ID: web, ProjectID: 1, Name: "Web", Kind: "image", Source: image, Env: "TOKEN=$docker.db.TOKEN\nHOST=$docker.db"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,6 +176,14 @@ func main(){done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);sel
 	inspect := func(format string) string {
 		t.Helper()
 		return docker("inspect", "--format", format, container)
+	}
+	env := inspect("{{json .Config.Env}}")
+	if !strings.Contains(env, "\"TOKEN="+secret+"\"") || !strings.Contains(env, `"HOST=db.internal"`) {
+		t.Error("the running container did not receive resolved values")
+	}
+	var sealed bool
+	if err := r.db.QueryRow("SELECT resolved IS NOT NULL FROM services WHERE id=?", web).Scan(&sealed); err != nil || !sealed || catalog.ReferencesChanged(ctx, r.db, web) {
+		t.Error("missing or stale reference digest", err)
 	}
 	for _, tc := range []struct{ action, state, running string }{
 		{"stop", "Stopped", "false"}, {"start", "Deployed", "true"}, {"restart", "Deployed", "true"},

@@ -9,6 +9,7 @@
     <main class="projects service">
       <div class="title">
         <h1><span>~/{{.Project.Name}}/</span>{{.Service.Name}}</h1>
+        <p id="references" role="status" class="pending">{{if .ReferencesChanged}}A referenced value changed or is unavailable. Check the variables and deploy again.{{end}}</p>
       </div>
       {{template "service-actions" .}}
       {{template "service-jobs" .}}

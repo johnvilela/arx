@@ -1,6 +1,7 @@
 {{define "service-settings"}}
 <section class="panel" aria-labelledby="settings">
   <h2 id="settings">Settings</h2>
+  <p>Services in this project can use <code>$docker.{{.Slug}}</code> for <code>{{.Slug}}.internal</code> or <code>$docker.{{.Slug}}.KEY</code> for a saved variable.</p>
   {{template "service" .Service}}
 </section>
 {{end}}

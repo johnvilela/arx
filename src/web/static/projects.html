@@ -89,6 +89,7 @@
     </div>
   </div>
   <div>
+    <p>Use <code>$docker.db</code> for the address of the service db in this project, and <code>$docker.db.KEY</code> for one of its variables. When only one other service has a key with an underscore, the short form works: <code>$docker.custom_db_url</code>. Write <code>$$docker.</code> for the text itself.</p>
     <label>Environment variables<textarea name="env" rows="3" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="KEY=value"></textarea></label>
     {{if .Env}}<p>Saved keys: {{.Env}}. Leave blank to keep them, enter a complete list to replace them or a single - to clear.</p>{{else}}<p>One KEY=value per line. Values stay hidden after saving.</p>{{end}}
     <label>Persistent volumes<textarea name="volumes" rows="2" spellcheck="false" autocapitalize="none" placeholder="data:/var/lib/data">{{.Volumes}}</textarea></label>

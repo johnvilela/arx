@@ -103,6 +103,7 @@ var migrations = []string{
 		slug TEXT NOT NULL,
 		PRIMARY KEY(service_id,slug)
 	 ) STRICT, WITHOUT ROWID`,
+	"ALTER TABLE services ADD COLUMN resolved BLOB",
 }
 
 func migrate(db *sql.DB) error {

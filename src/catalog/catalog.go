@@ -22,6 +22,7 @@ type Project struct {
 }
 
 type Service struct {
+	references                                                           bool
 	ID, ProjectID, RunID                                                 int64
 	Name, Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory, State string
 	Hook                                                                 bool // The service has a webhook. Its secret is never here.
@@ -172,6 +173,9 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	if !deploy.ValidSettings(s.Env, s.Volumes, s.Ports) || !deploy.ValidLimits(s.CPUs, s.Memory) {
 		return 0, fmt.Errorf("%w. Check variables, volumes, ports and limits.", ErrInvalid)
 	}
+	if !validReferences(s.Env) {
+		return 0, fmt.Errorf("%w. Use $docker.service, $docker.service.KEY or $docker.unique_key. Escape a literal with $$docker.", ErrInvalid)
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -211,7 +215,7 @@ func SetState(ctx context.Context, db *sql.DB, id int64, state string) error {
 }
 
 // Get returns the secrets needed to deploy. Never render or log this result.
-func Get(ctx context.Context, db *sql.DB, id int64) (Service, error) {
+func Get(ctx context.Context, db queryer, id int64) (Service, error) {
 	s := Service{ID: id}
 	var data []byte
 	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state,hook IS NOT NULL,on_push FROM services WHERE id=?`, id).
@@ -224,7 +228,7 @@ func Get(ctx context.Context, db *sql.DB, id int64) (Service, error) {
 		if plain, err = open(ctx, db, "", id, data); err != nil {
 			return Service{}, err
 		}
-		s.Env = string(plain)
+		s.Env, s.references = strings.CutPrefix(string(plain), "\x00")
 	}
 	return s, err
 }

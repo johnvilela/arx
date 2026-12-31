@@ -308,7 +308,7 @@ func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Write
 	if err := catalog.SetState(ctx, r.db, serviceID, "Deploying"); err != nil {
 		return err
 	}
-	s, err := catalog.Get(ctx, r.db, serviceID)
+	s, digest, err := catalog.Deployment(ctx, r.db, serviceID)
 	if err == nil {
 		spec := s.Spec()
 		var reason error
@@ -327,9 +327,10 @@ func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Write
 	state := "Deployed"
 	if err != nil {
 		state = "Failed"
+		digest = nil
 	}
 	// An edit during the deployment made the state Changed: keep it.
-	_, saveErr := r.db.ExecContext(context.WithoutCancel(ctx), "UPDATE services SET state=? WHERE id=? AND state='Deploying'", state, serviceID)
+	_, saveErr := r.db.ExecContext(context.WithoutCancel(ctx), "UPDATE services SET state=?,resolved=coalesce(?,resolved) WHERE id=? AND state='Deploying'", state, digest, serviceID)
 	return errors.Join(err, saveErr)
 }
 

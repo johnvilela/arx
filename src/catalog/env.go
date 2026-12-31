@@ -42,8 +42,14 @@ func saveEnv(ctx context.Context, tx *sql.Tx, s Service) error {
 	var names []string
 	var data []byte
 	if s.Env != "" {
+		// NUL cannot occur in a variable. Authenticate this marker with the
+		// text to keep literal $docker. values from earlier versions literal.
+		env := s.Env
+		if strings.Contains(env, marker) {
+			env = "\x00" + env
+		}
 		var err error
-		if data, err = seal(ctx, tx, "", s.ID, []byte(s.Env)); err != nil {
+		if data, err = seal(ctx, tx, "", s.ID, []byte(env)); err != nil {
 			return err
 		}
 		for _, pair := range strings.Split(s.Env, "\n") {
@@ -51,7 +57,7 @@ func saveEnv(ctx context.Context, tx *sql.Tx, s Service) error {
 			names = append(names, name)
 		}
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE services SET env=?,env_names=? WHERE id=?", data, strings.Join(names, ", "), s.ID)
+	_, err := tx.ExecContext(ctx, "UPDATE services SET env=?,env_names=?,resolved=NULL WHERE id=?", data, strings.Join(names, ", "), s.ID)
 	return err
 }
 
