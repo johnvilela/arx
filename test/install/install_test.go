@@ -22,6 +22,9 @@ const pipe = "cat /repo/install.sh | ARX_RELEASE_URL=file:///release sh"
 // after a reboot.
 const ip = "127.0.0.2"
 
+// The dashboard, by the address of the server and by its domain.
+const byIP, byDomain = "curl -sS -m 5 https://" + ip, "curl -sS -m 5 --resolve arx.example.com:443:127.0.0.1 https://arx.example.com"
+
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
 	out, err := exec.Command("docker", args...).CombinedOutput()
@@ -33,7 +36,16 @@ func docker(t *testing.T, args ...string) string {
 
 type server struct{ id string }
 
+// start runs a server for one test.
 func start(t *testing.T, args ...string) server {
+	t.Helper()
+	s := run(t, args...)
+	t.Cleanup(func() { exec.Command("docker", "kill", s.id).Run() })
+	return s
+}
+
+// run starts a server that stays after the test.
+func run(t *testing.T, args ...string) server {
 	t.Helper()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
@@ -42,9 +54,27 @@ func start(t *testing.T, args ...string) server {
 	args = append([]string{"run", "-d", "--rm", "-v", repo + "/install.sh:/repo/install.sh:ro", "-v", repo + "/dist:/dist:ro",
 		// Pebble gives the certificates: it can only reach an address of the container.
 		"-v", repo + "/.cache:/traefik:ro", "-e", "ARX_PROXY_URL=file:///traefik", "-e", "ARX_PUBLIC_IP=" + ip}, args...)
-	s := server{docker(t, args...)}
-	t.Cleanup(func() { exec.Command("docker", "kill", s.id).Run() })
-	return s
+	return server{docker(t, args...)}
+}
+
+// vps gives the options of a server like a new VPS with this distribution.
+func vps(t *testing.T, base string) []string {
+	t.Helper()
+	image := "arx-install-test:" + strings.ReplaceAll(base, ":", "-")
+	docker(t, "build", "-q", "-t", image, "--build-arg", "BASE="+base, ".")
+	// Reuse signed package downloads, never the installed system.
+	cache := "/var/cache/apt/archives"
+	if strings.HasPrefix(base, "rockylinux") {
+		cache = "/var/cache/dnf"
+	}
+	return []string{"-v", strings.ReplaceAll(image, ":", "-") + ":" + cache, "--cap-add=SYS_ADMIN", "--cgroupns=private",
+		"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
+		"--tmpfs=/run", "--tmpfs=/tmp",
+		// Docker restores these on reboot.
+		"--add-host=arx.example.com:127.0.0.1", "--add-host=app.example.com:127.0.0.1",
+		"--stop-signal=SIGRTMIN+3", // systemd shuts down on this signal
+		// Docker Engine in the container needs a network and folders that are not on overlayfs.
+		"--cap-add=NET_ADMIN", "--cap-add=SYS_RESOURCE", "--tmpfs=/var/lib/docker", "--tmpfs=/var/lib/containerd", image}
 }
 
 // sh runs a script as root and returns its output and if it was a success.
@@ -135,31 +165,10 @@ func (s server) waitForBoot(t *testing.T) {
 }
 
 func TestInstall(t *testing.T) {
-	// The app that the servers deploy: see app.go.
-	app := filepath.Join(t.TempDir(), "app")
-	build := exec.Command("go", "build", "-o", app, "app.go")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the app: %v\n%s", err, out)
-	}
 	for _, base := range []string{"debian:12", "ubuntu:24.04", "rockylinux:9"} {
 		t.Run(base, func(t *testing.T) {
 			t.Parallel()
-			image := "arx-install-test:" + strings.ReplaceAll(base, ":", "-")
-			docker(t, "build", "-q", "-t", image, "--build-arg", "BASE="+base, ".")
-			// Reuse signed package downloads, never the installed system.
-			cache := "/var/cache/apt/archives"
-			if strings.HasPrefix(base, "rockylinux") {
-				cache = "/var/cache/dnf"
-			}
-			s := start(t, "-v", strings.ReplaceAll(image, ":", "-")+":"+cache, "--cap-add=SYS_ADMIN", "--cgroupns=private",
-				"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
-				"--tmpfs=/run", "--tmpfs=/tmp",
-				// Docker restores these on reboot.
-				"--add-host=arx.example.com:127.0.0.1", "--add-host=app.example.com:127.0.0.1",
-				"--stop-signal=SIGRTMIN+3", // systemd shuts down on this signal
-				// Docker Engine in the container needs a network and folders that are not on overlayfs.
-				"--cap-add=NET_ADMIN", "--cap-add=SYS_RESOURCE", "--tmpfs=/var/lib/docker", "--tmpfs=/var/lib/containerd", image)
+			s := start(t, vps(t, base)...)
 			s.waitForBoot(t)
 			s.ok(t, "cp -r /dist /release")
 			s.ok(t, "if command -v apt-get; then rm -f /etc/apt/apt.conf.d/docker-clean; else echo keepcache=True >> /etc/dnf/dnf.conf; fi")
@@ -241,7 +250,6 @@ func TestInstall(t *testing.T) {
 			s.want(t, "ls -A /tmp | grep -v -e systemd -e unix", "")
 
 			// The proxy gives HTTPS, with a certificate that the server trusts.
-			const byIP, byDomain = "curl -sS -m 5 https://" + ip, "curl -sS -m 5 --resolve arx.example.com:443:127.0.0.1 https://arx.example.com"
 			const redirect = "curl -s -m 5 -o /dev/null -w '%{http_code} %{redirect_url}' http://" + ip + "/login"
 			s.want(t, byIP+"/healthz", "ok")
 			s.want(t, redirect, "301 https://"+ip+"/login")
@@ -270,49 +278,6 @@ func TestInstall(t *testing.T) {
 			s.want(t, "for i in $(seq 60); do "+byDomain+"/healthz 2>/dev/null && break; sleep 0.5; done", "ok")
 			s.want(t, byIP+"/healthz", "ok")
 			s.want(t, "curl -sS -m 10 -H 'Cookie: "+session+"' https://"+ip+"/ | grep -o 'HTTPS works'", "HTTPS works")
-
-			// The admin gives a domain to an app. Compose always pulls the image, and
-			// the tests pull no app from the internet: Docker asks the app itself first.
-			docker(t, "cp", app, s.id+":/app")
-			s.ok(t, `systemd-run --unit=registry /app 127.0.0.1:5000 && echo '{"registry-mirrors":["http://127.0.0.1:5000"]}' > /etc/docker/daemon.json && systemctl restart docker`)
-			// form sends a form of the admin, and gives the status and the next address.
-			form := func(path, fields string) string {
-				return "curl -sS -m 60 -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Cookie: " + session + "' -d '" + fields + "' https://" + ip + path
-			}
-			const web = "action=service&project=1&kind=image&source=arx-test-app&name=Web&ports=8081:80&id="
-			s.want(t, form("/projects", "action=project&id=0&name=Shop"), "303 https://"+ip+"/projects")
-			s.want(t, form("/projects", web+"0&domain=app.example.com"), "303 https://"+ip+"/services/1")
-			// job runs an action of the service. The page of the job ends with the job.
-			job := func(action string) {
-				t.Helper()
-				s.ok(t, "curl -sS -m 120 -L -H 'Cookie: "+session+"' -d action="+action+" https://"+ip+"/services/1/jobs | tee /dev/stderr | grep -q 'Result: .*>Done<'")
-			}
-			// The domain of the app, at the address where arx has its login. The proxy
-			// reads the routes a moment after arx writes them.
-			const visit = "curl -sS -m 5 --resolve app.example.com:443:127.0.0.1 https://app.example.com/login"
-			answers := func(want string) {
-				t.Helper()
-				s.want(t, "for i in $(seq 60); do "+visit+" 2>/dev/null | grep -x '"+want+"' && break; sleep 0.5; done", want)
-			}
-			job("deploy")
-			answers("hello from the app")
-			s.ok(t, visit+" -v 2>&1 | grep 'issuer:.*Pebble'")
-			s.want(t, byIP+"/healthz; "+byDomain+"/healthz", "ok\nok")
-			// The app cannot take the domain of arx, and arx cannot take the domain of
-			// the app: each file of the routes keeps its own domain.
-			const routes = "grep -ro '[a-z]*[.]example[.]com' /var/lib/arx-routes | sort"
-			s.want(t, form("/services/1", web+"1&domain=arx.example.com"), "422")
-			s.want(t, form("/domain", "domain=app.example.com"), "422")
-			s.want(t, visit+"; "+byDomain+"/healthz; "+routes, "hello from the app\nok\n/var/lib/arx-routes/dashboard.yml:arx.example.com\n/var/lib/arx-routes/services.yml:app.example.com")
-			// Without the app, the proxy knows no page of its domain: no visitor comes to arx.
-			job("stop")
-			answers("404 page not found")
-			job("start")
-			answers("hello from the app")
-			s.want(t, form("/services/1/delete", "action=delete-service&id=1"), "303 https://"+ip+"/projects")
-			answers("404 page not found")
-			s.want(t, byIP+"/healthz; "+byDomain+"/healthz; "+routes, "ok\nok\n/var/lib/arx-routes/dashboard.yml:arx.example.com")
-			s.ok(t, "systemctl stop registry && rm /etc/docker/daemon.json")
 
 			// A bad download keeps the version that runs.
 			pid := s.ok(t, "pidof arx")
@@ -399,6 +364,83 @@ func TestInstall(t *testing.T) {
 			s.want(t, "ls /var/lib/arx-routes; curl -sk -m 5 -o /dev/null -w '%{http_code}' https://"+ip+"/healthz", "404")
 		})
 	}
+}
+
+// TestApp gives a public domain to an app, on a server that stays between
+// the runs: only the first run installs Docker Engine, so the next ones are
+// quick. Each run starts with an arx that has no data. Run it with
+// 'make app-test'. 'docker kill arx-app-test' removes the server.
+func TestApp(t *testing.T) {
+	t.Parallel()
+	// The app that the server deploys: see app.go.
+	app := filepath.Join(t.TempDir(), "app")
+	build := exec.Command("go", "build", "-o", app, "app.go")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the app: %v\n%s", err, out)
+	}
+	s := server{"arx-app-test"}
+	if _, alive := s.sh("true"); !alive {
+		exec.Command("docker", "rm", "-f", s.id).Run()
+		run(t, append([]string{"--name=" + s.id}, vps(t, "ubuntu:24.04")...)...)
+		s.waitForBoot(t)
+	}
+	// What an earlier run left goes away. Docker Engine and its packages stay.
+	s.sh("systemctl stop arx arx-proxy registry; systemctl reset-failed registry; docker ps -aq | xargs -r docker rm -f; docker network prune -f")
+	s.ok(t, "rm -rf /release /var/lib/arx/* /var/lib/arx-routes/* /var/lib/arx-proxy/acme.json /etc/docker/daemon.json /etc/apt/apt.conf.d/docker-clean")
+	// The server sees the files of its first run in /repo and /dist: a build
+	// makes new ones. So each run gives it the installer and the release.
+	docker(t, "cp", "../../install.sh", s.id+":/install.sh")
+	docker(t, "cp", "../../dist", s.id+":/release")
+	s.ok(t, "cat /install.sh | ARX_RELEASE_URL=file:///release sh")
+	s.inTerminal(t, "runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin",
+		[2]string{"Email: ", "admin@example.com"}, [2]string{"Password: ", "Corr3ct-horse"}, [2]string{"Repeat the password: ", "Corr3ct-horse"})
+	session := s.ok(t, "curl -si -d 'email=admin@example.com&password=Corr3ct-horse' http://127.0.0.1:8080/login | grep -io '__Host-arx_session=[A-Z0-9]*'")
+	s.want(t, "curl -sS -m 20 -o /dev/null -w '%{http_code}' -H 'Cookie: "+session+"' -d domain=arx.example.com https://"+ip+"/domain", "303")
+	s.want(t, "for i in $(seq 60); do "+byDomain+"/healthz 2>/dev/null && break; sleep 0.5; done", "ok")
+
+	// The admin gives a domain to an app. Compose always pulls the image, and
+	// the tests pull no app from the internet: Docker asks the app itself first.
+	docker(t, "cp", app, s.id+":/app")
+	s.ok(t, `systemd-run --unit=registry /app 127.0.0.1:5000 && echo '{"registry-mirrors":["http://127.0.0.1:5000"]}' > /etc/docker/daemon.json && systemctl restart docker`)
+	// form sends a form of the admin, and gives the status and the next address.
+	form := func(path, fields string) string {
+		return "curl -sS -m 60 -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Cookie: " + session + "' -d '" + fields + "' https://" + ip + path
+	}
+	const web = "action=service&project=1&kind=image&source=arx-test-app&name=Web&ports=8081:80&id="
+	s.want(t, form("/projects", "action=project&id=0&name=Shop"), "303 https://"+ip+"/projects")
+	s.want(t, form("/projects", web+"0&domain=app.example.com"), "303 https://"+ip+"/services/1")
+	// job runs an action of the service. The page of the job ends with the job.
+	job := func(action string) {
+		t.Helper()
+		s.ok(t, "curl -sS -m 120 -L -H 'Cookie: "+session+"' -d action="+action+" https://"+ip+"/services/1/jobs | tee /dev/stderr | grep -q 'Result: .*>Done<'")
+	}
+	// The domain of the app, at the address where arx has its login. The proxy
+	// reads the routes a moment after arx writes them.
+	const visit = "curl -sS -m 5 --resolve app.example.com:443:127.0.0.1 https://app.example.com/login"
+	answers := func(want string) {
+		t.Helper()
+		s.want(t, "for i in $(seq 60); do "+visit+" 2>/dev/null | grep -x '"+want+"' && break; sleep 0.5; done", want)
+	}
+	job("deploy")
+	answers("hello from the app")
+	s.ok(t, visit+" -v 2>&1 | grep 'issuer:.*Pebble'")
+	s.want(t, byIP+"/healthz; "+byDomain+"/healthz", "ok\nok")
+	// The app cannot take the domain of arx, and arx cannot take the domain of
+	// the app: each file of the routes keeps its own domain.
+	const routes = "grep -ro '[a-z]*[.]example[.]com' /var/lib/arx-routes | sort"
+	s.want(t, form("/services/1", web+"1&domain=arx.example.com"), "422")
+	s.want(t, form("/domain", "domain=app.example.com"), "422")
+	s.want(t, visit+"; "+byDomain+"/healthz; "+routes, "hello from the app\nok\n/var/lib/arx-routes/dashboard.yml:arx.example.com\n/var/lib/arx-routes/services.yml:app.example.com")
+	// Without the app, the proxy knows no page of its domain: no visitor comes to arx.
+	job("stop")
+	answers("404 page not found")
+	job("start")
+	answers("hello from the app")
+	s.want(t, form("/services/1/delete", "action=delete-service&id=1"), "303 https://"+ip+"/projects")
+	answers("404 page not found")
+	s.want(t, byIP+"/healthz; "+byDomain+"/healthz; "+routes, "ok\nok\n/var/lib/arx-routes/dashboard.yml:arx.example.com")
+	s.ok(t, "systemctl stop registry && rm /etc/docker/daemon.json")
 }
 
 // The script without its last line only defines its functions.

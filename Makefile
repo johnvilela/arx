@@ -1,4 +1,4 @@
-.PHONY: setup dev prod release check check-fast vet cover race vuln browser-test install-test vps vps-stop vps-reset vps-test
+.PHONY: setup dev prod release check check-fast vet cover race vuln browser-test install-test app-test vps vps-stop vps-reset vps-test
 
 # The version of the vulnerability scanner.
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
@@ -68,6 +68,12 @@ browser-test:
 # Run install.sh on real distributions, in containers. It needs Docker.
 install-test: release $(TRAEFIK)
 	go test -count=1 -tags install ./test/install ./src/deploy ./src/runner ./src/web
+
+# Give a public domain to an app on one real server, in a container. The
+# server stays between the runs, so only the first run is slow. 'make
+# install-test' runs it too. 'docker kill arx-app-test' removes the server.
+app-test: release $(TRAEFIK)
+	go test -count=1 -tags install -run '^TestApp$$' ./test/install
 
 # Enter a test server on this PC, like a new VPS. It needs Docker.
 vps: release $(TRAEFIK)

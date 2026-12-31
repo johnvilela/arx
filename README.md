@@ -220,11 +220,14 @@ Use Go 1.27.5 or newer, Git and Docker Engine with Compose and Buildx. Browser c
 make setup      # turn on the commit hook
 make dev        # create the admin the first time, then http://127.0.0.1:8080
 make -j check-fast # for each commit: vet, coverage, vulnerability and browser checks
+make app-test   # about 20 seconds: an app with a public domain on a real server
 make -j check   # before a push: also the race detector and the installer on real servers
 make prod       # build bin/arx
 ```
 
 The full check runs a local Docker deployment and boots three installer containers. They reuse signed package downloads in Docker volumes named `arx-install-test-<distribution>-<version>`. Each run starts with fresh systems.
+
+`make app-test` installs arx on one more server, the container `arx-app-test`, and gives a public domain to an app there. This server stays after the test, with its Docker Engine: only the first run is slow. Each run starts with an arx that has no data. The server uses about 120 MB of memory at rest. `docker kill arx-app-test` removes it.
 
 ### Test server
 

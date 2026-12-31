@@ -42,6 +42,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 - `make -j check-fast` runs the vet, format, coverage and vulnerability checks and `make browser-test`. It takes some seconds: run it for each commit.
 - `make -j check` adds the race detector (`make race`) and `make install-test`. It takes some minutes: run it one time, before a push.
 - `make install-test` runs `install.sh` on real distributions in containers. It needs Docker. Pebble takes the place of Let's Encrypt: never use the real one in a test. Keep `install.sh` in POSIX sh, and check every download.
+- `make app-test` gives a public domain to an app on a server in a container that stays between the runs. It takes about 20 seconds: run it after a change in the deployment, the proxy or the routes. `make install-test` runs it too. `docker kill arx-app-test` removes the server.
 - `make browser-test` runs the JavaScript of the pages in headless Chromium or Chrome.
 - `make vps` enters a light test server, `make vps-stop` stops it and `make vps-reset` deletes it. After a change in `test/vps`, run `make vps-test`: `make check` does not run it. Try the installer there, and never on the PC of the user.
 - `make dev` runs arx with a development database. `make prod` builds `bin/arx`.
