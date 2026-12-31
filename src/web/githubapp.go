@@ -31,7 +31,7 @@ var gitHub = "https://github.com"
 var connectionTime = time.Hour
 
 // connection is the one connection to GitHub that the admin started and that
-// GitHub did not end. A visit of the page starts a new one.
+// GitHub did not end.
 type connection struct {
 	mu      sync.Mutex
 	state   string   // What GitHub sends back with the code. Empty: no connection.
@@ -40,11 +40,17 @@ type connection struct {
 	started time.Time
 }
 
-// start returns a new state for the session.
+// start returns the state for the session. The one that waits stays when the
+// same session opens the page again for the same owner, for example in a
+// second tab after the click that makes the App on GitHub. Its hour is from
+// its first start.
 func (c *connection) start(session, org string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.state, c.session, c.org, c.started = rand.Text(), sha256.Sum256([]byte(session)), org, time.Now()
+	digest := sha256.Sum256([]byte(session))
+	if c.state == "" || subtle.ConstantTimeCompare(digest[:], c.session[:]) != 1 || org != c.org || time.Since(c.started) >= connectionTime {
+		c.state, c.session, c.org, c.started = rand.Text(), digest, org, time.Now()
+	}
 	return c.state
 }
 

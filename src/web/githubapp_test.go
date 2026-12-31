@@ -938,3 +938,65 @@ func TestServiceFormTellsAboutPrivateRepositories(t *testing.T) {
 		t.Errorf("the form still wants a public repository:\n%s", form)
 	}
 }
+
+// The admin opens the page again, for example in a second tab to read the
+// steps, after the click that makes the App on GitHub: the state of that
+// click still ends the connection.
+func TestGitHubAppPageKeepsTheStateThatWaits(t *testing.T) {
+	fakeAPI(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	state := b.start(t, s.cookie)
+	if again := b.start(t, s.cookie); again != state {
+		t.Errorf("the page made the state %q for the same session, want the one that waits", again)
+	}
+	// Another owner of the App is another connection.
+	if _, other, _ := manifest(t, b.get("/github?org=acme", s.cookie).Body.String()); other == state {
+		t.Error("the state of an App of the account is the state of an App of an organization")
+	}
+	state = b.start(t, s.cookie)
+	// Another session gets its own state, and the one that waited is gone:
+	// arx has one connection.
+	second := s.otherSession(t)
+	other := b.start(t, second)
+	if other == state {
+		t.Fatal("two sessions have the same state")
+	}
+	if rec := b.get("/github/connect?code=good-code&state="+state, s.cookie); rec.Code != http.StatusForbidden {
+		t.Errorf("the state that another session replaced = %d, want 403", rec.Code)
+	}
+	if rec := b.get("/github/connect?code=good-code&state="+other, s.cookie); rec.Code != http.StatusForbidden {
+		t.Errorf("the state of another session = %d, want 403", rec.Code)
+	}
+	if rec := b.get("/github/connect?code=good-code&state="+other, second); rec.Code != http.StatusSeeOther {
+		t.Errorf("the state of the session = %d, want 303:\n%s", rec.Code, rec.Body)
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+}
+
+// A state does not live longer because the page opens again: the hour is
+// from its first start.
+func TestGitHubAppStateHasOneHourFromItsStart(t *testing.T) {
+	c := new(connection)
+	state := c.start("session", "")
+	almost := time.Now().Add(-59 * time.Minute)
+	c.started = almost
+	if again := c.start("session", ""); again != state || !c.started.Equal(almost) {
+		t.Errorf("after 59 minutes: state %q started %v, want %q with the first start", again, c.started, state)
+	}
+	c.started = time.Now().Add(-61 * time.Minute)
+	later := c.start("session", "")
+	if later == state || time.Since(c.started) > time.Minute {
+		t.Errorf("after 61 minutes: state %q started %v, want a new one", later, c.started)
+	}
+	if _, ok := c.end("session", state); ok {
+		t.Error("the old state ended a connection")
+	}
+	if _, ok := c.end("session", later); !ok {
+		t.Error("the new state did not end the connection")
+	}
+	// A state that ended a connection waits no more.
+	if next := c.start("session", ""); !connectionState.MatchString(next) || next == later {
+		t.Errorf("after the end: state %q, want a new one", next)
+	}
+}
