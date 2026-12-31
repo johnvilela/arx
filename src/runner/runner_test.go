@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"arx/src/catalog"
 	"arx/src/storage"
@@ -863,6 +864,13 @@ func TestOutputWakesTheFollowersOnlyWhenTheFileGrows(t *testing.T) {
 	}
 	if got := wakes("6"); got != 1 || content() != "12345"+cut {
 		t.Errorf("%d wake-ups for one more byte, want 1, and the file = %q, want the cut", got, content())
+	}
+
+	// The limit can come in the middle of a character. The file keeps no
+	// part of it: a reader gets UTF-8 up to the cut.
+	_, wakes, content = limited()
+	if wakes("12345678日本"); content() != "12345678"+cut || !utf8.ValidString(content()) {
+		t.Errorf("file = %q, want the text before the character that the limit cuts, then the cut", content())
 	}
 }
 
