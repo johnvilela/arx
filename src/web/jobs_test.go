@@ -130,7 +130,7 @@ func TestServicePageShowsTheHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("UPDATE jobs SET state='Done',queued_at=1798690500,started_at=1798690510,finished_at=1798690575"); err != nil {
+	if _, err := s.db.Exec("UPDATE jobs SET state='Done',queued_at=1798690500,started_at=1798690510,finished_at=1798690575; UPDATE services SET state='Deployed'"); err != nil {
 		t.Fatal(err)
 	}
 	// The note comes from another site.

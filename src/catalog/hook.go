@@ -12,11 +12,18 @@ import (
 
 const removeHook = "UPDATE services SET hook=NULL WHERE id=? RETURNING id"
 
-// hookState is the state of a service for a webhook: Stopped also when the
-// newest job of the service that counts is a stop. The state alone does not
-// always tell that the admin stopped the service: a change of the settings
-// takes the place of Stopped, and a service with a change or a failure keeps
-// its state after a stop.
+// OnlyAdmin is the condition in SQL, for a row of services, that a webhook
+// must not deploy the service: only the admin does. The runner has it in the
+// statement that adds the job of a webhook, so that no stop comes between
+// the check and the job.
+// It is true for a new service. Such a service would deploy on a push from
+// its first save on, before the admin set its variables or its limits: the
+// first deployment is by the admin.
+// And it is true for a service that the admin stopped: its state is Stopped,
+// or the newest job of the service that counts is a stop. The state alone
+// does not always tell that the admin stopped the service: a change of the
+// settings takes the place of Stopped, and a service with a change or a
+// failure keeps its state after a stop.
 // A job that waits, runs or is done counts: a push must not add a deployment
 // behind a stop that waits, and a start or a deployment of the admin that
 // waits ends the stop. A deployment that failed counts too: a push with the
@@ -29,9 +36,9 @@ const removeHook = "UPDATE services SET hook=NULL WHERE id=? RETURNING id"
 // and 20 newer jobs that do not count, the stop is gone and a push deploys
 // again. Keep the last done job in the history, or add a column, when
 // somebody reports it.
-const hookState = `CASE WHEN (SELECT j.action FROM jobs j WHERE j.service_id=services.id
+const OnlyAdmin = `(services.state IN ('Draft','Stopped') OR (SELECT j.action FROM jobs j WHERE j.service_id=services.id
 	AND (j.state IN ('Queued','Running','Done') OR j.action='deploy' AND j.state='Failed')
-	ORDER BY j.id DESC LIMIT 1)='stop' THEN 'Stopped' ELSE services.state END`
+	ORDER BY j.id DESC LIMIT 1) IS 'stop')`
 
 // NewHook gives the service a new webhook secret, in place of the old one,
 // and returns it: 32 random bytes as text. Only now can somebody read it.
@@ -65,15 +72,14 @@ func RemoveHook(ctx context.Context, db *sql.DB, serviceID int64) error {
 }
 
 // Hook returns what a request to a webhook needs: the service with this
-// Docker ID (its ID, its branch and its state for a webhook) and the secret
-// of its webhook.
-// The result is empty when there is no such service, when it has no webhook
-// and when the key file cannot open the secret: the caller of a webhook must
-// not learn which one, and cannot fill the log with it. Never render or log
-// the secret.
+// Docker ID (its ID and its branch) and the secret of its webhook.
+// The result is empty when there is no such service, when it has no webhook,
+// when it is in deletion and when the key file cannot open the secret: the
+// caller of a webhook must not learn which one, and cannot fill the log with
+// it. Never render or log the secret.
 func Hook(ctx context.Context, db *sql.DB, runID int64) (s Service, secret string, err error) {
 	var data []byte
-	err = db.QueryRowContext(ctx, "SELECT id,branch,"+hookState+",hook FROM services WHERE run_id=? AND hook IS NOT NULL", runID).Scan(&s.ID, &s.Branch, &s.State, &data)
+	err = db.QueryRowContext(ctx, "SELECT id,branch,hook FROM services WHERE run_id=? AND hook IS NOT NULL AND state<>'Deleting'", runID).Scan(&s.ID, &s.Branch, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Service{}, "", nil
 	}
@@ -104,16 +110,16 @@ func AppHook(ctx context.Context, db *sql.DB) (string, error) {
 }
 
 // Pushed returns the Git services that deploy on a push to this repository
-// of GitHub, "owner/name": the ID, the branch and the state for a webhook of
-// each one. The name comes from a request: one that cannot be the source of
-// a service finds nothing.
+// of GitHub, "owner/name": the ID and the branch of each one, without the
+// services in deletion. The name comes from a request: one that cannot be
+// the source of a service finds nothing.
 func Pushed(ctx context.Context, db *sql.DB, repository string) ([]Service, error) {
 	source := "https://github.com/" + repository
 	if !deploy.Valid("git", source) {
 		return nil, nil
 	}
 	// The source of a service can have another case, and .git at its end.
-	rows, err := db.QueryContext(ctx, "SELECT id,branch,"+hookState+` FROM services WHERE kind='git' AND on_push
+	rows, err := db.QueryContext(ctx, `SELECT id,branch FROM services WHERE kind='git' AND on_push AND state<>'Deleting'
 		AND lower(iif(source LIKE '%.git',substr(source,1,length(source)-4),source))=lower(?) ORDER BY id`, source)
 	if err != nil {
 		return nil, err
@@ -122,7 +128,7 @@ func Pushed(ctx context.Context, db *sql.DB, repository string) ([]Service, erro
 	var list []Service
 	for rows.Next() {
 		var s Service
-		if err := rows.Scan(&s.ID, &s.Branch, &s.State); err != nil {
+		if err := rows.Scan(&s.ID, &s.Branch); err != nil {
 			return nil, err
 		}
 		list = append(list, s)

@@ -148,10 +148,6 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 		}
 		note = push.note()
 	}
-	if idle(service.State) {
-		io.WriteString(w, onlyAdmin)
-		return
-	}
 	var job int64
 	var err error
 	if !h.first(signature, func() bool {
@@ -161,8 +157,11 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, again)
 		return
 	}
-	if errors.Is(err, catalog.ErrInvalid) { // The service is in deletion, or gone.
-		http.NotFound(w, r)
+	// The statement that adds the job refused: the service is new, or the
+	// admin stopped it, also after the start of this request. The rare
+	// service that somebody deleted in this moment gets the same answer.
+	if errors.Is(err, catalog.ErrInvalid) {
+		io.WriteString(w, onlyAdmin)
 		return
 	}
 	if err != nil {
@@ -225,28 +224,23 @@ func (h *hooks) push(ctx context.Context, push push) (count int, waits bool, err
 		if !push.to(service.Branch) {
 			continue
 		}
-		if idle(service.State) {
-			waits = true
-			continue
-		}
-		// A service in deletion gets no job, and the others get theirs.
+		// The statement that adds the job refuses a new service and one that
+		// the admin stopped, and the others get their job.
 		if _, err := h.jobs.Add(ctx, service.ID, "deploy", "webhook", push.note()); err == nil {
 			count++
-		} else if !errors.Is(err, catalog.ErrInvalid) {
+		} else if errors.Is(err, catalog.ErrInvalid) {
+			waits = true
+		} else {
 			return count, waits, err
 		}
 	}
 	return count, waits, nil
 }
 
-// The answer for a service that only the admin deploys now.
+// The answer for a service that only the admin deploys now: a webhook does
+// not deploy a new service, and does not start what the admin stopped. The
+// rule is catalog.OnlyAdmin.
 const onlyAdmin = "arx does not deploy a new or a stopped service by itself. Deploy it on its page first.\n"
-
-// idle tells that a webhook must not deploy a service in this state. A new
-// service deploys on a push from its first save on, before the admin set its
-// variables or its limits: the first deployment is by the admin. And a
-// webhook does not start what the admin stopped.
-func idle(state string) bool { return state == "Draft" || state == "Stopped" }
 
 // The answer to a delivery that arx accepted before.
 const again = "arx got this delivery before.\n"

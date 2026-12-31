@@ -395,11 +395,14 @@ func (r *Runner) Add(ctx context.Context, serviceID int64, action, trigger, note
 	}
 	var id int64
 	// One statement: a deletion at the same time cannot get a job. Docker has
-	// nothing of a draft, so only a deployment can run for it.
+	// nothing of a draft, so only a deployment can run for it. And who is not
+	// the admin adds no job where only the admin deploys: a stop at the same
+	// time is before this job or behind it, never between the check and the job.
 	err := r.db.QueryRowContext(ctx, `INSERT INTO jobs(service_id,action,trigger,note,queued_at)
 		SELECT id,?,?,?,unixepoch() FROM services WHERE id=? AND state<>'Deleting' AND (state<>'Draft' OR ?='deploy')
+			AND (?='manual' OR NOT `+catalog.OnlyAdmin+`)
 		ON CONFLICT(service_id,action) WHERE state='Queued' DO UPDATE SET trigger=excluded.trigger,note=excluded.note
-		RETURNING id`, action, trigger, note, serviceID, action).Scan(&id)
+		RETURNING id`, action, trigger, note, serviceID, action, trigger).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("%w. Service not found, in deletion or not deployed yet.", catalog.ErrRefused)
 	}

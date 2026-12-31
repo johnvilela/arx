@@ -78,6 +78,10 @@ func TestAddQueuesAJob(t *testing.T) {
 func TestAddKeepsOneWaitingJobPerAction(t *testing.T) {
 	r, web := start(t)
 	ctx := t.Context()
+	// A webhook deploys a service only after its first deployment.
+	if err := catalog.SetState(ctx, r.db, web, "Deployed"); err != nil {
+		t.Fatal(err)
+	}
 	first, err := r.Add(ctx, web, "deploy", "manual", "")
 	if err != nil {
 		t.Fatal(err)

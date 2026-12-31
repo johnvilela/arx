@@ -35,7 +35,7 @@ func twoServices(t *testing.T, db *sql.DB) (ids, runIDs [2]int64) {
 // empty secret means no webhook.
 func wantHook(t *testing.T, db *sql.DB, runID, id int64, secret string) {
 	t.Helper()
-	want := Service{ID: id, Branch: "main", State: "Draft"}
+	want := Service{ID: id, Branch: "main"}
 	if secret == "" {
 		want = Service{}
 	}
@@ -91,16 +91,17 @@ func TestHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantHook(t, db, runID, id, second)
-	// The request learns the state of the service: a webhook does not deploy
-	// in every state.
-	if err := SetState(ctx, db, id, "Stopped"); err != nil {
+	// A service in deletion has no webhook more. The other states keep it:
+	// the statement that adds the job knows where a webhook must not deploy.
+	if err := SetState(ctx, db, id, "Deleting"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, err := Hook(ctx, db, runID); err != nil || got != (Service{ID: id, Branch: "main", State: "Stopped"}) {
-		t.Fatalf("webhook of a stopped service = %+v, %v", got, err)
-	}
-	if err := SetState(ctx, db, id, "Draft"); err != nil {
-		t.Fatal(err)
+	wantHook(t, db, runID, id, "")
+	for _, state := range []string{"Stopped", "Draft"} {
+		if err := SetState(ctx, db, id, state); err != nil {
+			t.Fatal(err)
+		}
+		wantHook(t, db, runID, id, second)
 	}
 
 	if err := RemoveHook(ctx, db, id); err != nil {
@@ -126,28 +127,28 @@ func TestHook(t *testing.T) {
 	}
 }
 
-// The state of a service does not always tell that the admin stopped it: a
-// change of the settings takes the place of Stopped, and a service with a
-// change or a failure keeps its state after a stop. The jobs tell it.
-func TestWebhookLearnsThatTheAdminStoppedTheService(t *testing.T) {
+// Only the admin deploys a new service and a service that the admin stopped.
+// The state does not always tell that the admin stopped it: a change of the
+// settings takes the place of Stopped, and a service with a change or a
+// failure keeps its state after a stop. The jobs tell it.
+func TestOnlyTheAdminDeploysANewOrAStoppedService(t *testing.T) {
 	db, _ := database(t)
 	ctx := t.Context()
-	ids, runIDs := twoServices(t, db)
-	if _, err := NewHook(ctx, db, ids[0]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("UPDATE services SET on_push=1,state='Deployed'"); err != nil {
-		t.Fatal(err)
-	}
-	// want checks the state that both kinds of webhook learn.
-	want := func(name, state string) {
+	ids, _ := twoServices(t, db)
+	// want checks the condition for the service Web. The admin stopped Api:
+	// each service has its own jobs.
+	want := func(name string, only bool) {
 		t.Helper()
-		service, _, err := Hook(ctx, db, runIDs[0])
-		if err != nil || service.State != state {
-			t.Errorf("%s: the webhook learns the state %q, %v, want %q", name, service.State, err, state)
+		var web, api bool
+		err := db.QueryRow("SELECT (SELECT "+OnlyAdmin+" FROM services WHERE id=?),(SELECT "+OnlyAdmin+" FROM services WHERE id=?)", ids[0], ids[1]).Scan(&web, &api)
+		if err != nil || web != only || !api {
+			t.Errorf("%s: only the admin deploys Web = %v and Api = %v, %v, want %v and true", name, web, api, err, only)
 		}
-		if got := pushed(t, db, "org/repo"); got != "Web("+state+"):main Api(Stopped):main" {
-			t.Errorf("%s: a push learns %q, want Web in the state %s and Api, which the admin stopped", name, got, state)
+	}
+	state := func(state string) {
+		t.Helper()
+		if err := SetState(ctx, db, ids[0], state); err != nil {
+			t.Fatal(err)
 		}
 	}
 	job := func(service int64, action, state string) {
@@ -156,54 +157,59 @@ func TestWebhookLearnsThatTheAdminStoppedTheService(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Each service has its own jobs.
+	if _, err := db.Exec("UPDATE services SET state='Changed' WHERE id=?", ids[1]); err != nil {
+		t.Fatal(err)
+	}
 	job(ids[1], "stop", "Done")
-	want("without a job", "Deployed")
+	// Without a job, the state tells it.
+	for name, only := range map[string]bool{"Draft": true, "Stopped": true, "Changed": false, "Deploying": false, "Failed": false, "Deployed": false} {
+		state(name)
+		want("without a job, in the state "+name, only)
+	}
+	state("Deployed")
 	job(ids[0], "deploy", "Done")
-	want("after a deployment", "Deployed")
+	want("after a deployment", false)
 	// From the click on, the admin wants the service to stop.
 	job(ids[0], "stop", "Queued")
-	want("with a stop that waits", "Stopped")
+	want("with a stop that waits", true)
 	for _, state := range []string{"Running", "Done"} {
 		if _, err := db.Exec("UPDATE jobs SET state=? WHERE service_id=? AND action='stop'", state, ids[0]); err != nil {
 			t.Fatal(err)
 		}
-		want("with a stop in the state "+state, "Stopped")
+		want("with a stop in the state "+state, true)
 	}
-	for _, state := range []string{"Changed", "Failed", "Stopped", "Deployed"} {
-		if err := SetState(ctx, db, ids[0], state); err != nil {
-			t.Fatal(err)
-		}
-		want("after a stop, with the state "+state, "Stopped")
+	for _, name := range []string{"Changed", "Failed", "Stopped", "Deployed"} {
+		state(name)
+		want("after a stop, with the state "+name, true)
 	}
 	// A job that did not do its work changes nothing.
 	job(ids[0], "start", "Failed")
 	job(ids[0], "deploy", "Canceled")
-	want("after a start that failed", "Stopped")
+	want("after a start that failed", true)
 	job(ids[0], "start", "Queued")
-	want("with a start that waits", "Deployed")
+	want("with a start that waits", false)
 	job(ids[0], "stop", "Failed")
 	job(ids[0], "stop", "Canceled")
-	want("after a stop that failed", "Deployed")
+	want("after a stop that failed", false)
 	job(ids[0], "stop", "Done")
 	job(ids[0], "restart", "Done")
-	want("after a restart", "Deployed")
+	want("after a restart", false)
 	job(ids[0], "stop", "Done")
 	job(ids[0], "deploy", "Running")
-	want("with a deployment that runs", "Deployed")
+	want("with a deployment that runs", false)
 	// A start or a restart that failed left the service as the stop left it.
 	job(ids[0], "stop", "Done")
 	job(ids[0], "restart", "Failed")
-	want("after a restart that failed", "Stopped")
+	want("after a restart that failed", true)
 	// A deployment that failed counts: the admin asked for a deployment, and
 	// a push with the correction must deploy.
 	job(ids[0], "deploy", "Failed")
-	want("after a deployment that failed", "Deployed")
+	want("after a deployment that failed", false)
 	job(ids[0], "stop", "Failed")
 	job(ids[0], "stop", "Canceled")
-	want("after a failed deployment and a stop that failed", "Deployed")
+	want("after a failed deployment and a stop that failed", false)
 	job(ids[0], "stop", "Running")
-	want("after a failed deployment and a new stop", "Stopped")
+	want("after a failed deployment and a new stop", true)
 }
 
 // A secret that somebody moves in the database must not open: not for
@@ -384,10 +390,6 @@ func pushed(t *testing.T, db *sql.DB, repository string) string {
 		if err := db.QueryRow("SELECT name FROM services WHERE id=?", s.ID).Scan(&name); err != nil {
 			t.Fatal(err)
 		}
-		// A service is new until its first deployment.
-		if s.State != "Draft" {
-			name += "(" + s.State + ")"
-		}
 		found = append(found, name+":"+s.Branch)
 	}
 	return strings.Join(found, " ")
@@ -419,14 +421,16 @@ func TestPushed(t *testing.T) {
 		}
 	}
 	// Only a Git source is a repository, whatever the text of the source is.
-	if _, err := db.Exec("UPDATE services SET kind='image' WHERE name='Other'; UPDATE services SET state='Stopped' WHERE name='Two'; UPDATE services SET state='Deployed' WHERE name='Pre'"); err != nil {
+	// A service in deletion deploys no more. Every other state is in the list:
+	// the statement that adds the job knows where a webhook must not deploy.
+	if _, err := db.Exec("UPDATE services SET kind='image' WHERE name='Other'; UPDATE services SET state='Deleting' WHERE name='Two'; UPDATE services SET state='Stopped' WHERE name='Pre'"); err != nil {
 		t.Fatal(err)
 	}
 	for repository, want := range map[string]string{
 		"org/app":        "Web:main Api: Upper:dev",
 		"ORG/app":        "Web:main Api: Upper:dev",
-		"org/app2":       "Two(Stopped):",
-		"xorg/app":       "Pre(Deployed):",
+		"org/app2":       "",
+		"xorg/app":       "Pre:",
 		"org/app.git":    "Dots:",
 		"org/app.github": "Hub:",
 		long:             "Long:",
