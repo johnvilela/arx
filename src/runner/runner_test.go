@@ -1,0 +1,895 @@
+package runner
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"arx/src/catalog"
+	"arx/src/storage"
+)
+
+const secret = "never-show-this-value"
+
+// patience is the time that a test waits for the end of a job.
+var patience = 20 * time.Second
+
+// start returns a runner that does not run yet, and a service with a secret.
+func start(t *testing.T) (*Runner, int64) {
+	t.Helper()
+	folder := t.TempDir()
+	db, err := storage.Open(filepath.Join(folder, "arx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	project, err := catalog.SaveProject(t.Context(), db, catalog.Project{Name: "Shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(db, "/missing/docker.sock", filepath.Join(folder, "logs")), service(t, db, project, "Web")
+}
+
+func service(t *testing.T, db *sql.DB, project int64, name string) int64 {
+	t.Helper()
+	id, err := catalog.SaveService(t.Context(), db, catalog.Service{
+		ProjectID: project, Name: name, Kind: "image", Source: "nginx", Env: "TOKEN=" + secret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestAddQueuesAJob(t *testing.T) {
+	r, web := start(t)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "a note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := Jobs(t.Context(), r.db, web)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs = %+v, %v, want one job", jobs, err)
+	}
+	job := jobs[0]
+	if job.QueuedAt == 0 {
+		t.Error("the job has no time")
+	}
+	job.QueuedAt = 0
+	if want := (Job{ID: id, ServiceID: web, Action: "deploy", Trigger: "manual", Note: "a note", State: "Queued"}); job != want {
+		t.Errorf("job = %+v, want %+v", job, want)
+	}
+}
+
+// A second click or a burst of webhooks makes no second job.
+func TestAddKeepsOneWaitingJobPerAction(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	first, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := r.Add(ctx, web, "deploy", "webhook", "abc1234 the last commit")
+	if err != nil || second != first {
+		t.Fatalf("second = %d, %v, want the job %d", second, err, first)
+	}
+	// The job builds the last commit, so it shows the last request.
+	job, err := Get(ctx, r.db, first)
+	if err != nil || job.Trigger != "webhook" || job.Note != "abc1234 the last commit" {
+		t.Errorf("job = %+v, %v, want the last request", job, err)
+	}
+	// A job that left the queue does not count.
+	if _, err := r.db.Exec("UPDATE jobs SET state='Running'"); err != nil {
+		t.Fatal(err)
+	}
+	if third, err := r.Add(ctx, web, "deploy", "manual", ""); err != nil || third == first {
+		t.Errorf("third = %d, %v, want a new job", third, err)
+	}
+}
+
+func TestAddRefusesWhatCannotRun(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	for _, action := range []string{"", "Deploy", "down", "deploy; rm -rf /"} {
+		if _, err := r.Add(ctx, web, action, "manual", ""); !errors.Is(err, catalog.ErrInvalid) {
+			t.Errorf("action %q: %v, want a refusal", action, err)
+		}
+	}
+	if _, err := r.Add(ctx, web+1, "deploy", "manual", ""); !errors.Is(err, catalog.ErrInvalid) {
+		t.Errorf("unknown service: %v, want a refusal", err)
+	}
+	if err := catalog.SetState(ctx, r.db, web, "Deleting"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Add(ctx, web, "deploy", "manual", ""); !errors.Is(err, catalog.ErrInvalid) {
+		t.Errorf("service in deletion: %v, want a refusal", err)
+	}
+	if jobs, err := Jobs(ctx, r.db, web); err != nil || len(jobs) != 0 {
+		t.Errorf("jobs = %+v, %v, want none", jobs, err)
+	}
+	r.db.Close()
+	if _, err := r.Add(ctx, web, "deploy", "manual", ""); err == nil || errors.Is(err, catalog.ErrInvalid) {
+		t.Errorf("closed database: %v, want its error", err)
+	}
+	if _, err := Jobs(ctx, r.db, web); err == nil {
+		t.Error("closed database: got the jobs")
+	}
+}
+
+// docker puts a fake Docker CLI first in PATH: a shell script.
+func docker(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+}
+
+// run starts the worker and returns the function that stops it. The end of
+// the test stops it too.
+func run(t *testing.T, r *Runner) func() error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	stop := sync.OnceValue(func() error {
+		cancel()
+		return <-done
+	})
+	t.Cleanup(func() { stop() })
+	return stop
+}
+
+// follow returns the output and the job when the job ends.
+func follow(t *testing.T, r *Runner, id int64) (string, Job) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	var output strings.Builder
+	job, err := r.Follow(ctx, id, &output)
+	if err != nil {
+		t.Fatalf("follow: %v\n%s", err, &output)
+	}
+	return output.String(), job
+}
+
+func state(t *testing.T, r *Runner, service int64) string {
+	t.Helper()
+	var state string
+	if err := r.db.QueryRow("SELECT state FROM services WHERE id=?", service).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestRunDeploysAService(t *testing.T) {
+	r, web := start(t)
+	// The values of the variables go to Docker on the standard input only.
+	docker(t, `echo "pulling the image"; echo "$@"; env; echo "a warning" >&2`)
+	run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, job := follow(t, r, id)
+	if job.State != "Done" || job.StartedAt == 0 || job.FinishedAt < job.StartedAt {
+		t.Errorf("job = %+v, want a done job with its times", job)
+	}
+	for _, want := range []string{"pulling the image\n", "compose", " up ", "a warning\n"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("the output does not contain %q:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, secret) {
+		t.Errorf("the output shows the value of a variable:\n%s", output)
+	}
+	if got := state(t, r, web); got != "Deployed" {
+		t.Errorf("state = %s, want Deployed", got)
+	}
+
+	// Only arx can read the output.
+	file := filepath.Join(r.dir, strconv.FormatInt(web, 10), strconv.FormatInt(id, 10)+".log")
+	saved, err := os.ReadFile(file)
+	if err != nil || string(saved) != output {
+		t.Errorf("file = %q, %v, want the output", saved, err)
+	}
+	for path, want := range map[string]os.FileMode{file: 0o600, filepath.Dir(file): 0o700, r.dir: 0o700} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: %v, %v, want the permissions %o", path, info, err, want)
+		}
+	}
+}
+
+// The worker sleeps until Add tells it: it never polls.
+func TestAddWakesTheWorker(t *testing.T) {
+	r, web := start(t)
+	if _, err := r.Add(t.Context(), web, "deploy", "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-r.wake:
+	default:
+		t.Error("the worker would sleep with a job in the queue")
+	}
+}
+
+func TestRunTakesOneJobAtATimeInTheOrderOfArrival(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	services := []int64{service(t, r.db, 1, "Last"), web, service(t, r.db, 1, "Api")}
+	// A job that finds the folder "busy" runs at the same time as another.
+	dir := t.TempDir()
+	docker(t, `cd `+dir+` && mkdir busy || exit 1
+		for word; do case $word in arx-s*) echo "$word" >> order;; esac; done
+		sleep 0.05; rmdir busy`)
+	run(t, r)
+	var jobs []int64
+	want := ""
+	for _, id := range services {
+		job, err := r.Add(ctx, id, "deploy", "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs = append(jobs, job)
+		var docker int64
+		if err := r.db.QueryRow("SELECT run_id FROM services WHERE id=?", id).Scan(&docker); err != nil {
+			t.Fatal(err)
+		}
+		want += "arx-s" + strconv.FormatInt(docker, 10) + "\n"
+	}
+	for _, id := range jobs {
+		if output, job := follow(t, r, id); job.State != "Done" {
+			t.Errorf("job = %+v, want a done job:\n%s", job, output)
+		}
+	}
+	if order, err := os.ReadFile(filepath.Join(dir, "order")); err != nil || string(order) != want {
+		t.Errorf("order = %q, %v, want %q", order, err, want)
+	}
+}
+
+func TestRunKeepsTheReasonOfAFailure(t *testing.T) {
+	r, web := start(t)
+	docker(t, `echo "no such image"; env; echo "$@"; exit 3`)
+	run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, job := follow(t, r, id)
+	if job.State != "Failed" || job.FinishedAt == 0 {
+		t.Errorf("job = %+v, want a failed job", job)
+	}
+	if !strings.HasPrefix(output, "no such image\n") || !strings.HasSuffix(output, "\nexit status 3\n") {
+		t.Errorf("output = %q, want the output of Docker and the error", output)
+	}
+	if strings.Contains(output, secret) {
+		t.Errorf("the output shows the value of a variable:\n%s", output)
+	}
+	if got := state(t, r, web); got != "Failed" {
+		t.Errorf("state = %s, want Failed", got)
+	}
+}
+
+// Without the key of the variables, Docker does not start.
+func TestRunFailsBeforeDocker(t *testing.T) {
+	r, web := start(t)
+	docker(t, `echo "Docker ran"`)
+	var file string
+	if err := r.db.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file + ".key"); err != nil {
+		t.Fatal(err)
+	}
+	run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, job := follow(t, r, id)
+	if job.State != "Failed" || !strings.Contains(output, "arx.db.key: no such file") || strings.Contains(output, "Docker ran") {
+		t.Errorf("job = %+v, want a failed job with the reason:\n%s", job, output)
+	}
+	if got := state(t, r, web); got != "Draft" {
+		t.Errorf("state = %s, want Draft: Docker has nothing of this service", got)
+	}
+}
+
+// waiting is a fake Docker that says "started" and then waits for the file
+// that open returns.
+func waiting(t *testing.T) (open string) {
+	t.Helper()
+	open = filepath.Join(t.TempDir(), "open")
+	docker(t, `echo started; while [ ! -e `+open+` ]; do sleep 0.01; done; echo finished`)
+	return open
+}
+
+// watch follows a job from another goroutine: the test reads the output
+// while the job runs. The function reads the rest and returns the job.
+func watch(t *testing.T, r *Runner, id int64) (*bufio.Reader, func() Job) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	t.Cleanup(cancel)
+	out, in := io.Pipe()
+	result := make(chan Job, 1)
+	go func() {
+		job, err := r.Follow(ctx, id, in)
+		in.CloseWithError(err)
+		result <- job
+	}()
+	output := bufio.NewReader(out)
+	return output, func() Job {
+		t.Helper()
+		if _, err := io.Copy(io.Discard, output); err != nil {
+			t.Errorf("follow: %v", err)
+		}
+		return <-result
+	}
+}
+
+func wantLine(t *testing.T, output *bufio.Reader, want string) {
+	t.Helper()
+	if line, err := output.ReadString('\n'); line != want {
+		t.Fatalf("line = %q, %v, want %q", line, err, want)
+	}
+}
+
+func TestFollowGetsTheOutputWhileTheJobRuns(t *testing.T) {
+	r, web := start(t)
+	open := waiting(t)
+	run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, firstJob := watch(t, r, id)
+	wantLine(t, first, "started\n")
+	if job, err := Get(t.Context(), r.db, id); err != nil || job.State != "Running" {
+		t.Fatalf("job = %+v, %v, want a running job", job, err)
+	}
+	if got := state(t, r, web); got != "Deploying" {
+		t.Errorf("state = %s, want Deploying", got)
+	}
+	// A follower that comes later gets the output from the start.
+	second, secondJob := watch(t, r, id)
+	wantLine(t, second, "started\n")
+	if err := os.WriteFile(open, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []*bufio.Reader{first, second} {
+		wantLine(t, output, "finished\n")
+		if rest, err := io.ReadAll(output); err != nil || len(rest) != 0 {
+			t.Errorf("rest = %q, %v, want the end", rest, err)
+		}
+	}
+	if a, b := firstJob(), secondJob(); a.State != "Done" || a != b {
+		t.Errorf("jobs = %+v and %+v, want the same done job", a, b)
+	}
+}
+
+// The end of a deployment does not hide an edit that came in the middle.
+func TestRunKeepsAnEditDuringTheDeployment(t *testing.T) {
+	r, web := start(t)
+	open := waiting(t)
+	run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, job := watch(t, r, id)
+	wantLine(t, output, "started\n")
+	if _, err := catalog.SaveService(t.Context(), r.db, catalog.Service{ID: web, ProjectID: 1, Name: "Web", Kind: "image", Source: "redis"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(open, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if job := job(); job.State != "Done" {
+		t.Errorf("job = %+v, want a done job", job)
+	}
+	if got := state(t, r, web); got != "Changed" {
+		t.Errorf("state = %s, want Changed", got)
+	}
+}
+
+func TestCancelStopsTheRunningJob(t *testing.T) {
+	r, web := start(t)
+	waiting(t)
+	run(t, r)
+	ctx := t.Context()
+	id, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, job := watch(t, r, id)
+	wantLine(t, output, "started\n")
+	if err := r.Cancel(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if job := job(); job.State != "Canceled" || job.FinishedAt == 0 {
+		t.Errorf("job = %+v, want a canceled job", job)
+	}
+	if got := state(t, r, web); got != "Failed" {
+		t.Errorf("state = %s, want Failed", got)
+	}
+	// The worker continues with the next job.
+	docker(t, "echo again")
+	next, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, job := follow(t, r, next); job.State != "Done" || output != "again\n" {
+		t.Errorf("job = %+v, want a done job:\n%s", job, output)
+	}
+	// The job that ended stays as it is.
+	if err := r.Cancel(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := Get(ctx, r.db, next); err != nil || job.State != "Done" {
+		t.Errorf("job = %+v, %v, want a done job", job, err)
+	}
+}
+
+func TestCancelTakesAJobOutOfTheQueue(t *testing.T) {
+	r, web := start(t)
+	docker(t, "echo ran")
+	ctx := t.Context()
+	id, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, job := watch(t, r, id)
+	if err := r.Cancel(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	// The follower sees it without a worker.
+	if job := job(); job.State != "Canceled" || job.StartedAt != 0 || job.FinishedAt == 0 {
+		t.Errorf("job = %+v, want a job that was canceled before the start", job)
+	}
+	if rest, _ := io.ReadAll(output); len(rest) != 0 {
+		t.Errorf("output = %q, want none", rest)
+	}
+	// The worker does not run it, and a job that does not exist is no error.
+	next, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil || next == id {
+		t.Fatalf("next = %d, %v, want a new job", next, err)
+	}
+	run(t, r)
+	follow(t, r, next)
+	if err := r.Cancel(ctx, next+1); err != nil {
+		t.Error(err)
+	}
+	if job, err := Get(ctx, r.db, id); err != nil || job.State != "Canceled" {
+		t.Errorf("job = %+v, %v, want a canceled job", job, err)
+	}
+	if got := state(t, r, web); got != "Deployed" {
+		t.Errorf("state = %s, want Deployed", got)
+	}
+	r.db.Close()
+	if err := r.Cancel(ctx, id); err == nil {
+		t.Error("closed database: no error")
+	}
+}
+
+// No job has the ID 0, which is also the ID of "no job runs".
+func TestCancelIgnoresTheIDZero(t *testing.T) {
+	r, _ := start(t)
+	if err := r.Cancel(t.Context(), 0); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestFollowStopsWithoutAJobOrAReader(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	if _, err := r.Follow(ctx, 1, io.Discard); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("unknown job: %v, want sql.ErrNoRows", err)
+	}
+	id, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The reader goes away while the job waits.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := r.Follow(gone, id, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Errorf("reader gone: %v, want context.Canceled", err)
+	}
+	gone, cancel = context.WithCancel(ctx)
+	result := make(chan error)
+	go func() {
+		_, err := r.Follow(gone, id, io.Discard)
+		result <- err
+	}()
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Errorf("reader gone later: %v, want context.Canceled", err)
+	}
+	// The reader cannot take the output.
+	docker(t, "echo output")
+	run(t, r)
+	follow(t, r, id)
+	closed, in := io.Pipe()
+	closed.Close()
+	if _, err := r.Follow(ctx, id, in); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("closed reader: %v, want io.ErrClosedPipe", err)
+	}
+}
+
+// The followers do not wait for a worker that is not there.
+func TestFollowEndsWhenTheWorkerStops(t *testing.T) {
+	r, web := start(t)
+	open := waiting(t)
+	stop := run(t, r)
+	ctx := t.Context()
+	id, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := r.Add(ctx, service(t, r.db, 1, "Api"), "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, running := watch(t, r, id)
+	_, queued := watch(t, r, api)
+	wantLine(t, output, "started\n")
+	if err := stop(); err != nil {
+		t.Errorf("stop: %v", err)
+	}
+	// arx stopped the job, not the user. The next job waits for the next start.
+	if job := running(); job.State != "Failed" {
+		t.Errorf("job = %+v, want a failed job", job)
+	}
+	if job := queued(); job.State != "Queued" {
+		t.Errorf("job = %+v, want a waiting job", job)
+	}
+	if got := state(t, r, web); got != "Failed" {
+		t.Errorf("state = %s, want Failed", got)
+	}
+	// The next start continues with the queue.
+	if err := os.WriteFile(open, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = New(r.db, r.socket, r.dir)
+	run(t, r)
+	if output, job := follow(t, r, api); job.State != "Done" {
+		t.Errorf("job = %+v, want a done job:\n%s", job, output)
+	}
+}
+
+// arx stopped in the middle of a job, without the time to save it.
+func TestRunFailsTheJobsOfTheLastRun(t *testing.T) {
+	r, web := start(t)
+	docker(t, "echo ran")
+	ctx := t.Context()
+	old, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec("UPDATE jobs SET state='Running',started_at=unixepoch(); UPDATE services SET state='Deploying'"); err != nil {
+		t.Fatal(err)
+	}
+	api := service(t, r.db, 1, "Api")
+	next, err := r.Add(ctx, api, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, r)
+	if _, job := follow(t, r, old); job.State != "Failed" || job.FinishedAt == 0 {
+		t.Errorf("job = %+v, want a failed job", job)
+	}
+	if output, job := follow(t, r, next); job.State != "Done" || output != "ran\n" {
+		t.Errorf("job = %+v, want a done job:\n%s", job, output)
+	}
+	if got := state(t, r, web) + " " + state(t, r, api); got != "Failed Deployed" {
+		t.Errorf("states = %s, want Failed Deployed", got)
+	}
+}
+
+func TestRunCutsALongOutput(t *testing.T) {
+	r, web := start(t)
+	docker(t, `head -c 3000000 /dev/zero | tr '\0' a; head -c 3000000 /dev/zero | tr '\0' b; echo; echo the end; exit 1`)
+	run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, _ := follow(t, r, id)
+	const cut = "\nThe output is longer than 4 MiB: arx cut it here.\n"
+	// The reason of the failure comes after the limit.
+	want := strings.Repeat("a", 3000000) + strings.Repeat("b", 4<<20-3000000) + cut + "\nexit status 1\n"
+	if output != want {
+		t.Errorf("output has %d bytes and ends with %q, want %d bytes that end with %q", len(output), output[len(output)-80:], len(want), want[len(want)-80:])
+	}
+}
+
+func TestRunKeepsTheLastJobsOfEachService(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	docker(t, "echo ran")
+	run(t, r)
+	deploy := func(service int64) Job {
+		t.Helper()
+		id, err := r.Add(ctx, service, "deploy", "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, job := follow(t, r, id)
+		return job
+	}
+	other := deploy(service(t, r.db, 1, "Api"))
+	var all []Job
+	for range 22 {
+		all = append(all, deploy(web))
+	}
+	jobs, err := Jobs(ctx, r.db, web)
+	if err != nil || len(jobs) != 20 || jobs[0] != all[21] || jobs[19] != all[2] {
+		t.Fatalf("%d jobs, %v, want the last 20, the newest first", len(jobs), err)
+	}
+	for _, job := range all {
+		_, err := os.Stat(r.path(job))
+		if old := job.ID < all[2].ID; old != errors.Is(err, os.ErrNotExist) {
+			t.Errorf("file of the job %d: %v", job.ID, err)
+		}
+	}
+	// The other service keeps its own history.
+	if output, job := follow(t, r, other.ID); job != other || output != "ran\n" {
+		t.Errorf("job = %+v, want %+v:\n%s", job, other, output)
+	}
+}
+
+// recording is a fake Docker that writes its arguments to the file calls.
+func recording(t *testing.T) (calls string) {
+	t.Helper()
+	calls = filepath.Join(t.TempDir(), "calls")
+	docker(t, `echo "$@" >> `+calls)
+	return calls
+}
+
+func TestRemoveDeletesAServiceWithItsHistory(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	calls := recording(t)
+	run(t, r)
+	id, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, job := follow(t, r, id)
+	var project string
+	if err := r.db.QueryRow("SELECT 'arx-s'||run_id FROM services WHERE id=?", web).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	// It needs no secret: it works when the key of the variables is lost.
+	if err := os.Remove(filepath.Join(filepath.Dir(r.dir), "arx.db.key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Remove(ctx, web); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(calls); err != nil || !strings.HasSuffix(string(got), "--project-name "+project+" --env-file /dev/null down --remove-orphans\n") {
+		t.Errorf("calls = %s, %v, want the removal of %s", got, err, project)
+	}
+	var left int
+	if err := r.db.QueryRow("SELECT (SELECT count(*) FROM services)+(SELECT count(*) FROM jobs)").Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d rows are left, %v", left, err)
+	}
+	if _, err := os.Stat(filepath.Dir(r.path(job))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the output is still there: %v", err)
+	}
+	if err := r.Remove(ctx, web); !errors.Is(err, catalog.ErrInvalid) || !strings.Contains(err.Error(), "Service not found") {
+		t.Errorf("second removal: %v, want that the service is not found", err)
+	}
+}
+
+func TestRemoveRefusesAServiceWithAJobInTheQueue(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	calls := recording(t)
+	busy := func() {
+		t.Helper()
+		if err := r.Remove(ctx, web); !errors.Is(err, catalog.ErrInvalid) || !strings.Contains(err.Error(), "Cancel its jobs first") {
+			t.Errorf("removal: %v, want the request to cancel the jobs", err)
+		}
+	}
+	// A draft with a job that waits.
+	id, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy()
+	if got := state(t, r, web); got != "Draft" {
+		t.Errorf("state = %s, want Draft", got)
+	}
+	// A deployed service with a job that runs.
+	if _, err := r.db.Exec("UPDATE jobs SET state='Running'; UPDATE services SET state='Deployed'"); err != nil {
+		t.Fatal(err)
+	}
+	busy()
+	if got := state(t, r, web); got != "Deployed" {
+		t.Errorf("state = %s, want Deployed", got)
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Docker ran for a refused removal: %v", err)
+	}
+	// Docker has nothing of a draft: its removal needs no Docker.
+	if _, err := r.db.Exec("UPDATE jobs SET state='Canceled'; UPDATE services SET state='Draft'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Remove(ctx, web); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Docker ran for a draft: %v", err)
+	}
+	if _, err := Get(ctx, r.db, id); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("the job is still there: %v", err)
+	}
+}
+
+func TestRemoveKeepsAServiceThatDockerCannotClean(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	docker(t, `echo "Cannot connect to the Docker daemon"; exit 1`)
+	if err := catalog.SetState(ctx, r.db, web, "Failed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Remove(ctx, web); !errors.Is(err, ErrDocker) {
+		t.Fatalf("removal: %v, want ErrDocker", err)
+	}
+	// No new job comes in the middle of the removal.
+	if got := state(t, r, web); got != "Deleting" {
+		t.Errorf("state = %s, want Deleting", got)
+	}
+	if _, err := r.Add(ctx, web, "deploy", "manual", ""); !errors.Is(err, catalog.ErrInvalid) {
+		t.Errorf("new job: %v, want a refusal", err)
+	}
+	// The database refuses the last step: the service stays.
+	recording(t)
+	if _, err := r.db.Exec("CREATE TRIGGER stay BEFORE DELETE ON services BEGIN SELECT RAISE(ABORT,'blocked'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Remove(ctx, web); err == nil || errors.Is(err, catalog.ErrInvalid) || errors.Is(err, ErrDocker) {
+		t.Errorf("removal: %v, want the error of the database", err)
+	}
+	if _, err := r.db.Exec("DROP TRIGGER stay"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Remove(ctx, web); err != nil {
+		t.Errorf("second removal: %v", err)
+	}
+	r.db.Close()
+	if err := r.Remove(ctx, web); err == nil || errors.Is(err, catalog.ErrInvalid) {
+		t.Errorf("closed database: %v, want its error", err)
+	}
+}
+
+func TestRunFailsAJobWithoutAPlaceForItsOutput(t *testing.T) {
+	r, web := start(t)
+	docker(t, "echo ran")
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	// A file takes the place of the folder of the service.
+	if err := os.MkdirAll(r.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(r.dir, strconv.FormatInt(web, 10))
+	if err := os.WriteFile(folder, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop := run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, job := follow(t, r, id); job.State != "Failed" || output != "" {
+		t.Errorf("job = %+v, want a failed job without output:\n%s", job, output)
+	}
+	if got := state(t, r, web); got != "Draft" {
+		t.Errorf("state = %s, want Draft: Docker did not run", got)
+	}
+	if err := stop(); err != nil {
+		t.Error(err)
+	}
+	if got := logged.String(); !strings.Contains(got, folder) || strings.Contains(got, secret) {
+		t.Errorf("log = %q, want the reason", got)
+	}
+}
+
+func TestRunFailsAJobThatCannotSaveTheStateOfTheService(t *testing.T) {
+	r, web := start(t)
+	calls := recording(t)
+	if _, err := r.db.Exec("CREATE TRIGGER fixed BEFORE UPDATE OF state ON services BEGIN SELECT RAISE(ABORT,'blocked'); END"); err != nil {
+		t.Fatal(err)
+	}
+	run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, job := follow(t, r, id); job.State != "Failed" || !strings.Contains(output, "blocked") {
+		t.Errorf("job = %+v, want a failed job with the reason:\n%s", job, output)
+	}
+	// Without the state Deploying, a removal would not clean up.
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Docker ran: %v", err)
+	}
+}
+
+func TestRunStopsWhenTheDatabaseFails(t *testing.T) {
+	ctx := t.Context()
+	// work starts a worker that stops only with an error.
+	work := func(r *Runner) chan error {
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		return done
+	}
+	t.Run("at the start", func(t *testing.T) {
+		r, _ := start(t)
+		r.db.Close()
+		if err := <-work(r); err == nil {
+			t.Error("no error")
+		}
+	})
+	t.Run("at the next job", func(t *testing.T) {
+		r, web := start(t)
+		docker(t, "echo ran")
+		done := work(r)
+		id, err := r.Add(ctx, web, "deploy", "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		follow(t, r, id)
+		r.db.Close()
+		// The request fails, and the worker looks at the queue.
+		if _, err := r.Add(ctx, web, "deploy", "manual", ""); err == nil {
+			t.Error("closed database: got a job")
+		}
+		if err := <-done; err == nil {
+			t.Error("the worker continues without a database")
+		}
+	})
+	t.Run("at the end of a job", func(t *testing.T) {
+		r, web := start(t)
+		docker(t, "echo ran")
+		if _, err := r.db.Exec("CREATE TRIGGER fixed BEFORE UPDATE ON jobs WHEN NEW.state='Done' BEGIN SELECT RAISE(ABORT,'blocked'); END"); err != nil {
+			t.Fatal(err)
+		}
+		done := work(r)
+		id, err := r.Add(ctx, web, "deploy", "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The followers do not wait for a worker that ended.
+		if _, job := follow(t, r, id); job.State != "Running" {
+			t.Errorf("job = %+v, want the job that could not end", job)
+		}
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "blocked") {
+			t.Errorf("worker: %v, want the error of the database", err)
+		}
+	})
+}
+
+// A damaged table has a row that is not a job.
+func TestJobsFailOnADamagedRow(t *testing.T) {
+	r, web := start(t)
+	if _, err := r.db.Exec(`DROP TABLE jobs; CREATE TABLE jobs(id,service_id,action,trigger,note,state,queued_at,started_at,finished_at);
+		INSERT INTO jobs VALUES ('bad',1,'deploy','manual','','Done',0,0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := Jobs(t.Context(), r.db, web); err == nil {
+		t.Errorf("jobs = %+v, want an error", jobs)
+	}
+}

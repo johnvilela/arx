@@ -1,0 +1,347 @@
+// Package runner runs the jobs of the services, one at a time.
+package runner
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+
+	"arx/src/catalog"
+	"arx/src/deploy"
+)
+
+// Job is one action on one service. The times are in Unix seconds, and 0
+// when the job did not come so far.
+type Job struct {
+	ID, ServiceID                   int64
+	Action, Trigger, Note, State    string
+	QueuedAt, StartedAt, FinishedAt int64
+}
+
+const (
+	keep  = 20      // The jobs that the history of a service has.
+	limit = 4 << 20 // The bytes of output that a job keeps.
+)
+
+const columns = "id,service_id,action,trigger,note,state,queued_at,coalesce(started_at,0),coalesce(finished_at,0)"
+
+func scan(row interface{ Scan(...any) error }) (job Job, err error) {
+	err = row.Scan(&job.ID, &job.ServiceID, &job.Action, &job.Trigger, &job.Note, &job.State, &job.QueuedAt, &job.StartedAt, &job.FinishedAt)
+	return job, err
+}
+
+// Runner keeps the queue of the jobs.
+type Runner struct {
+	db          *sql.DB
+	socket, dir string
+	wake        chan struct{} // Add tells the worker that a job waits.
+
+	mu      sync.Mutex
+	changed chan struct{} // Closed when a job has more output or another state.
+	running int64         // The ID of the job that runs, and the function that stops it.
+	cancel  context.CancelFunc
+	stopped bool // The worker ended: the followers must not wait.
+}
+
+// New returns a runner that keeps the output of each job in the folder dir.
+// The socket is the one of Docker Engine.
+func New(db *sql.DB, socket, dir string) *Runner {
+	return &Runner{db: db, socket: socket, dir: dir, wake: make(chan struct{}, 1), changed: make(chan struct{}), cancel: func() {}}
+}
+
+// tell wakes the followers.
+func (r *Runner) tell() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	close(r.changed)
+	r.changed = make(chan struct{})
+}
+
+// stop tells the followers that no worker runs the jobs.
+func (r *Runner) stop() {
+	r.mu.Lock()
+	r.stopped = true
+	r.mu.Unlock()
+	r.tell()
+}
+
+// path returns the file with the output of a job. Each service has a folder:
+// its removal takes all its files, with no list of them.
+func (r *Runner) path(job Job) string {
+	return filepath.Join(r.dir, strconv.FormatInt(job.ServiceID, 10), strconv.FormatInt(job.ID, 10)+".log")
+}
+
+// Run runs the jobs, one at a time, in the order of arrival, until ctx ends.
+func (r *Runner) Run(ctx context.Context) error {
+	// arx stopped in the middle of these.
+	if _, err := r.db.ExecContext(ctx, `UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running';
+		UPDATE services SET state='Failed' WHERE state='Deploying'`); err != nil {
+		return err
+	}
+	defer r.stop()
+	for ctx.Err() == nil {
+		job, jobCtx, err := r.take(ctx)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Sleep until Add has a job.
+			select {
+			case <-r.wake:
+			case <-ctx.Done():
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		r.tell()
+		state := "Done"
+		if err := r.work(jobCtx, job); err != nil {
+			state = "Failed"
+			if jobCtx.Err() != nil && ctx.Err() == nil {
+				state = "Canceled"
+			}
+		}
+		r.mu.Lock()
+		r.running = 0
+		r.cancel()
+		r.mu.Unlock()
+		if err := r.finish(context.WithoutCancel(ctx), job, state); err != nil {
+			return err
+		}
+		r.tell()
+	}
+	return nil
+}
+
+// finish saves the end of a job and keeps only the last jobs of its service.
+func (r *Runner) finish(ctx context.Context, job Job, state string) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE jobs SET state=?,finished_at=unixepoch() WHERE id=?", state, job.ID)
+	jobs, listErr := Jobs(ctx, r.db, job.ServiceID)
+	if len(jobs) > keep {
+		// The newest job is the first: all jobs from this one on are older.
+		_, deleteErr := r.db.ExecContext(ctx, "DELETE FROM jobs WHERE service_id=? AND id<=?", job.ServiceID, jobs[keep].ID)
+		err = errors.Join(err, deleteErr)
+		for _, old := range jobs[keep:] {
+			os.Remove(r.path(old)) // A job that did not start has no file.
+		}
+	}
+	return errors.Join(err, listErr)
+}
+
+// take starts the oldest job of the queue. Cancel waits with the same lock:
+// it always knows if a job waits or runs.
+func (r *Runner) take(ctx context.Context) (Job, context.Context, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	job, err := scan(r.db.QueryRowContext(context.WithoutCancel(ctx), `UPDATE jobs SET state='Running',started_at=unixepoch()
+		WHERE id=(SELECT min(id) FROM jobs WHERE state='Queued') RETURNING `+columns))
+	if err != nil {
+		return job, nil, err
+	}
+	r.running = job.ID
+	ctx, r.cancel = context.WithCancel(ctx)
+	return job, ctx, nil
+}
+
+// work runs the action of a job and keeps its output.
+func (r *Runner) work(ctx context.Context, job Job) error {
+	path := r.path(job)
+	var file *os.File
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err == nil {
+		file, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	}
+	if err != nil {
+		log.Printf("the output of the job %d: %v", job.ID, err) // No page can show the reason.
+		return err
+	}
+	defer file.Close()
+	err = actions[job.Action](ctx, r, job.ServiceID, &output{r, file, limit})
+	if err != nil {
+		// The reason, also when Docker did not start. It has no secret.
+		fmt.Fprintf(file, "\n%v\n", err)
+	}
+	return err
+}
+
+// output saves the output of Docker and tells the followers about it.
+type output struct {
+	r    *Runner
+	file *os.File
+	left int // The bytes that the file still takes.
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	defer o.r.tell()
+	if len(p) <= o.left {
+		o.left -= len(p)
+		return o.file.Write(p)
+	}
+	// Docker continues, only the file stops to grow.
+	if o.left >= 0 {
+		o.file.Write(p[:o.left])
+		o.file.WriteString("\nThe output is longer than 4 MiB: arx cut it here.\n")
+		o.left = -1
+	}
+	return len(p), nil
+}
+
+func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Writer) error {
+	s, err := catalog.Get(ctx, r.db, serviceID)
+	if err != nil {
+		return err
+	}
+	// Before Docker makes something: a deletion must then clean up, also
+	// when arx stops in the middle.
+	if err := catalog.SetState(ctx, r.db, serviceID, "Deploying"); err != nil {
+		return err
+	}
+	err = deploy.Up(ctx, r.socket, s.Spec(), out)
+	state := "Deployed"
+	if err != nil {
+		state = "Failed"
+	}
+	// An edit during the deployment made the state Changed: keep it.
+	_, saveErr := r.db.ExecContext(context.WithoutCancel(ctx), "UPDATE services SET state=? WHERE id=? AND state='Deploying'", state, serviceID)
+	return errors.Join(err, saveErr)
+}
+
+// Follow writes the output of a job to w: first the output until now, then
+// the new output when it comes, until the job ends or ctx ends.
+func (r *Runner) Follow(ctx context.Context, jobID int64, w io.Writer) (Job, error) {
+	var file *os.File
+	defer func() { file.Close() }()
+	// The end of ctx wakes the follower: the next read of the job then fails.
+	defer context.AfterFunc(ctx, r.tell)()
+	for {
+		// Before the read: a change after this point closes the channel.
+		r.mu.Lock()
+		changed, stopped := r.changed, r.stopped
+		r.mu.Unlock()
+		job, err := Get(ctx, r.db, jobID)
+		if err != nil {
+			return job, err
+		}
+		if file == nil {
+			file, _ = os.Open(r.path(job)) // The file is there when the job starts.
+		}
+		if file != nil {
+			if _, err := io.Copy(w, file); err != nil {
+				return job, err
+			}
+		}
+		if job.Ended() || stopped {
+			return job, nil
+		}
+		<-changed
+	}
+}
+
+// Ended tells that the job will not run, or not run more.
+func (j Job) Ended() bool { return j.State != "Queued" && j.State != "Running" }
+
+// The actions that a job can run. Each one changes the state of its service
+// and writes the output of Docker to out.
+var actions = map[string]func(ctx context.Context, r *Runner, serviceID int64, out io.Writer) error{
+	"deploy": deployService,
+}
+
+// Add puts a job in the queue and returns its ID. When the service already
+// has a waiting job with the same action, that job takes the trigger and the
+// note of this request: it will do the work of both.
+func (r *Runner) Add(ctx context.Context, serviceID int64, action, trigger, note string) (int64, error) {
+	if _, ok := actions[action]; !ok {
+		return 0, fmt.Errorf("%w. Unknown action.", catalog.ErrInvalid)
+	}
+	var id int64
+	// One statement: a deletion at the same time cannot get a job.
+	err := r.db.QueryRowContext(ctx, `INSERT INTO jobs(service_id,action,trigger,note,queued_at)
+		SELECT id,?,?,?,unixepoch() FROM services WHERE id=? AND state<>'Deleting'
+		ON CONFLICT(service_id,action) WHERE state='Queued' DO UPDATE SET trigger=excluded.trigger,note=excluded.note
+		RETURNING id`, action, trigger, note, serviceID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("%w. Service not found or in deletion.", catalog.ErrInvalid)
+	}
+	// The worker needs one message, also for many jobs.
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+	return id, err
+}
+
+// Jobs returns the jobs of a service, the newest first.
+func Jobs(ctx context.Context, db *sql.DB, serviceID int64) ([]Job, error) {
+	rows, err := db.QueryContext(ctx, "SELECT "+columns+" FROM jobs WHERE service_id=? ORDER BY id DESC", serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jobs []Job
+	for rows.Next() {
+		job, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
+// Get returns one job, or sql.ErrNoRows when there is no such job.
+func Get(ctx context.Context, db *sql.DB, jobID int64) (Job, error) {
+	return scan(db.QueryRowContext(ctx, "SELECT "+columns+" FROM jobs WHERE id=?", jobID))
+}
+
+// Cancel stops a job that waits or runs. A job that ended stays as it is.
+func (r *Runner) Cancel(ctx context.Context, jobID int64) error {
+	defer r.tell() // After the lock opens.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if jobID == r.running {
+		r.cancel() // This stops Docker. The worker saves the state.
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, "UPDATE jobs SET state='Canceled',finished_at=unixepoch() WHERE id=? AND state='Queued'", jobID)
+	return err
+}
+
+// ErrDocker tells that Docker could not remove the containers of a service.
+var ErrDocker = errors.New("Docker could not remove the containers. Check that Docker runs, then try again.")
+
+// Remove deletes a service with its containers, its jobs and their output.
+// Docker keeps the named volumes.
+func (r *Runner) Remove(ctx context.Context, serviceID int64) error {
+	const busy = "EXISTS (SELECT 1 FROM jobs WHERE service_id=services.id AND state IN ('Queued','Running'))"
+	// One statement each: a job that comes at the same time wins or loses as
+	// a whole. From the state Deleting on, Add refuses new jobs.
+	var docker int64
+	var state string
+	err := r.db.QueryRowContext(ctx, `UPDATE services SET state=CASE WHEN state='Draft' OR `+busy+` THEN state ELSE 'Deleting' END
+		WHERE id=? RETURNING run_id,state`, serviceID).Scan(&docker, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w. Service not found.", catalog.ErrInvalid)
+	}
+	if err != nil {
+		return err
+	}
+	// Docker has nothing of a draft.
+	if state == "Deleting" && deploy.Down(ctx, r.socket, docker) != nil {
+		return ErrDocker
+	}
+	// The rows of its jobs go with the service.
+	err = r.db.QueryRowContext(ctx, "DELETE FROM services WHERE id=? AND state IN ('Draft','Deleting') AND NOT "+busy+" RETURNING id", serviceID).Scan(&serviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w. The service has a job that waits or runs. Cancel its jobs first.", catalog.ErrInvalid)
+	}
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(r.dir, strconv.FormatInt(serviceID, 10)))
+}

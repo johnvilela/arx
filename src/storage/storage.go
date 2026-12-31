@@ -57,6 +57,23 @@ const schema = `
 	END;
 `
 
+// One action on one service. The runner takes the jobs in the order of
+// arrival. The index refuses a second waiting job with the same action.
+const jobs = `
+	CREATE TABLE jobs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+		action TEXT NOT NULL, -- deploy, start, stop, restart
+		trigger TEXT NOT NULL, -- manual, webhook
+		note TEXT NOT NULL DEFAULT '', -- for example the commit of a webhook. Never a secret.
+		state TEXT NOT NULL DEFAULT 'Queued', -- Queued, Running, Done, Failed, Canceled
+		queued_at INTEGER NOT NULL,
+		started_at INTEGER,
+		finished_at INTEGER
+	) STRICT;
+	CREATE UNIQUE INDEX jobs_queued ON jobs(service_id, action) WHERE state = 'Queued'
+`
+
 // Each start runs the migrations that the database does not have. Never
 // change a migration that is in a release: add a new one at the end.
 var migrations = []string{
@@ -65,6 +82,7 @@ var migrations = []string{
 	"ALTER TABLE services ADD COLUMN cpus TEXT NOT NULL DEFAULT ''; ALTER TABLE services ADD COLUMN memory TEXT NOT NULL DEFAULT ''",
 	// Settings that only the key file can open, such as a token.
 	"CREATE TABLE secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT, WITHOUT ROWID",
+	jobs,
 }
 
 func migrate(db *sql.DB) error {
