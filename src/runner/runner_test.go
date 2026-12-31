@@ -629,7 +629,7 @@ func TestCancelTakesAJobOutOfTheQueue(t *testing.T) {
 	}
 }
 
-// No job has the ID 0, which is also the ID before the first job.
+// No job has the ID 0, which is also the ID while no job runs.
 func TestCancelIgnoresTheIDZero(t *testing.T) {
 	r, _ := start(t)
 	if err := r.Cancel(t.Context(), 0); err != nil {

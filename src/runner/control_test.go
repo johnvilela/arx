@@ -98,6 +98,56 @@ func TestAFailedControlChangesNoState(t *testing.T) {
 	}
 }
 
+// Docker ends a start, a stop or a restart also after the end of the
+// command: a cancel would only hide it, and the page would say Deployed for
+// an app that stops.
+func TestCancelRefusesAStartAStopOrARestartThatRuns(t *testing.T) {
+	r, web := start(t)
+	open := waiting(t)
+	setState(t, r, web, "Deployed")
+	run(t, r)
+	ctx := t.Context()
+	for _, tc := range [][2]string{{"stop", "Stopped"}, {"start", "Deployed"}, {"restart", "Deployed"}} {
+		action, want := tc[0], tc[1]
+		os.Remove(open)
+		id, err := r.Add(ctx, web, action, "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, job := watch(t, r, id)
+		wantLine(t, output, "started\n")
+		// One that waits did not reach Docker: it can go.
+		next, err := r.Add(ctx, web, "deploy", "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Cancel(ctx, next); err != nil {
+			t.Fatal(err)
+		}
+		if job, err := Get(ctx, r.db, next); err != nil || job.State != "Canceled" {
+			t.Errorf("%s: the job that waits = %+v, %v, want a canceled job", action, job, err)
+		}
+		const refusal = "Request refused. A start, a stop or a restart that runs cannot be canceled: Docker would end it anyway. It ends in 1 minute at most."
+		if err := r.Cancel(ctx, id); !errors.Is(err, catalog.ErrInvalid) || err.Error() != refusal {
+			t.Errorf("%s: cancel = %v, want %q", action, err, refusal)
+		}
+		if err := os.WriteFile(open, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wantLine(t, output, "finished\n")
+		if job := job(); job.State != "Done" {
+			t.Errorf("%s: job = %+v, want a done job", action, job)
+		}
+		if got := state(t, r, web); got != want {
+			t.Errorf("%s: state = %s, want %s", action, got, want)
+		}
+		// The job that ended stays as it is, without a refusal.
+		if err := r.Cancel(ctx, id); err != nil {
+			t.Errorf("%s: cancel after the end = %v", action, err)
+		}
+	}
+}
+
 // Docker has nothing of a draft. There, stop and restart would end without
 // an error and without a container.
 func TestAddRefusesToControlAServiceWithoutADeployment(t *testing.T) {

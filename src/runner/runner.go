@@ -51,8 +51,9 @@ type Runner struct {
 
 	mu      sync.Mutex
 	changed chan struct{} // Closed when a job has more output or another state.
-	running int64         // The ID of the last job that the worker took, and the function that stops it.
+	running int64         // The ID of the job that runs, and the function that stops it.
 	cancel  context.CancelFunc
+	fixed   bool // A cancel cannot stop the job that runs: Docker would end it anyway.
 	stopped bool // The worker ended: the followers must not wait.
 	// The calls of Remove that work on each service now.
 	removals map[int64]int
@@ -130,7 +131,10 @@ func (r *Runner) Run(ctx context.Context) {
 				state = "Canceled"
 			}
 		}
-		r.cancel() // The context of the job ends with it.
+		r.mu.Lock()
+		r.running, r.fixed = 0, false // A cancel now finds a job that ended.
+		r.cancel()                    // The context of the job ends with it.
+		r.mu.Unlock()
 		if err := r.finish(context.WithoutCancel(ctx), job, state); err != nil {
 			// The job that the database still has as running ends as failed
 			// before the next one starts.
@@ -177,7 +181,9 @@ func (r *Runner) take(ctx context.Context) (Job, context.Context, error) {
 	if err != nil {
 		return job, nil, err
 	}
-	r.running = job.ID
+	// Only a deployment ends when its command ends. The daemon ends a start,
+	// a stop or a restart also without the command.
+	r.running, r.fixed = job.ID, job.Action != "deploy"
 	ctx, r.cancel = context.WithCancel(ctx)
 	return job, ctx, nil
 }
@@ -381,14 +387,19 @@ func Get(ctx context.Context, db *sql.DB, jobID int64) (Job, error) {
 	return scan(db.QueryRowContext(ctx, "SELECT "+columns+" FROM jobs WHERE id=?", jobID))
 }
 
-// Cancel stops a job that waits or runs. A job that ended stays as it is.
-// The worker then looks at the queue: it ends a job that it lost.
+// Cancel stops a job that waits, or a deployment that runs. A job that ended
+// stays as it is. The worker then looks at the queue: it ends a job that it
+// lost.
 func (r *Runner) Cancel(ctx context.Context, jobID int64) error {
 	defer r.tell() // After the lock opens.
 	defer r.call()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if jobID == r.running {
+		if r.fixed {
+			// A canceled job with a state from before would hide what Docker does.
+			return fmt.Errorf("%w. A start, a stop or a restart that runs cannot be canceled: Docker would end it anyway. It ends in 1 minute at most.", catalog.ErrRefused)
+		}
 		r.cancel() // This stops Docker. The worker saves the state.
 		return nil
 	}
