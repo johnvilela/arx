@@ -47,6 +47,13 @@ func TestServicePageOffersTheActionsOfItsState(t *testing.T) {
 		if logs := strings.Contains(body, `<a href="/services/1/logs">Logs</a>`); logs != (state != "Draft" && state != "Deleting") {
 			t.Errorf("%s: the link to the logs is there: %v:\n%s", state, logs, form)
 		}
+		// The page gives the address only when the app can answer there. It
+		// is the one that answers on the server: the port of the container
+		// is not a part of it.
+		address := strings.Contains(body, "On the server, the app listens on <code>127.0.0.1:8081</code>.")
+		if address != (state == "Deployed" || state == "Changed") || strings.Contains(body, "listens") != address {
+			t.Errorf("%s: the address where the app listens is there: %v:\n%s", state, address, body)
+		}
 	}
 }
 
