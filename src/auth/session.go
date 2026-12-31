@@ -24,8 +24,6 @@ var (
 
 // Login returns the token of a new session. After 5 failures in 15 minutes
 // it refuses the address ip, also with the correct password.
-// shortcut: behind a proxy all users have one address, read the address
-// that the proxy sends when arx has one.
 func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, error) {
 	// One at a time: parallel requests cannot pass the limit, and only one
 	// hash uses its 64 MB of memory.

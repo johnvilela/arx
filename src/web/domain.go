@@ -1,0 +1,135 @@
+package web
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"arx/src/proxy"
+)
+
+// The proxy runs on this server. The tests replace its address.
+var proxyAddress = "127.0.0.1:443"
+
+// homeData is what the home page shows.
+type homeData struct {
+	Proxy      bool
+	IP, Domain string
+	Here       bool // The visitor uses the domain now.
+	Ready      bool // HTTPS works for the domain.
+	Hint       string
+	// The form that was refused.
+	Input, Problem string
+}
+
+// handleDomain changes, removes (empty) or tries again (the same) the domain.
+func handleDomain(dashboard *proxy.Dashboard, w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
+		return
+	}
+	name := strings.ToLower(strings.TrimSpace(r.PostForm.Get("domain")))
+	old, err := dashboard.Domain(r.Context())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	// The old domain stops now, and with it the page that shows the result.
+	if r.Host == old && name != old {
+		http.Error(w, "open arx at another address to change the domain", http.StatusConflict)
+		return
+	}
+	if name != "" {
+		problem := ""
+		if err := proxy.CheckDomain(name); err != nil {
+			problem = "This is not a domain: " + err.Error() + "."
+		} else {
+			_, problem = lookUp(r.Context(), name, dashboard.IP)
+		}
+		if problem != "" {
+			showHome(dashboard, w, r, http.StatusUnprocessableEntity, name, problem)
+			return
+		}
+	}
+	if err := dashboard.SetDomain(r.Context(), name); err != nil {
+		internalError(w, err)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// showHome shows the home page, with the input and the problem of a refused
+// form.
+func showHome(dashboard *proxy.Dashboard, w http.ResponseWriter, r *http.Request, status int, input, problem string) {
+	page := homeData{Input: input, Problem: problem}
+	if dashboard != nil {
+		domain, err := dashboard.Domain(r.Context())
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		page.Proxy, page.IP, page.Domain, page.Here = true, dashboard.IP, domain, r.Host == domain
+		if domain != "" {
+			page.Ready = httpsWorks(r.Context(), domain)
+		}
+		if domain != "" && !page.Ready {
+			var missing string
+			page.Hint, missing = lookUp(r.Context(), domain, dashboard.IP)
+			page.Hint += missing
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	homePage.Execute(w, page)
+}
+
+// lookUp returns a problem when the domain has no address. It returns a hint
+// when the domain has an address that is not ip: this is correct for a proxy.
+func lookUp(ctx context.Context, domain, ip string) (hint, problem string) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// The last dot stops the search in the local domain of the server.
+	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", domain+".")
+	if notFound, ok := errors.AsType[*net.DNSError](err); ok && notFound.IsNotFound {
+		value := "the value " + ip
+		if ip == "" {
+			value = "the public IPv4 address of this server"
+		}
+		return "", fmt.Sprintf("%s has no address. Create a DNS record of type A with %s, wait some minutes and try again.", domain, value)
+	}
+	if err != nil {
+		log.Print(err)
+		return "", fmt.Sprintf("The DNS servers of %s did not answer. Try again in a minute.", domain)
+	}
+	var others []string
+	for _, address := range addresses {
+		if text := address.Unmap().String(); text != ip {
+			others = append(others, text)
+		}
+	}
+	if ip == "" || others == nil {
+		return "", ""
+	}
+	slices.Sort(others) // The DNS servers change the order.
+	return fmt.Sprintf("%s points to %s, and this server is %s. This is correct only for a proxy, such as Cloudflare, or for the IPv6 address of this server.",
+		domain, strings.Join(others, ", "), ip), ""
+}
+
+// httpsWorks tells if the proxy has a certificate for the domain that
+// browsers trust.
+func httpsWorks(ctx context.Context, domain string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := (&tls.Dialer{Config: &tls.Config{ServerName: domain}}).DialContext(ctx, "tcp", proxyAddress)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}

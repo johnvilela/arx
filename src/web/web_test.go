@@ -30,7 +30,7 @@ const (
 
 func send(db *sql.DB, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	NewServer(db).Handler.ServeHTTP(rec, req)
+	NewServer(db, nil).Handler.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -99,7 +99,7 @@ func TestEveryPageNeedsASessionUnlessItIsPublic(t *testing.T) {
 			t.Errorf("GET %s = %d, want 200", path, rec.Code)
 		}
 	}
-	for _, target := range []string{"GET /", "POST /", "POST /logout", "GET /missing", "DELETE /login", "GET /login/x"} {
+	for _, target := range []string{"GET /", "POST /", "POST /logout", "GET /missing", "DELETE /login", "GET /login/x", "POST /domain"} {
 		method, path, _ := strings.Cut(target, " ")
 		for _, cookie := range []string{"", "arx_session=", "arx_session=x"} {
 			req := httptest.NewRequest(method, path, nil)
@@ -246,8 +246,44 @@ func TestSecurityHeadersAreInEveryResponse(t *testing.T) {
 }
 
 func TestServerLimitsSlowClients(t *testing.T) {
-	srv := NewServer(openDB(t))
+	srv := NewServer(openDB(t), nil)
 	if srv.ReadHeaderTimeout == 0 || srv.ReadTimeout == 0 || srv.WriteTimeout == 0 || srv.IdleTimeout == 0 {
 		t.Error("every timeout of the server must be set")
+	}
+}
+
+func TestLoginLimitUsesTheAddressOfTheVisitor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		peer, header, want string
+	}{
+		"from the proxy":                 {"127.0.0.1:5", "198.51.100.1", "198.51.100.1"},
+		"from the proxy over IPv6":       {"[::1]:5", "198.51.100.1", "198.51.100.1"},
+		"IPv6 counts the network":        {"127.0.0.1:5", "2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"},
+		"IPv4 in the form of IPv6":       {"127.0.0.1:5", "::ffff:198.51.100.1", "198.51.100.1"},
+		"directly over IPv6":             {"[2001:db8:1:2:3:4:5:6]:5", "", "2001:db8:1:2::/64"},
+		"forged from another computer":   {"192.0.2.1:5", "198.51.100.1", "192.0.2.1"},
+		"forged from an IPv6 computer":   {"[2001:db8::1]:5", "198.51.100.1", "2001:db8::/64"},
+		"not an address":                 {"127.0.0.1:5", "x", "127.0.0.1"},
+		"a list of addresses":            {"127.0.0.1:5", "198.51.100.1, 198.51.100.2", "127.0.0.1"},
+		"without the proxy, by a tunnel": {"127.0.0.1:5", "", "127.0.0.1"},
+	} {
+		req := httptest.NewRequest("POST", "/login", nil)
+		req.RemoteAddr = tc.peer
+		if tc.header != "" {
+			req.Header.Set("X-Real-Ip", tc.header)
+		}
+		if got := visitor(req); got != tc.want {
+			t.Errorf("%s: address = %s, want %s", name, got, tc.want)
+		}
+	}
+
+	db := openDB(t)
+	req := loginRequest(email, "wrong")
+	req.RemoteAddr = "127.0.0.1:5"
+	req.Header.Set("X-Real-Ip", "198.51.100.1")
+	send(db, req)
+	var got string
+	if err := db.QueryRow("SELECT ip FROM login_failures").Scan(&got); got != "198.51.100.1" || err != nil {
+		t.Errorf("the failed login counts for %q, %v, want the visitor", got, err)
 	}
 }

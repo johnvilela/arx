@@ -100,3 +100,18 @@ func TestOpenFailsWhenFileIsNotADatabase(t *testing.T) {
 		t.Fatal("want an error")
 	}
 }
+
+func TestOpenUpgradesAnOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "arx.db")
+	for range 2 {
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The second time, the table must be there again.
+		if _, err := db.Exec("DROP TABLE settings"); err != nil {
+			t.Error(err)
+		}
+		db.Close()
+	}
+}

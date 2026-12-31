@@ -8,27 +8,37 @@ import (
 	"html/template"
 	"io"
 	"log"
-	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"arx/src/auth"
+	"arx/src/proxy"
 )
 
 //go:embed static
 var static embed.FS
 
-var loginPage = template.Must(template.ParseFS(static, "static/login.html"))
+var (
+	loginPage = template.Must(template.ParseFS(static, "static/login.html"))
+	homePage  = template.Must(template.ParseFS(static, "static/home.html"))
+)
 
 const sessionCookie = "arx_session"
 
-// NewServer returns the HTTP server of arx, without an address.
-func NewServer(db *sql.DB) *http.Server {
+// NewServer returns the HTTP server of arx, without an address. The
+// dashboard is nil when arx runs without a proxy.
+func NewServer(db *sql.DB, dashboard *proxy.Dashboard) *http.Server {
 	sessions := auth.New(db)
 
 	// The routes for the admin.
 	private := http.NewServeMux()
-	private.HandleFunc("GET /{$}", file("static/home.html"))
+	private.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		showHome(dashboard, w, r, http.StatusOK, "", "")
+	})
+	if dashboard != nil {
+		private.HandleFunc("POST /domain", func(w http.ResponseWriter, r *http.Request) { handleDomain(dashboard, w, r) })
+	}
 	private.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		if err := sessions.Logout(r.Context(), token(r)); err != nil {
 			internalError(w, err)
@@ -65,20 +75,44 @@ func NewServer(db *sql.DB) *http.Server {
 	}
 }
 
-func handleLogin(sessions *auth.Auth, w http.ResponseWriter, r *http.Request) {
+// parseForm reads a small form. When it returns false, the visitor already
+// has the answer.
+func parseForm(w http.ResponseWriter, r *http.Request) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
-	if err := r.ParseForm(); err != nil {
+	err := r.ParseForm()
+	if err != nil {
 		status := http.StatusBadRequest
 		if _, big := errors.AsType[*http.MaxBytesError](err); big {
 			status = http.StatusRequestEntityTooLarge
 		}
 		http.Error(w, http.StatusText(status), status)
+	}
+	return err == nil
+}
+
+// visitor returns the address that the limit of failed logins counts. Only
+// the proxy, on this server, can name another address. One IPv6 user has at
+// least a /64 network, so it counts as one address.
+func visitor(r *http.Request) string {
+	peer, _ := netip.ParseAddrPort(r.RemoteAddr)
+	ip := peer.Addr().Unmap()
+	if real, err := netip.ParseAddr(r.Header.Get("X-Real-Ip")); err == nil && ip.IsLoopback() {
+		ip = real.Unmap()
+	}
+	if ip.Is4() {
+		return ip.String()
+	}
+	network, _ := ip.Prefix(64)
+	return network.String()
+}
+
+func handleLogin(sessions *auth.Auth, w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
 		return
 	}
 
 	page := struct{ Email, Problem string }{Email: r.PostForm.Get("email")}
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	token, err := sessions.Login(r.Context(), ip, page.Email, r.PostForm.Get("password"))
+	token, err := sessions.Login(r.Context(), visitor(r), page.Email, r.PostForm.Get("password"))
 	switch {
 	case err == nil:
 		setSession(w, token, int(auth.SessionTime.Seconds()))

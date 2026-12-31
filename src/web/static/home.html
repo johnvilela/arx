@@ -11,8 +11,56 @@
       <p class="name">arx</p>
       <h1>Hello, world.</h1>
       <p>A small, safe place to deploy your apps.</p>
+      {{if .Proxy}}
+      <section aria-labelledby="address">
+        <h2 id="address">Address of arx</h2>
+        {{if or .IP .Domain}}
+        <ul class="addresses">
+          {{with .Domain}}
+          <li>
+            <a href="https://{{.}}">https://{{.}}</a>
+            {{if $.Ready}}<span class="state ready">HTTPS works</span>{{else}}<span class="state">Not ready</span>{{end}}
+          </li>
+          {{end}}
+          {{with .IP}}<li><a href="https://{{.}}">https://{{.}}</a></li>{{end}}
+        </ul>
+        {{end}}
+        {{if and .Domain (not .Ready)}}
+        <div class="notice">
+          <p>The certificate can take a minute after you save. Then <a href="/">check again</a>. If it is still not ready:</p>
+          <ul>
+            {{with .Hint}}<li>{{.}}</li>{{end}}
+            <li>Open the ports 80 and 443 in the firewall of your VPS provider.</li>
+            <li>Correct the problem first, then try again: Let's Encrypt accepts only 5 failures per hour.</li>
+            <li>If the domain worked before, its certificate can be expired. Then run <code>sudo systemctl restart arx-proxy</code> on the server.</li>
+          </ul>
+          <form method="post" action="/domain">
+            <button class="quiet" name="domain" value="{{.Domain}}">Try again</button>
+          </form>
+        </div>
+        {{end}}
+        {{if .Here}}
+        <p>To change or remove the domain, open arx at {{with .IP}}<a href="https://{{.}}">https://{{.}}</a>{{else}}localhost, through the SSH tunnel{{end}}.</p>
+        {{else}}
+        <form method="post" action="/domain">
+          <label for="domain">{{if .Domain}}Change the domain{{else}}Add a domain{{end}}</label>
+          <p id="help" class="help">First, create a DNS record of type A{{with .IP}} with the value {{.}}{{else}} with the public IPv4 address of this server{{end}}.</p>
+          {{with .Problem}}<p id="problem" class="problem" role="alert">{{.}}</p>{{end}}
+          <div class="row">
+            <input id="domain" name="domain" value="{{.Input}}" placeholder="arx.example.com" required maxlength="253" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" {{if .Problem}}aria-invalid="true" aria-describedby="problem help"{{else}}aria-describedby="help"{{end}}>
+            <button>Save</button>
+          </div>
+        </form>
+        {{if .Domain}}
+        <form method="post" action="/domain">
+          <button class="quiet" name="domain" value="">Remove the domain</button>
+        </form>
+        {{end}}
+        {{end}}
+      </section>
+      {{end}}
       <form method="post" action="/logout">
-        <button>Log out</button>
+        <button{{if .Proxy}} class="quiet"{{end}}>Log out</button>
       </form>
     </main>
   </body>

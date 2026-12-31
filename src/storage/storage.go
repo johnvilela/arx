@@ -26,6 +26,10 @@ const schema = `
 		ip TEXT NOT NULL,
 		at INTEGER NOT NULL
 	) STRICT;
+	CREATE TABLE IF NOT EXISTS settings (
+		name TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	) STRICT, WITHOUT ROWID;
 	-- A new password must end the sessions of the old one in the same step.
 	CREATE TRIGGER IF NOT EXISTS admin_changed AFTER UPDATE ON admin BEGIN
 		DELETE FROM sessions;

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"arx/src/docker"
+	"arx/src/proxy"
 	"arx/src/storage"
 	"arx/src/web"
 )
@@ -60,11 +61,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	if err != nil {
 		return err
 	}
+	// Without the folder there is no proxy, for example in development.
+	var dashboard *proxy.Dashboard
+	if dir := getenv("ARX_ROUTES"); dir != "" {
+		dashboard, err = proxy.New(ctx, db, dir, getenv("ARX_PUBLIC_IP"), "http://"+ln.Addr().String())
+		if err != nil {
+			return fmt.Errorf("write the routes: %w", err)
+		}
+	}
 	fmt.Fprintf(out, "arx is listening on http://%s with Docker Engine %s\n", ln.Addr(), engine)
 	if err := notifyReady(getenv("NOTIFY_SOCKET")); err != nil {
 		return fmt.Errorf("tell systemd that arx is ready: %w", err)
 	}
-	return serve(ctx, web.NewServer(db), ln)
+	return serve(ctx, web.NewServer(db, dashboard), ln)
 }
 
 // notifyReady tells systemd that arx accepts connections. The socket is

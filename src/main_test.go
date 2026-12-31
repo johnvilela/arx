@@ -94,6 +94,7 @@ func TestRunFailsOnBadSettings(t *testing.T) {
 		"connect to Docker Engine": {"ARX_DOCKER_SOCKET": missing},
 		"listen":                   {"ARX_ADDR": "not an address"},
 		"tell systemd":             {"NOTIFY_SOCKET": missing},
+		"write the routes":         {"ARX_ROUTES": missing, "ARX_PUBLIC_IP": "203.0.113.7"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			settings := map[string]string{"ARX_ADDR": "127.0.0.1:0"}
@@ -120,6 +121,34 @@ func TestRunTellsSystemdWhenItIsReady(t *testing.T) {
 	n, _, err := conn.ReadFrom(message)
 	if got := string(message[:n]); got != "READY=1" {
 		t.Errorf("message = %q, %v, want READY=1", got, err)
+	}
+	if err := stop(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRunWritesTheRoutesBeforeItIsReady(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "notify")
+	conn, err := net.ListenPacket("unixgram", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	dir := t.TempDir()
+	line, stop := start(t, map[string]string{
+		"ARX_ADDR": "127.0.0.1:0", "NOTIFY_SOCKET": socket, "ARX_ROUTES": dir, "ARX_PUBLIC_IP": "203.0.113.7",
+	})
+	if _, _, err := conn.ReadFrom(make([]byte, 64)); err != nil {
+		t.Error(err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "dashboard.yml"))
+	url := strings.Fields(strings.TrimPrefix(line, "arx is listening on "))[0]
+	for _, want := range []string{url, "203.0.113.7"} {
+		if !strings.Contains(string(content), want) {
+			t.Errorf("routes = %s, %v, want %s", content, err, want)
+		}
 	}
 	if err := stop(); err != nil {
 		t.Error(err)
