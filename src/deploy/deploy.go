@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,7 +158,9 @@ func (p project) run(ctx context.Context, socket string, id int64, token, dir st
 			return err
 		}
 		app.Build = dir
-		p = project{Services: map[string]container{"app": app}, Volumes: p.Volumes}
+		// All the other settings stay. A copy: the caller has the same map.
+		p.Services = maps.Clone(p.Services)
+		p.Services["app"] = app
 	}
 	return compose(ctx, socket, id, p, out, "up", "--build", "--wait", "--wait-timeout", "90", "--remove-orphans")
 }
