@@ -119,7 +119,7 @@ func (h *hooks) limit(next http.HandlerFunc) http.HandlerFunc {
 // It never logs a part of the request.
 func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 	// An unknown address, a service without a webhook and a wrong secret get
-	// the same answer.
+	// the same status and text.
 	var service catalog.Service
 	var secret string
 	if runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64); err == nil {
@@ -276,8 +276,11 @@ func (h *hooks) first(signature string, add func() bool) bool {
 
 // hookBody returns the body of a request that has the secret, and the
 // signature of a caller that did not send the secret itself. Every other
-// request gets the same answer, also when there is no secret: then nobody
-// reads its body.
+// request gets the same status and text, also when there is no secret: then
+// nobody reads its body.
+// shortcut: the network shows if arx reads a body, so a caller learns that an
+// address has a webhook, and nothing about the secret. To hide it, arx must
+// read every body: do that only if the address of a webhook becomes a secret.
 func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool) (body []byte, signature string, ok bool) {
 	if secret != "" {
 		// A slow caller does not keep its slot. After that time the server
