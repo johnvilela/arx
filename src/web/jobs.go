@@ -46,7 +46,7 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		}
 		job, err := jobs.Add(r.Context(), id, r.PostForm.Get("action"), "manual", "")
 		if err != nil {
-			changeFailed(w, err)
+			changeFailed(w, r, err)
 			return
 		}
 		http.Redirect(w, r, "/jobs/"+strconv.FormatInt(job, 10), http.StatusSeeOther)

@@ -78,7 +78,7 @@ func TestServicePage(t *testing.T) {
 		"Saved keys: TOKEN", "data:/app", `value="8081:80"`, `name="action" value="service"`,
 		// The settings form sends the ID of its service to this address.
 		"<form class=\"editor\" method=\"post\">\n  <input type=\"hidden\" name=\"id\" value=\"1\">",
-		`action="/projects"`, `name="action" value="delete-service"`)
+		`action="/services/1/delete"`, `name="action" value="delete-service"`)
 	for _, path := range []string{"/services/2", "/services/0", "/services/-1", "/services/abc", "/services/1x", "/services/1/x", "/services/"} {
 		if code, body := s.get(path); code != http.StatusNotFound || strings.Contains(body, "Web") {
 			t.Errorf("GET %s = %d, want 404", path, code)
@@ -187,7 +187,7 @@ func TestJobsNeedASession(t *testing.T) {
 	if _, err := s.jobs.Add(t.Context(), 1, "deploy", "manual", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{"GET /services/1", "POST /services/1", "POST /services/1/jobs", "GET /jobs/1", "POST /jobs/1/cancel"} {
+	for _, target := range []string{"GET /services/1", "POST /services/1", "POST /services/1/delete", "POST /services/1/jobs", "GET /jobs/1", "POST /jobs/1/cancel"} {
 		method, path, _ := strings.Cut(target, " ")
 		rec := request(s.db, method, path)
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" || strings.Contains(rec.Body.String(), "Web") {
@@ -483,6 +483,10 @@ func TestServicePageChangesOnlyItsService(t *testing.T) {
 		"no ID":                           form("/services/1", settings("")...),
 		"a service that does not exist":   form("/services/9", settings("1")...),
 		"the deletion of the service":     form("/services/1", "action", "delete-service", "id", "1"),
+		"the deletion with another ID":    form("/services/1/delete", "action", "delete-service", "id", "2"),
+		"the deletion without an ID":      form("/services/1/delete", "action", "delete-service"),
+		"the settings as a deletion":      form("/services/1/delete", settings("1")...),
+		"a project as a deletion":         form("/services/2/delete", "action", "delete-project", "id", "2"),
 		"the deletion of another one":     form("/services/1", "action", "delete-service", "id", "2"),
 		"the deletion of a project":       form("/services/2", "action", "delete-project", "id", "2"),
 		"the new name of a project":       form("/services/1", "action", "project", "id", "1", "name", "Moved"),
@@ -499,16 +503,43 @@ func TestServicePageChangesOnlyItsService(t *testing.T) {
 	}
 }
 
+// A refusal shows the way back to the page of the service, when the address
+// of the request has one. The way never comes from the request in another
+// form: a header or a field can name another site.
+func TestRefusalShowsTheWayBack(t *testing.T) {
+	s := shop(t)
+	const service, list = `<a href="/services/1">Back to the service</a>`, `<a href="/projects">Back to projects</a>`
+	for name, req := range map[string]*http.Request{
+		"an unknown action":     form("/services/1/jobs", "action", "down"),
+		"a form of another one": form("/services/1", "action", "service", "id", "2"),
+		"an ID with a sign":     form("/services/+1/jobs", "action", "down"),
+	} {
+		code, body := s.send(req)
+		if code != http.StatusUnprocessableEntity || !strings.Contains(body, service) || !strings.Contains(body, list) {
+			t.Errorf("%s = %d, want 422 with the way back to the service and to the list:\n%s", name, code, body)
+		}
+	}
+	// The list has no service in its address.
+	evil := form("/projects?id=1&back=https://evil.example", "action", "delete-project", "id", "1", "back", "//evil.example/services/1")
+	evil.Header.Set("Referer", "https://evil.example/services/1")
+	code, body := s.send(evil)
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, list) || strings.Contains(body, "/services/") || strings.Contains(body, "evil") {
+		t.Errorf("refusal on the list = %d, want 422 with the way back to the list only:\n%s", code, body)
+	}
+}
+
 func TestDeleteServiceWaitsForItsJobs(t *testing.T) {
 	s := shop(t)
 	fakeDocker(t, "echo ran")
 	page := s.deploy(t)
-	remove := func() (int, string) { return s.send(form("/projects", "action", "delete-service", "id", "1")) }
-	code, body := remove()
+	remove := form("/services/1/delete", "action", "delete-service", "id", "1")
+	code, body := s.send(remove)
 	if code != http.StatusUnprocessableEntity {
 		t.Fatalf("delete with a job that waits = %d, want 422", code)
 	}
-	wantText(t, body, "Request refused. The service has a job that waits or runs. Cancel its jobs first.")
+	// The jobs to cancel are on the page of the service.
+	wantText(t, body, "Request refused. The service has a job that waits or runs. Cancel its jobs first.",
+		`<a href="/services/1">Back to the service</a>`, `<a href="/projects">Back to projects</a>`)
 	if strings.Contains(body, "Invalid settings") {
 		t.Errorf("the refusal blames the settings:\n%s", body)
 	}
@@ -522,8 +553,9 @@ func TestDeleteServiceWaitsForItsJobs(t *testing.T) {
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("output files = %v, %v, want one", logs, err)
 	}
-	if code, _ := remove(); code != http.StatusSeeOther {
-		t.Fatalf("delete = %d, want 303", code)
+	remove = form("/services/1/delete", "action", "delete-service", "id", "1")
+	if code, place := s.redirect(remove); code != http.StatusSeeOther || place != "/projects" {
+		t.Fatalf("delete = %d %s, want a redirect to /projects", code, place)
 	}
 	for _, path := range []string{"/services/1", page} {
 		if code, _ := s.get(path); code != http.StatusNotFound {

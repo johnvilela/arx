@@ -33,7 +33,7 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		defer changes.Unlock()
 		service, err := changeProject(w, r, db, jobs)
 		if err != nil {
-			changeFailed(w, err)
+			changeFailed(w, r, err)
 			return
 		}
 		// After the save of a service, its page has the next step. The other
@@ -49,24 +49,32 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 			change(w, r)
 		}
 	})
-	// The form of the settings has no address: on the page of a service, the
-	// browser sends it there. This address changes only the settings of its
-	// own service: the ID of the form must be the ID of the address.
-	mux.HandleFunc("POST /services/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := pathID(w, r)
-		if !ok || !parseForm(w, r) {
-			return
+	// On the page of a service, each address makes one change, and only to
+	// its own service: the ID of the form must be the ID of the address. A
+	// refusal then knows the way back to the page.
+	own := func(action string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			id, ok := pathID(w, r)
+			if !ok || !parseForm(w, r) {
+				return
+			}
+			if r.PostForm.Get("action") != action || r.PostForm.Get("id") != strconv.FormatInt(id, 10) {
+				changeFailed(w, r, catalog.ErrRefused)
+				return
+			}
+			change(w, r)
 		}
-		if r.PostForm.Get("action") != "service" || r.PostForm.Get("id") != strconv.FormatInt(id, 10) {
-			changeFailed(w, catalog.ErrRefused)
-			return
-		}
-		change(w, r)
-	})
+	}
+	// The form of the settings has no address: the browser sends it to the
+	// address of the page.
+	mux.HandleFunc("POST /services/{id}", own("service"))
+	mux.HandleFunc("POST /services/{id}/delete", own("delete-service"))
 }
 
-// changeFailed tells why arx refused a change.
-func changeFailed(w http.ResponseWriter, err error) {
+// changeFailed tells why arx refused a change. The address of a request
+// about one service has its ID: the page then shows the way back to it. The
+// way never comes from a header or a field, which can name another site.
+func changeFailed(w http.ResponseWriter, r *http.Request, err error) {
 	code := http.StatusUnprocessableEntity
 	switch {
 	case errors.Is(err, catalog.ErrInvalid):
@@ -78,7 +86,14 @@ func changeFailed(w http.ResponseWriter, err error) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(code)
-	pages.ExecuteTemplate(w, "project-error", err.Error())
+	// shortcut: {id} is read as the ID of a service, which it is on all the
+	// routes that call this. Take the ID as an argument when a route with
+	// another {id}, such as the one of a job, needs this page.
+	service, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	pages.ExecuteTemplate(w, "project-error", struct {
+		Reason  string
+		Service int64
+	}{err.Error(), service})
 }
 
 // changeProject makes the change of a form. It returns the ID of the service

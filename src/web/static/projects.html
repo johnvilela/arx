@@ -114,7 +114,8 @@
   <head>{{template "head"}}<title>Project error · arx</title></head>
   <body><main>
     <h1>Change unsuccessful</h1>
-    <p role="alert" class="problem">{{.}}</p>
-    <a href="/projects">Back to projects</a>
+    <p role="alert" class="problem">{{.Reason}}</p>
+    {{with .Service}}<p><a href="/services/{{.}}">Back to the service</a></p>{{end}}
+    <p><a href="/projects">Back to projects</a></p>
   </main></body>
 </html>{{end}}

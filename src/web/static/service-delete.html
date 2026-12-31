@@ -6,7 +6,7 @@
   <div id="remove" class="panel" role="dialog" aria-labelledby="sure" popover>
     <h2 id="sure">Delete the service</h2>
     <p>arx will remove <strong>{{.Service.Name}}</strong>. Cancel its jobs first: a service with a job that waits or runs stays.</p>
-    <form class="row" method="post" action="/projects">
+    <form class="row" method="post" action="/services/{{.Service.ID}}/delete">
       <input type="hidden" name="id" value="{{.Service.ID}}">
       <button class="danger" name="action" value="delete-service">Delete</button>
       <button type="button" popovertarget="remove" popovertargetaction="hide" autofocus>Cancel</button>
