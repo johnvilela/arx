@@ -1327,11 +1327,11 @@ func TestRunGoesOnWhenTheDatabaseFails(t *testing.T) {
 		if job, err := Get(ctx, r.db, id); err != nil || job.State != "Queued" {
 			t.Fatalf("job = %+v, %v, want the job that still waits", job, err)
 		}
-		// The next request wakes the worker: the job that waited runs.
+		// The next request wakes the worker: the job that waited runs. The
+		// worker can try a second time by itself, when the first request
+		// came before its first look: the request then makes a new job.
 		room()
-		if again := add(t, r, web); again != id {
-			t.Fatalf("job = %d, want the job %d that waits", again, id)
-		}
+		add(t, r, web)
 		if output, job := follow(t, r, id); job.State != "Done" {
 			t.Errorf("job = %+v, want a done job:\n%s", job, output)
 		}
