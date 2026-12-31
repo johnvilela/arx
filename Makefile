@@ -1,4 +1,4 @@
-.PHONY: setup dev prod release check vet cover vuln install-test
+.PHONY: setup dev prod release check vet cover vuln install-test vps vps-stop vps-reset vps-test
 
 # The version of the vulnerability scanner.
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
@@ -28,7 +28,7 @@ release:
 check: vet cover vuln install-test
 
 vet:
-	go vet -tags install ./...
+	go vet -tags install,vps ./...
 	@test -z "$$(gofmt -l src test)" || { gofmt -d src test; exit 1; }
 
 # Fail when a test fails or when one statement has no test.
@@ -42,3 +42,18 @@ vuln:
 # Run install.sh on real distributions, in containers. It needs Docker.
 install-test: release
 	go test -count=1 -tags install ./test/install
+
+# Enter a test server on this PC, like a new VPS. It needs Docker.
+vps: release
+	@sh test/vps/vps.sh ssh
+
+# Stop the test server and keep its data: 'make vps' starts it again.
+vps-stop:
+	@sh test/vps/vps.sh stop
+
+# Delete the test server: the next 'make vps' starts from zero.
+vps-reset:
+	@sh test/vps/vps.sh reset
+
+vps-test: release
+	go test -count=1 -tags vps ./test/vps

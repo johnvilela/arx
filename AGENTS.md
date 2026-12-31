@@ -31,6 +31,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 
 - `make -j check` runs the vet, format, race, coverage and vulnerability checks, and `make install-test`.
 - `make install-test` runs `install.sh` on real distributions in containers. It needs Docker. Keep `install.sh` in POSIX sh, without other downloads.
+- `make vps` enters a light test server, `make vps-stop` stops it and `make vps-reset` deletes it. After a change in `test/vps`, run `make vps-test`: `make check` does not run it. Try the installer there, and never on the PC of the user.
 - `make dev` runs arx with a development database. `make prod` builds `bin/arx`.
 
 ## Commits
