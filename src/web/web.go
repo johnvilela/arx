@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"path"
 	"strings"
 	"time"
 
@@ -43,6 +44,13 @@ var (
 
 // The public files, without the font: its content never changes.
 var assets = []string{"style.css", "app.js", "logo.svg", "icon.svg"}
+
+// The types of the public files. Without them, Go reads the MIME files of the
+// server at the first file and keeps them in memory: 576 kB on a desktop.
+var types = map[string]string{
+	".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+	".svg": "image/svg+xml", ".woff2": "font/woff2",
+}
 
 // version changes when one of the assets changes. It is in their links, so
 // browsers can keep them forever.
@@ -221,6 +229,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, name string, keep bool) {
 	if keep {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
+	w.Header().Set("Content-Type", types[path.Ext(name)])
 	http.ServeFileFS(w, r, static, "static/"+name)
 }
 

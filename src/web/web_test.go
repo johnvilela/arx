@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -98,6 +99,26 @@ func TestRoutes(t *testing.T) {
 				t.Errorf("body does not contain %q", tc.body)
 			}
 		})
+	}
+}
+
+// The MIME files of a server can give another type to a file: the browser
+// then refuses the style or the script. Go also keeps these files in memory.
+func TestPublicFilesDoNotUseTheMIMETypesOfTheServer(t *testing.T) {
+	db := openDB(t)
+	for path, want := range map[string]string{
+		"/style.css":   "text/css; charset=utf-8",
+		"/app.js":      "text/javascript; charset=utf-8",
+		"/logo.svg":    "image/svg+xml",
+		"/icon.svg":    "image/svg+xml",
+		"/vt323.woff2": "font/woff2",
+	} {
+		// Like a server with a wrong line in /etc/mime.types.
+		mime.AddExtensionType(filepath.Ext(path), "text/plain")
+		t.Cleanup(func() { mime.AddExtensionType(filepath.Ext(path), want) })
+		if got := request(db, "GET", path).Header().Get("Content-Type"); got != want {
+			t.Errorf("content type of %s = %q, want %q", path, got, want)
+		}
 	}
 }
 
