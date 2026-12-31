@@ -1,4 +1,4 @@
-.PHONY: setup dev prod release check check-fast vet cover vuln browser-test install-test vps vps-stop vps-reset vps-test
+.PHONY: setup dev prod release check check-fast vet cover race vuln browser-test install-test vps vps-stop vps-reset vps-test
 
 # The version of the vulnerability scanner.
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
@@ -30,10 +30,12 @@ release:
 	GOARCH=arm64 $(BUILD) -o dist/arx-linux-arm64 ./src
 	cd dist && sha256sum arx-* > checksums.txt
 
-# Run it with 'make -j check' to run the parts at the same time.
-check: check-fast install-test
+# The check before a push: some minutes. Run it with 'make -j check' to run
+# the parts at the same time.
+check: check-fast race install-test
 
-# Fast feedback while editing. The full check also boots real Linux servers.
+# The check for each commit: some seconds. The full check also runs the race
+# detector and boots real Linux servers.
 check-fast: vet cover vuln browser-test
 
 vet:
@@ -42,8 +44,13 @@ vet:
 
 # Fail when a test fails or when one statement has no test.
 cover:
-	go test -race -timeout 120s -coverprofile=cover.out ./...
+	go test -timeout 120s -coverprofile=cover.out ./...
 	@! grep ' 0$$' cover.out
+
+# The race detector also follows SQLite: each test database is about 25
+# times slower with it. So it runs before a push, and not for each commit.
+race:
+	go test -race -timeout 300s ./...
 
 vuln:
 	go run $(GOVULNCHECK) ./...

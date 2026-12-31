@@ -149,8 +149,8 @@ Use Go 1.27.5 or newer, Git and Docker Engine with Compose and Buildx. Browser c
 ```sh
 make setup      # turn on the commit hook
 make dev        # create the admin the first time, then http://127.0.0.1:8080
-make -j check-fast # vet, race, coverage, vulnerability and browser checks
-make -j check   # all tests and checks
+make -j check-fast # for each commit: vet, coverage, vulnerability and browser checks
+make -j check   # before a push: also the race detector and the installer on real servers
 make prod       # build bin/arx
 ```
 

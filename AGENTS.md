@@ -39,7 +39,8 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 
 ## Validation
 
-- `make -j check` runs the vet, format, race, coverage and vulnerability checks, `make browser-test` and `make install-test`.
+- `make -j check-fast` runs the vet, format, coverage and vulnerability checks and `make browser-test`. It takes some seconds: run it for each commit.
+- `make -j check` adds the race detector (`make race`) and `make install-test`. It takes some minutes: run it one time, before a push.
 - `make install-test` runs `install.sh` on real distributions in containers. It needs Docker. Pebble takes the place of Let's Encrypt: never use the real one in a test. Keep `install.sh` in POSIX sh, and check every download.
 - `make browser-test` runs the JavaScript of the pages in headless Chromium or Chrome.
 - `make vps` enters a light test server, `make vps-stop` stops it and `make vps-reset` deletes it. After a change in `test/vps`, run `make vps-test`: `make check` does not run it. Try the installer there, and never on the PC of the user.
@@ -47,7 +48,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 
 ## Commits
 
-- Commit each small feature on its own as soon as it is done and `make -j check` passes. Do not mix features in one commit. Push when the whole task is done. Never create a tag: a tag publishes a release.
+- Commit each small feature on its own as soon as it is done and `make -j check-fast` passes. Do not mix features in one commit. Push when the whole task is done and `make -j check` passes. Never create a tag: a tag publishes a release.
 - Write commit messages in the commitlint (Conventional Commits) pattern: `type(scope?): subject`, e.g. `feat: add login page`.
 - Never add a `Co-Authored-By` trailer, or any other attribution, for an AI agent.
 - `make setup` turns on the hook that checks these two rules. Never skip it with `--no-verify`.
