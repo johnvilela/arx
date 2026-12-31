@@ -97,28 +97,26 @@ func (r *Runner) path(job Job) string {
 }
 
 // Run runs the jobs, one at a time, in the order of arrival, until ctx ends.
-func (r *Runner) Run(ctx context.Context) error {
-	// arx stopped in the middle of these. The end of ctx is not a failure:
-	// the short work in the database always ends.
-	if _, err := r.db.ExecContext(context.WithoutCancel(ctx), `UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running';
-		UPDATE services SET state='Failed' WHERE state='Deploying'`); err != nil {
-		return err
-	}
+// A failure of the database does not end it: arx must stay, because its
+// dashboard shows what is wrong. The log gets the reason, and the next
+// request tries again.
+func (r *Runner) Run(ctx context.Context) {
 	defer r.stop()
 	for ctx.Err() == nil {
 		job, jobCtx, err := r.take(ctx)
-		if errors.Is(err, sql.ErrNoRows) {
-			// Sleep until Add has a job.
+		// A follower of a job that was lost must see its end.
+		r.tell()
+		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				log.Printf("the jobs wait: %v", err)
+			}
+			// Sleep until Add or Cancel has work.
 			select {
 			case <-r.wake:
 			case <-ctx.Done():
 			}
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		r.tell()
 		state := "Done"
 		if err := r.work(jobCtx, job); err != nil {
 			state = "Failed"
@@ -131,11 +129,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.cancel()
 		r.mu.Unlock()
 		if err := r.finish(context.WithoutCancel(ctx), job, state); err != nil {
-			return err
+			// The job that the database still has as running ends as failed
+			// before the next one starts.
+			log.Printf("the end of the job %d (%s): %v", job.ID, state, err)
 		}
 		r.tell()
 	}
-	return nil
 }
 
 // finish saves the end of a job and keeps only the last jobs of its service.
@@ -162,7 +161,15 @@ func (r *Runner) finish(ctx context.Context, job Job, state string) error {
 func (r *Runner) take(ctx context.Context) (Job, context.Context, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	job, err := scan(r.db.QueryRowContext(context.WithoutCancel(ctx), `UPDATE jobs SET state='Running',started_at=unixepoch()
+	// The end of ctx does not stop the short work in the database.
+	short := context.WithoutCancel(ctx)
+	// No job runs now. One that the database has as running was lost: arx
+	// stopped in its middle, or could not save its end.
+	if _, err := r.db.ExecContext(short, `UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running';
+		UPDATE services SET state='Failed' WHERE state='Deploying'`); err != nil {
+		return Job{}, nil, err
+	}
+	job, err := scan(r.db.QueryRowContext(short, `UPDATE jobs SET state='Running',started_at=unixepoch()
 		WHERE id=(SELECT min(id) FROM jobs WHERE state='Queued') RETURNING `+columns))
 	if err != nil {
 		return job, nil, err
@@ -323,12 +330,17 @@ func (r *Runner) Add(ctx context.Context, serviceID int64, action, trigger, note
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("%w. Service not found, in deletion or not deployed yet.", catalog.ErrInvalid)
 	}
-	// The worker needs one message, also for many jobs.
+	r.call()
+	return id, err
+}
+
+// call tells the worker to look at the queue. One message is enough, also
+// for many jobs.
+func (r *Runner) call() {
 	select {
 	case r.wake <- struct{}{}:
 	default:
 	}
-	return id, err
 }
 
 // Jobs returns the jobs of a service, the newest first.
@@ -355,8 +367,10 @@ func Get(ctx context.Context, db *sql.DB, jobID int64) (Job, error) {
 }
 
 // Cancel stops a job that waits or runs. A job that ended stays as it is.
+// The worker then looks at the queue: it ends a job that it lost.
 func (r *Runner) Cancel(ctx context.Context, jobID int64) error {
 	defer r.tell() // After the lock opens.
+	defer r.call()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if jobID == r.running {

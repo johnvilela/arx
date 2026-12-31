@@ -83,25 +83,21 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	if err := notifyReady(getenv("NOTIFY_SOCKET")); err != nil {
 		return fmt.Errorf("tell systemd that arx is ready: %w", err)
 	}
-	// The worker runs the jobs of the services. Without it no job can run:
-	// arx stops, and systemd starts it again.
+	// The worker runs the jobs of the services. It ends with arx.
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	jobs := runner.New(db, socket, path+".logs")
 	// No service can have the port where arx really listens.
 	jobs.Port = ln.Addr().(*net.TCPAddr).Port
-	worker := make(chan error, 1)
+	worker := make(chan struct{})
 	go func() {
-		defer cancel()
-		if err := jobs.Run(ctx); err != nil {
-			worker <- fmt.Errorf("run the jobs: %w", err)
-		}
-		close(worker)
+		defer close(worker)
+		jobs.Run(ctx)
 	}()
 	err = serve(ctx, web.NewServer(db, dashboard, socket, jobs), ln)
 	// The worker saves the end of its job before the database closes.
 	cancel()
-	return errors.Join(err, <-worker)
+	<-worker
+	return err
 }
 
 // notifyReady tells systemd that arx accepts connections. The socket is

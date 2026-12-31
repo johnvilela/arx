@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"maps"
 	"net"
 	"net/http"
@@ -327,21 +328,44 @@ func TestRunStopsTheJobAtTheEnd(t *testing.T) {
 	}
 }
 
-// Without the worker no job can run: arx stops, and systemd starts it again.
-func TestRunStopsWhenTheWorkerFails(t *testing.T) {
+// logged gets the lines that arx logs.
+type logged chan string
+
+func (l logged) Write(p []byte) (int, error) {
+	l <- string(p)
+	return len(p), nil
+}
+
+// The dashboard shows what is wrong, for example a full disk. So arx stays
+// when the worker cannot use the database: a stop would only make systemd
+// start it again and again.
+func TestRunStaysWhenTheWorkerFails(t *testing.T) {
 	db, path, _ := queue(t, "echo ran")
 	if _, err := db.Exec("DROP TABLE jobs"); err != nil {
 		t.Fatal(err)
 	}
-	settings := map[string]string{"ARX_DB": path, "ARX_DOCKER_SOCKET": fakeDocker(t), "ARX_ADDR": "127.0.0.1:0"}
-	done := make(chan error, 1)
-	go func() { done <- run(t.Context(), nil, env(settings), nil, io.Discard) }()
+	lines := make(logged, 100)
+	log.SetOutput(lines)
+	defer log.SetOutput(os.Stderr)
+	line, stop := start(t, map[string]string{"ARX_DB": path, "ARX_ADDR": "127.0.0.1:0"})
 	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "run the jobs") {
-			t.Errorf("error = %v, want \"run the jobs\"", err)
+	case got := <-lines:
+		if !strings.Contains(got, "the jobs wait") {
+			t.Errorf("log = %q, want the reason", got)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("arx continues without the worker")
+		t.Fatal("the worker tells no problem")
+	}
+	url, _, _ := strings.Cut(strings.TrimPrefix(line, "arx is listening on "), " ")
+	res, err := http.Get(url + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want 200", res.StatusCode)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
 	}
 }

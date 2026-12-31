@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -139,16 +138,19 @@ func docker(t *testing.T, script string) {
 
 // run starts the worker and returns the function that stops it. The end of
 // the test stops it too.
-func run(t *testing.T, r *Runner) func() error {
+func run(t *testing.T, r *Runner) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- r.Run(ctx) }()
-	stop := sync.OnceValue(func() error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx)
+	}()
+	stop := func() {
 		cancel()
-		return <-done
-	})
-	t.Cleanup(func() { stop() })
+		<-done
+	}
+	t.Cleanup(stop)
 	return stop
 }
 
@@ -597,9 +599,7 @@ func TestFollowEndsWhenTheWorkerStops(t *testing.T) {
 	output, running := watch(t, r, id)
 	_, queued := watch(t, r, api)
 	wantLine(t, output, "started\n")
-	if err := stop(); err != nil {
-		t.Errorf("stop: %v", err)
-	}
+	stop()
 	// arx stopped the job, not the user. The next job waits for the next start.
 	if job := running(); job.State != "Failed" {
 		t.Errorf("job = %+v, want a failed job", job)
@@ -650,23 +650,19 @@ func TestRunFailsTheJobsOfTheLastRun(t *testing.T) {
 	}
 }
 
-// The end of arx is not a failure of the worker, also right after the start.
-func TestRunEndsWithoutAnErrorWhenArxStops(t *testing.T) {
+// The worker of an arx that stops takes no job.
+func TestRunEndsAtOnceWhenArxStops(t *testing.T) {
 	r, web := start(t)
-	if _, err := r.Add(t.Context(), web, "deploy", "manual", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.db.Exec("UPDATE jobs SET state='Running'"); err != nil {
+	docker(t, "echo ran")
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := r.Run(ctx); err != nil {
-		t.Errorf("run = %v, want no error", err)
-	}
-	// The job of the last run does not wait for the next start.
-	if job, err := Get(t.Context(), r.db, 1); err != nil || job.State != "Failed" {
-		t.Errorf("job = %+v, %v, want a failed job", job, err)
+	r.Run(ctx)
+	if job, err := Get(t.Context(), r.db, id); err != nil || job.State != "Queued" {
+		t.Errorf("job = %+v, %v, want the job that waits for the next start", job, err)
 	}
 }
 
@@ -749,9 +745,7 @@ func TestRunKeepsTheLastJobsOfEachService(t *testing.T) {
 	}
 	// A follower can have the end of a job before the worker removed the old
 	// one: the worker ends its work when it stops.
-	if err := stop(); err != nil {
-		t.Fatal(err)
-	}
+	stop()
 	jobs, err := Jobs(ctx, r.db, web)
 	if err != nil || len(jobs) != 20 || jobs[0] != all[20] || jobs[19] != all[1] {
 		t.Fatalf("%d jobs, %v, want the last 20, the newest first", len(jobs), err)
@@ -836,9 +830,7 @@ func TestRunKeepsTheJobsThatDidNotEndAndTheJobThatJustEnded(t *testing.T) {
 		t.Errorf("job = %+v, want %+v with its output:\n%s", job, first, text)
 	}
 	second := end(result)
-	if err := stop(); err != nil {
-		t.Fatal(err)
-	}
+	stop()
 	// The job that ended before is old now.
 	if got, want := history(), append(slices.Clone(canceled[:20]), second.ID); !slices.Equal(got, want) {
 		t.Errorf("history = %v, want the last 20 jobs and the job that just ended: %v", got, want)
@@ -1002,9 +994,7 @@ func TestRunFailsAJobWithoutAPlaceForItsOutput(t *testing.T) {
 	if got := state(t, r, web); got != "Draft" {
 		t.Errorf("state = %s, want Draft: Docker did not run", got)
 	}
-	if err := stop(); err != nil {
-		t.Error(err)
-	}
+	stop()
 	if got := logged.String(); !strings.Contains(got, folder) || strings.Contains(got, secret) {
 		t.Errorf("log = %q, want the reason", got)
 	}
@@ -1049,56 +1039,151 @@ func TestRunFailsAJobThatCannotSaveTheStateOfTheService(t *testing.T) {
 	}
 }
 
-func TestRunStopsWhenTheDatabaseFails(t *testing.T) {
+// logged gets each line that arx logs, until the end of the test.
+type logged chan string
+
+func (l logged) Write(p []byte) (int, error) {
+	l <- string(p)
+	return len(p), nil
+}
+
+func logs(t *testing.T) logged {
+	t.Helper()
+	lines := make(logged, 100)
+	log.SetOutput(lines)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return lines
+}
+
+// want waits for a line with the text. No line has a value of a variable.
+func (l logged) want(t *testing.T, text string) {
+	t.Helper()
+	for {
+		select {
+		case line := <-l:
+			if strings.Contains(line, secret) {
+				t.Errorf("the log has a secret: %q", line)
+			}
+			if strings.Contains(line, text) {
+				return
+			}
+		case <-time.After(patience):
+			t.Fatalf("the log does not have %q", text)
+		}
+	}
+}
+
+// full makes the database refuse a change, like a disk without room. It
+// returns the function that makes room.
+func full(t *testing.T, r *Runner, change string) func() {
+	t.Helper()
+	if _, err := r.db.Exec("CREATE TRIGGER full BEFORE " + change + " BEGIN SELECT RAISE(ABORT,'the disk is full'); END"); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := r.db.Exec("DROP TRIGGER full"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A failure of the database must not stop arx: the dashboard shows the disk,
+// and the admin needs it to make room. The worker tells the reason in the
+// log and tries again at the next request.
+func TestRunGoesOnWhenTheDatabaseFails(t *testing.T) {
 	ctx := t.Context()
-	// work starts a worker that stops only with an error.
-	work := func(r *Runner) chan error {
-		done := make(chan error, 1)
-		go func() { done <- r.Run(ctx) }()
-		return done
+	add := func(t *testing.T, r *Runner, service int64) int64 {
+		t.Helper()
+		id, err := r.Add(ctx, service, "deploy", "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// works tells that the worker still runs a new job.
+	works := func(t *testing.T, r *Runner, service int64) {
+		t.Helper()
+		if output, job := follow(t, r, add(t, r, service)); job.State != "Done" {
+			t.Errorf("job = %+v, want a done job after the failure:\n%s", job, output)
+		}
 	}
 	t.Run("at the start", func(t *testing.T) {
-		r, _ := start(t)
-		r.db.Close()
-		if err := <-work(r); err == nil {
-			t.Error("no error")
+		r, web := start(t)
+		docker(t, "echo ran")
+		lines := logs(t)
+		// arx stopped in the middle of this job, and came back to a full disk.
+		old := add(t, r, web)
+		if _, err := r.db.Exec("UPDATE jobs SET state='Running'; UPDATE services SET state='Deploying'"); err != nil {
+			t.Fatal(err)
 		}
+		room := full(t, r, "UPDATE ON jobs")
+		run(t, r)
+		_, lost := watch(t, r, old)
+		lines.want(t, "the disk is full")
+		if job, err := Get(ctx, r.db, old); err != nil || job.State != "Running" {
+			t.Fatalf("job = %+v, %v, want the job that the worker could not end", job, err)
+		}
+		// The admin makes room, then cancels the job that does not end.
+		room()
+		if err := r.Cancel(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		if job := lost(); job.State != "Failed" {
+			t.Errorf("job = %+v, want a failed job", job)
+		}
+		if got := state(t, r, web); got != "Failed" {
+			t.Errorf("state = %s, want Failed", got)
+		}
+		works(t, r, web)
 	})
 	t.Run("at the next job", func(t *testing.T) {
 		r, web := start(t)
 		docker(t, "echo ran")
-		done := work(r)
-		id, err := r.Add(ctx, web, "deploy", "manual", "")
-		if err != nil {
-			t.Fatal(err)
+		lines := logs(t)
+		room := full(t, r, "UPDATE ON jobs WHEN NEW.state='Running'")
+		run(t, r)
+		id := add(t, r, web)
+		lines.want(t, "the disk is full")
+		if job, err := Get(ctx, r.db, id); err != nil || job.State != "Queued" {
+			t.Fatalf("job = %+v, %v, want the job that still waits", job, err)
 		}
-		follow(t, r, id)
-		r.db.Close()
-		// The request fails, and the worker looks at the queue.
-		if _, err := r.Add(ctx, web, "deploy", "manual", ""); err == nil {
-			t.Error("closed database: got a job")
+		// The next request wakes the worker: the job that waited runs.
+		room()
+		if again := add(t, r, web); again != id {
+			t.Fatalf("job = %d, want the job %d that waits", again, id)
 		}
-		if err := <-done; err == nil {
-			t.Error("the worker continues without a database")
+		if output, job := follow(t, r, id); job.State != "Done" {
+			t.Errorf("job = %+v, want a done job:\n%s", job, output)
 		}
 	})
 	t.Run("at the end of a job", func(t *testing.T) {
 		r, web := start(t)
 		docker(t, "echo ran")
-		if _, err := r.db.Exec("CREATE TRIGGER fixed BEFORE UPDATE ON jobs WHEN NEW.state='Done' BEGIN SELECT RAISE(ABORT,'blocked'); END"); err != nil {
-			t.Fatal(err)
+		lines := logs(t)
+		room := full(t, r, "UPDATE ON jobs WHEN NEW.state='Done'")
+		run(t, r)
+		// An end that arx could not save is a failure: it never tells more
+		// than it knows. The log has the real end.
+		if output, job := follow(t, r, add(t, r, web)); job.State != "Failed" || output != "ran\n" {
+			t.Errorf("job = %+v, want a failed job with its output:\n%s", job, output)
 		}
-		done := work(r)
-		id, err := r.Add(ctx, web, "deploy", "manual", "")
-		if err != nil {
-			t.Fatal(err)
+		lines.want(t, "the end of the job 1 (Done): constraint failed: the disk is full")
+		room()
+		works(t, r, web)
+	})
+	t.Run("at the end of a deployment", func(t *testing.T) {
+		r, web := start(t)
+		docker(t, "echo ran")
+		full(t, r, "UPDATE ON services WHEN NEW.state='Deployed'")
+		run(t, r)
+		if output, job := follow(t, r, add(t, r, web)); job.State != "Failed" || !strings.Contains(output, "the disk is full") {
+			t.Errorf("job = %+v, want a failed job with the reason:\n%s", job, output)
 		}
-		// The followers do not wait for a worker that ended.
-		if _, job := follow(t, r, id); job.State != "Running" {
-			t.Errorf("job = %+v, want the job that could not end", job)
-		}
-		if err := <-done; err == nil || !strings.Contains(err.Error(), "blocked") {
-			t.Errorf("worker: %v, want the error of the database", err)
+		// Before the next job, the worker ends what the last one left open.
+		follow(t, r, add(t, r, service(t, r.db, 1, "Api")))
+		if got := state(t, r, web); got != "Failed" {
+			t.Errorf("state = %s, want Failed: no job deploys the service", got)
 		}
 	})
 }

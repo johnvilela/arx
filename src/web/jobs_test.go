@@ -50,8 +50,11 @@ func fakeDocker(t *testing.T, script string) {
 func (s *site) work(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.jobs.Run(ctx) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.jobs.Run(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		<-done
