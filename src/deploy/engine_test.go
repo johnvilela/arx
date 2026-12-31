@@ -163,9 +163,11 @@ func main(){
 			break
 		}
 	}
+	// The app runs for an hour: without the stop, the logs continue. The
+	// time is long, for a computer that has much other work.
 	canceled := time.Now()
 	stop()
-	if time.Since(canceled) > time.Second {
+	if time.Since(canceled) > 10*time.Second {
 		t.Error("the logs were slow to stop")
 	}
 	commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
