@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -20,7 +21,10 @@ import (
 type servicePage struct {
 	Project catalog.Project
 	Service catalog.Service // Without the values of its variables.
-	Jobs    []runner.Job
+	Jobs    []runner.Job    // The history, from the newest job.
+	// The job that runs, then the jobs that wait in the order in which
+	// they run.
+	Queue []runner.Job
 	// A deletion of the service runs now. Without one, a service in the
 	// state Deleting is what a deletion left when Docker refused.
 	Removing bool
@@ -39,6 +43,11 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		if err != nil {
 			missing(w, r, err)
 			return
+		}
+		for _, job := range slices.Backward(page.Jobs) {
+			if !job.Ended() {
+				page.Queue = append(page.Queue, job)
+			}
 		}
 		page.Removing = jobs.Removing(id)
 		pages.ExecuteTemplate(w, "service.html", page)

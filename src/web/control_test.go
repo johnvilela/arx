@@ -225,12 +225,12 @@ func TestServicePageShowsTheJobsThatDidNotEnd(t *testing.T) {
 		t.Errorf("without a job, the actions cancel one:\n%s", part)
 	}
 	s.setState(t, "Deployed")
-	for _, action := range []string{"deploy", "restart", "stop"} {
+	for _, action := range []string{"deploy", "restart", "stop", "start"} {
 		if _, err := s.jobs.Add(t.Context(), 1, action, "manual", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// The first job runs, the second one ended and the third one waits.
+	// The first job runs, the second one ended and the other ones wait.
 	if _, err := s.db.Exec("UPDATE jobs SET state='Running' WHERE id=1"); err != nil {
 		t.Fatal(err)
 	}
@@ -240,8 +240,12 @@ func TestServicePageShowsTheJobsThatDidNotEnd(t *testing.T) {
 	part := actions()
 	wantText(t, part, `<form class="row" method="post" action="/jobs/1/cancel">`, `<a href="/jobs/1">deploy 1</a>`, `wait">Running</span>`,
 		`<form class="row" method="post" action="/jobs/3/cancel">`, `<a href="/jobs/3">stop 3</a>`, `pending">Queued</span>`)
-	if strings.Contains(part, "/jobs/2") || strings.Count(part, ">Cancel</button>") != 2 {
+	if strings.Contains(part, "/jobs/2") || strings.Count(part, ">Cancel</button>") != 3 {
 		t.Errorf("the actions show a job that ended, or not one button for each other job:\n%s", part)
+	}
+	// The job that runs comes first, then the next ones in their order.
+	if first, next, last := strings.Index(part, `href="/jobs/1"`), strings.Index(part, `href="/jobs/3"`), strings.Index(part, `href="/jobs/4"`); first > next || next > last || last < 0 {
+		t.Errorf("the jobs are not in the order in which they run:\n%s", part)
 	}
 	// The button takes the job out of the queue, and the page of the service
 	// then has no button for it.
