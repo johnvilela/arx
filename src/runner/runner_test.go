@@ -117,6 +117,18 @@ func TestAddRefusesWhatCannotRun(t *testing.T) {
 	if jobs, err := Jobs(ctx, r.db, web); err != nil || len(jobs) != 0 {
 		t.Errorf("jobs = %+v, %v, want none", jobs, err)
 	}
+	// No refusal of the runner is about the settings of the service.
+	_, action := r.Add(ctx, web, "down", "manual", "")
+	_, deletion := r.Add(ctx, web, "deploy", "manual", "")
+	for want, err := range map[string]error{
+		"Request refused. Unknown action.":                                     action,
+		"Request refused. Service not found, in deletion or not deployed yet.": deletion,
+		"Request refused. Service not found.":                                  r.Remove(ctx, web+1),
+	} {
+		if err == nil || err.Error() != want {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+	}
 	r.db.Close()
 	if _, err := r.Add(ctx, web, "deploy", "manual", ""); err == nil || errors.Is(err, catalog.ErrInvalid) {
 		t.Errorf("closed database: %v, want its error", err)
@@ -945,7 +957,7 @@ func TestRemoveRefusesAServiceWithAJobInTheQueue(t *testing.T) {
 	calls := recording(t)
 	busy := func() {
 		t.Helper()
-		if err := r.Remove(ctx, web); !errors.Is(err, catalog.ErrInvalid) || !strings.Contains(err.Error(), "Cancel its jobs first") {
+		if err := r.Remove(ctx, web); !errors.Is(err, catalog.ErrInvalid) || err.Error() != "Request refused. The service has a job that waits or runs. Cancel its jobs first." {
 			t.Errorf("removal: %v, want the request to cancel the jobs", err)
 		}
 	}

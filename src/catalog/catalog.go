@@ -35,7 +35,18 @@ func (s Service) Spec() deploy.Spec {
 
 // Errors wrapping ErrInvalid are safe to display without revealing user input.
 var ErrInvalid = errors.New("Invalid settings")
-var missingProject = fmt.Errorf("%w. Project not found.", ErrInvalid)
+
+// ErrRefused starts a refusal that is not about the settings, for example
+// of a service that is not there. It is an ErrInvalid too: the pages show it
+// the same way.
+var ErrRefused error = refused{}
+
+type refused struct{}
+
+func (refused) Error() string        { return "Request refused" }
+func (refused) Is(target error) bool { return target == ErrInvalid }
+
+var missingProject = fmt.Errorf("%w. Project not found.", ErrRefused)
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`)
 
 func invalidName() error {
@@ -46,7 +57,7 @@ func result(row *sql.Row) (int64, error) {
 	var id int64
 	err := row.Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("%w. Project or service not found.", ErrInvalid)
+		return 0, fmt.Errorf("%w. Project or service not found.", ErrRefused)
 	}
 	if e, ok := errors.AsType[*sqlite.Error](err); ok {
 		switch e.Code() {
@@ -73,7 +84,7 @@ func SaveProject(ctx context.Context, db *sql.DB, p Project) (int64, error) {
 func DeleteProject(ctx context.Context, db *sql.DB, id int64) error {
 	_, err := result(db.QueryRowContext(ctx, "DELETE FROM projects WHERE id=? RETURNING id", id))
 	if errors.Is(err, missingProject) { // The foreign key blocks deleting a nonempty project.
-		return fmt.Errorf("%w. Project is not empty. Remove its services first.", ErrInvalid)
+		return fmt.Errorf("%w. Project is not empty. Remove its services first.", ErrRefused)
 	}
 	return err
 }
@@ -172,7 +183,7 @@ func Get(ctx context.Context, db *sql.DB, id int64) (Service, error) {
 	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state,hook IS NOT NULL,on_push FROM services WHERE id=?`, id).
 		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.Hook, &s.OnPush)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Service{}, fmt.Errorf("%w. Service not found.", ErrInvalid)
+		return Service{}, fmt.Errorf("%w. Service not found.", ErrRefused)
 	}
 	if err == nil && data != nil {
 		var plain []byte

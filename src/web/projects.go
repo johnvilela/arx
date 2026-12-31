@@ -58,7 +58,7 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 			return
 		}
 		if r.PostForm.Get("action") != "service" || r.PostForm.Get("id") != strconv.FormatInt(id, 10) {
-			changeFailed(w, catalog.ErrInvalid)
+			changeFailed(w, catalog.ErrRefused)
 			return
 		}
 		change(w, r)
@@ -88,7 +88,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 	field := r.PostForm.Get
 	id, err := strconv.ParseInt(field("id"), 10, 64)
 	if err != nil || id < 0 {
-		return 0, catalog.ErrInvalid
+		return 0, catalog.ErrRefused
 	}
 	action := field("action")
 	switch action {
@@ -113,7 +113,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 		err = jobs.Remove(ctx, id)
 	default:
-		return 0, catalog.ErrInvalid
+		return 0, catalog.ErrRefused
 	}
 	return saved, err
 }

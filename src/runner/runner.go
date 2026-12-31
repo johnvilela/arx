@@ -321,7 +321,7 @@ var actions = map[string]func(ctx context.Context, r *Runner, serviceID int64, o
 // note of this request: it will do the work of both.
 func (r *Runner) Add(ctx context.Context, serviceID int64, action, trigger, note string) (int64, error) {
 	if _, ok := actions[action]; !ok {
-		return 0, fmt.Errorf("%w. Unknown action.", catalog.ErrInvalid)
+		return 0, fmt.Errorf("%w. Unknown action.", catalog.ErrRefused)
 	}
 	var id int64
 	// One statement: a deletion at the same time cannot get a job. Docker has
@@ -331,7 +331,7 @@ func (r *Runner) Add(ctx context.Context, serviceID int64, action, trigger, note
 		ON CONFLICT(service_id,action) WHERE state='Queued' DO UPDATE SET trigger=excluded.trigger,note=excluded.note
 		RETURNING id`, action, trigger, note, serviceID, action).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("%w. Service not found, in deletion or not deployed yet.", catalog.ErrInvalid)
+		return 0, fmt.Errorf("%w. Service not found, in deletion or not deployed yet.", catalog.ErrRefused)
 	}
 	r.call()
 	return id, err
@@ -398,7 +398,7 @@ func (r *Runner) Remove(ctx context.Context, serviceID int64) error {
 	err := r.db.QueryRowContext(ctx, `UPDATE services SET state=CASE WHEN state='Draft' OR `+busy+` THEN state ELSE 'Deleting' END
 		WHERE id=? RETURNING run_id,state`, serviceID).Scan(&docker, &state)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w. Service not found.", catalog.ErrInvalid)
+		return fmt.Errorf("%w. Service not found.", catalog.ErrRefused)
 	}
 	if err != nil {
 		return err
@@ -413,7 +413,7 @@ func (r *Runner) Remove(ctx context.Context, serviceID int64) error {
 	// The rows of its jobs go with the service.
 	err = r.db.QueryRowContext(ctx, "DELETE FROM services WHERE id=? AND state IN ('Draft','Deleting') AND NOT "+busy+" RETURNING id", serviceID).Scan(&serviceID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w. The service has a job that waits or runs. Cancel its jobs first.", catalog.ErrInvalid)
+		return fmt.Errorf("%w. The service has a job that waits or runs. Cancel its jobs first.", catalog.ErrRefused)
 	}
 	if err != nil {
 		return err

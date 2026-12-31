@@ -65,6 +65,35 @@ func TestProjects(t *testing.T) {
 	}
 }
 
+// A refusal that is not about the settings does not blame them. The pages
+// show it like the other refusals.
+func TestRefusalsDoNotBlameTheSettings(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	if _, err := SaveService(ctx, db, s); err != nil {
+		t.Fatal(err)
+	}
+	_, missing := Get(ctx, db, 9)
+	_, unknown := SaveProject(ctx, db, Project{ID: 9, Name: "Other"})
+	s.ProjectID = 9
+	_, homeless := SaveService(ctx, db, s)
+	for want, err := range map[string]error{
+		"Request refused. Project is not empty. Remove its services first.": DeleteProject(ctx, db, 1),
+		"Request refused. Service not found.":                               missing,
+		"Request refused. Project or service not found.":                    unknown,
+		"Request refused. Project not found.":                               homeless,
+	} {
+		if err == nil || err.Error() != want || !errors.Is(err, ErrRefused) || !errors.Is(err, ErrInvalid) {
+			t.Errorf("error = %v, want %q as a refusal that the pages show", err, want)
+		}
+	}
+	// A name that is in use is about the settings.
+	if _, err := SaveProject(ctx, db, Project{Name: "first"}); !errors.Is(err, ErrInvalid) || errors.Is(err, ErrRefused) || !strings.HasPrefix(err.Error(), "Invalid settings. ") {
+		t.Errorf("error = %v, want invalid settings", err)
+	}
+}
+
 func service(t *testing.T, db *sql.DB) Service {
 	t.Helper()
 	id, err := SaveProject(t.Context(), db, Project{Name: "First"})

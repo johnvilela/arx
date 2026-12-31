@@ -489,8 +489,8 @@ func TestServicePageChangesOnlyItsService(t *testing.T) {
 		"a new project":                   form("/services/1", "action", "project", "id", "0", "name", "Moved"),
 		"no action":                       form("/services/1", "id", "1", "name", "Moved"),
 	} {
-		if code, _ := s.send(req); code != http.StatusUnprocessableEntity {
-			t.Errorf("%s = %d, want 422", name, code)
+		if code, body := s.send(req); code != http.StatusUnprocessableEntity || !strings.Contains(body, "Request refused") {
+			t.Errorf("%s = %d, want 422 with a refusal:\n%s", name, code, body)
 		}
 	}
 	after, err := catalog.Projects(ctx, s.db)
@@ -508,7 +508,10 @@ func TestDeleteServiceWaitsForItsJobs(t *testing.T) {
 	if code != http.StatusUnprocessableEntity {
 		t.Fatalf("delete with a job that waits = %d, want 422", code)
 	}
-	wantText(t, body, "Cancel its jobs first")
+	wantText(t, body, "Request refused. The service has a job that waits or runs. Cancel its jobs first.")
+	if strings.Contains(body, "Invalid settings") {
+		t.Errorf("the refusal blames the settings:\n%s", body)
+	}
 	if code, _ := s.get("/services/1"); code != 200 {
 		t.Fatalf("the service is gone: %d", code)
 	}
