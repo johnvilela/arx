@@ -114,7 +114,7 @@ func (p project) up(ctx context.Context, socket string, id int64, out io.Writer)
 func Down(ctx context.Context, socket string, id int64) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	return compose(ctx, socket, id, project{Services: map[string]container{}}, nil, "down", "--remove-orphans")
+	return compose(ctx, socket, id, project{}, nil, "down", "--remove-orphans")
 }
 
 func compose(ctx context.Context, socket string, id int64, p project, out io.Writer, args ...string) error {
@@ -126,7 +126,12 @@ func compose(ctx context.Context, socket string, id int64, p project, out io.Wri
 		return err
 	}
 	defer os.RemoveAll(dir)
-	opts := []string{"--host", "unix://" + socket, "compose", "--progress", "plain", "--ansi", "never", "--project-name", "arx-s" + strconv.FormatInt(id, 10), "--env-file", "/dev/null", "--file", "-"}
+	opts := []string{"--host", "unix://" + socket, "compose", "--progress", "plain", "--ansi", "never", "--project-name", "arx-s" + strconv.FormatInt(id, 10), "--env-file", "/dev/null"}
+	// Without a file, Compose finds the containers and the network by the name
+	// of the project. An empty file hides them: Compose then does nothing.
+	if p.Services != nil {
+		opts = append(opts, "--file", "-")
+	}
 	cmd := exec.CommandContext(ctx, "docker", append(opts, args...)...)
 	ownGroup(cmd)
 	cmd.Dir = dir

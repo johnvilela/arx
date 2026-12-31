@@ -85,6 +85,9 @@ func main(){
 	if list() != "" {
 		t.Fatal("container still present")
 	}
+	if docker("network", "ls", "-q", "--filter", "label=com.docker.compose.project="+project) != "" {
+		t.Fatal("network still present: " + project + "_default")
+	}
 	s.Kind = "compose"
 	s.Source = "services:\n  app:\n    image: " + tag + "\n  worker:\n    image: " + tag
 	s.Env = ""
