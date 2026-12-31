@@ -21,6 +21,7 @@ import (
 	"arx/src/catalog"
 	"arx/src/github"
 	"arx/src/proxy"
+	"arx/src/storage"
 )
 
 // gitHub is the address of the pages of GitHub. A test has its own.
@@ -145,6 +146,9 @@ func forgetApp(ctx context.Context, db *sql.DB) error {
 	if err == nil {
 		_, err = db.ExecContext(ctx, "DELETE FROM settings WHERE name LIKE 'github-%'")
 	}
+	// The old pages of the WAL file still have the sealed secrets. Also after
+	// a failure: a part of them can be gone.
+	storage.EmptyWAL(ctx, db)
 	return err
 }
 

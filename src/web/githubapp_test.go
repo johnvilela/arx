@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/ecdsa"
@@ -862,6 +863,62 @@ func TestDisconnectTheGitHubApp(t *testing.T) {
 
 // Another site cannot change the App of arx, and an address in a link or in
 // the history of the browser changes nothing.
+// The key and the webhook secret of the App are sealed in the database.
+// After a disconnect, the sealed bytes are in no file of the database: not
+// in a free part of arx.db, and not in an old page of the WAL file.
+func TestDisconnectLeavesNoSecretOfTheAppInTheDatabaseFiles(t *testing.T) {
+	fakeAPI(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	b.connectApp(t, s.cookie)
+	var path string
+	if err := s.db.QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	// The start and the end of each sealed secret: SQLite keeps a long value
+	// in more than one page.
+	rows, err := s.db.Query(`SELECT substr(value, 1, 32) FROM secrets WHERE name LIKE 'github-%'
+		UNION ALL SELECT substr(value, -32) FROM secrets WHERE name LIKE 'github-%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts [][]byte
+	for rows.Next() {
+		var part []byte
+		if err := rows.Scan(&part); err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, part)
+	}
+	if err := rows.Close(); err != nil || len(parts) != 4 {
+		t.Fatalf("the parts of the sealed secrets: %d, %v, want 4", len(parts), err)
+	}
+	// found counts the parts that the files of the database have.
+	found := func() (count int) {
+		t.Helper()
+		files, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wal, _ := os.ReadFile(path + "-wal") // Without changes, SQLite has no such file.
+		for _, part := range parts {
+			if bytes.Contains(files, part) || bytes.Contains(wal, part) {
+				count++
+			}
+		}
+		return count
+	}
+	if got := found(); got != 4 {
+		t.Fatalf("before the disconnect, the files have %d of the 4 parts: the test does not find a sealed secret", got)
+	}
+	if rec := b.post("/github/disconnect", "same-origin", s.cookie); rec.Code != http.StatusOK {
+		t.Fatalf("disconnect = %d:\n%s", rec.Code, rec.Body)
+	}
+	if got := found(); got != 0 {
+		t.Errorf("after the disconnect, the files of the database still have %d of the 4 parts of the sealed secrets", got)
+	}
+}
+
 func TestGitHubAppFormsAreProtected(t *testing.T) {
 	api := fakeAPI(t)
 	s := newSite(t, ip)

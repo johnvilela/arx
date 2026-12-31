@@ -2,6 +2,8 @@ package storage
 
 import (
 	"bytes"
+	"database/sql"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -139,6 +141,121 @@ func TestOpenOverwritesDeletedData(t *testing.T) {
 			t.Error("the files still have the deleted secret")
 		}
 	})
+}
+
+// deleted opens a database where a long secret was deleted, and checks that
+// the WAL file still has it: secure_delete cleans only the database file.
+func deleted(t *testing.T) (db *sql.DB, path string) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	// More than one page: SQLite frees the pages of a long value.
+	secret := strings.Repeat("deleted secret ", 600)
+	if _, err := db.Exec("INSERT INTO secrets (name, value) VALUES ('old', ?), ('new', ?)", []byte(secret), []byte("secret that stays")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DELETE FROM secrets WHERE name = 'old'"); err != nil {
+		t.Fatal(err)
+	}
+	if database, wal := files(t, path); bytes.Contains(database, []byte("deleted secret")) || !bytes.Contains(wal, []byte("deleted secret")) {
+		t.Fatal("want the deleted secret in the WAL file only: the test proves nothing")
+	}
+	return db, path
+}
+
+// files reads the database file and its WAL file. Without changes, SQLite
+// has no WAL file.
+func files(t *testing.T, path string) (database, wal []byte) {
+	t.Helper()
+	database, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wal, _ = os.ReadFile(path + "-wal")
+	return database, wal
+}
+
+// logged keeps what the test writes to the log.
+func logged(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var text bytes.Buffer
+	log.SetOutput(&text)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return &text
+}
+
+// The old pages of the WAL file go away at once: arx does not wait until
+// the connections close.
+func TestEmptyWALRemovesDeletedData(t *testing.T) {
+	db, path := deleted(t)
+	told := logged(t)
+	EmptyWAL(t.Context(), db)
+	database, wal := files(t, path)
+	if !bytes.Contains(database, []byte("secret that stays")) {
+		t.Error("the database does not have the secret that stays")
+	}
+	if len(wal) != 0 || bytes.Contains(database, []byte("deleted secret")) || told.Len() != 0 {
+		t.Errorf("the WAL file has %d bytes, the database has the deleted secret: %t, the log has %q", len(wal), bytes.Contains(database, []byte("deleted secret")), told)
+	}
+}
+
+// A connection in the middle of a read still needs the WAL file. arx waits
+// for it as long as for a write, then tells that the data stays.
+func TestEmptyWALTellsWhenTheDatabaseIsInUse(t *testing.T) {
+	db, path := deleted(t)
+	// Two connections that wait 10 ms, not 5 seconds: one reads, and EmptyWAL
+	// gets the other one.
+	db.SetMaxOpenConns(2)
+	ctx := t.Context()
+	read, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	other, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, conn := range []*sql.Conn{read, other} {
+		if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 10"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other.Close()
+	var count int
+	if _, err := read.ExecContext(ctx, "BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	if err := read.QueryRowContext(ctx, "SELECT count(*) FROM secrets").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	told := logged(t)
+	EmptyWAL(ctx, db)
+	if _, wal := files(t, path); !bytes.Contains(wal, []byte("deleted secret")) || !strings.Contains(told.String(), "the database is in use") {
+		t.Errorf("during a read: the WAL file has the deleted secret: %t, the log has %q", bytes.Contains(wal, []byte("deleted secret")), told)
+	}
+	if _, err := read.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	told.Reset()
+	EmptyWAL(ctx, db)
+	if _, wal := files(t, path); len(wal) != 0 || told.Len() != 0 {
+		t.Errorf("after the read: the WAL file has %d bytes, the log has %q", len(wal), told)
+	}
+}
+
+func TestEmptyWALTellsAnError(t *testing.T) {
+	db, _ := deleted(t)
+	db.Close()
+	told := logged(t)
+	EmptyWAL(t.Context(), db)
+	if !strings.Contains(told.String(), "sql: database is closed") {
+		t.Errorf("the log has %q, want the error of the database", told)
+	}
 }
 
 func TestOpenKeepsFilesPrivate(t *testing.T) {

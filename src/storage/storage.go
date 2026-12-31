@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"net/url"
 	"os"
 	"strconv"
@@ -161,4 +162,21 @@ func Open(path string) (*sql.DB, error) {
 	// that it read. The next request then waits about 5 ms more.
 	db.SetConnMaxIdleTime(time.Minute)
 	return db, nil
+}
+
+// EmptyWAL moves the changes to the database file and empties the WAL file.
+// Call it after the deletion of a secret: secure_delete cleans the database
+// file, but the old pages in the WAL file have the secret until later
+// writes take their place or all connections close. It never fails the
+// caller. When another connection uses the database for longer than
+// busy_timeout, or on an error, the WAL file stays and the log tells why.
+func EmptyWAL(ctx context.Context, db *sql.DB) {
+	var busy, pages, moved int
+	err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &pages, &moved)
+	if err == nil && busy != 0 {
+		err = errors.New("the database is in use")
+	}
+	if err != nil {
+		log.Printf("the WAL file of the database keeps its old pages: %v", err)
+	}
 }

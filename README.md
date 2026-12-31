@@ -92,7 +92,7 @@ Arx takes an App only from a connection that you started in the same session of 
 
 The part **GitHub** shows the App, its owner and the address where GitHub sends each push. It is the public IP address of the server, or the domain when the server has no public IP address. When this address changes, or when GitHub did not confirm it, the page says so: choose **Send the address to GitHub**.
 
-**Disconnect** deletes the key and the webhook secret from arx. Deployments from private repositories and on push with the App stop. The App stays on GitHub and its key still works there: arx shows the link to delete it.
+**Disconnect** deletes the key and the webhook secret from arx, and their encrypted bytes from the files of the database. A backup from before the disconnect still has them, encrypted: only the key file opens them. Deployments from private repositories and on push with the App stop. The App stays on GitHub and its key still works there: arx shows the link to delete it.
 
 ## Private repositories
 
