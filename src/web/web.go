@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"arx/src/auth"
@@ -28,6 +29,8 @@ var (
 	pages = template.Must(template.New("").Funcs(template.FuncMap{
 		"newService": func(id int64) catalog.Service { return catalog.Service{ProjectID: id} },
 		"version":    func() string { return version },
+		// The port of the server in a mapping such as 8081:80.
+		"hostPort": func(ports string) string { port, _, _ := strings.Cut(ports, ":"); return port },
 	}).ParseFS(static, "static/*.html"))
 	loginPage = pages.Lookup("login.html")
 	homePage  = pages.Lookup("home.html")

@@ -68,7 +68,9 @@ func TestServicePage(t *testing.T) {
 	if code != 200 || strings.Contains(body, "sensitive") {
 		t.Fatalf("status = %d, want 200 without the value of a variable:\n%s", code, body)
 	}
-	wantText(t, body, "<title>Web · arx</title>", "Shop", "Draft", "nginx", "127.0.0.1:8081:80",
+	// The address is the one that answers on the server: the port of the
+	// container is not a part of it.
+	wantText(t, body, "<title>Web · arx</title>", "Shop", "Draft", "nginx", "<code>127.0.0.1:8081</code>",
 		`action="/services/1/jobs"`, `name="action" value="deploy"`, "No jobs yet",
 		"Saved keys: TOKEN", "data:/app", `value="8081:80"`, `name="action" value="service"`,
 		// The settings form sends the ID of its service to this address.
