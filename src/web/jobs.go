@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -71,7 +72,7 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		// A job can run for longer than the time of the other answers. Each
 		// part goes to the browser when it comes: this needs no script.
 		answer := http.NewResponseController(w)
-		answer.SetWriteDeadline(time.Time{})
+		w = live{w, answer}
 		pages.ExecuteTemplate(w, "job-top", page)
 		answer.Flush()
 		job, err = jobs.Follow(r.Context(), id, &pageText{w: w, flush: answer.Flush})
@@ -92,6 +93,23 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		// The page of the job shows the result, also when the job ended before.
 		http.Redirect(w, r, "/jobs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 	})
+}
+
+// patience is the time that a visitor has to take each part of a page that
+// stays open.
+var patience = 30 * time.Second
+
+// live is the answer of a page that stays open. It has no time for the whole
+// answer: each part has its own. After a part that the visitor did not take,
+// the server closes the connection and ends the context of the request.
+type live struct {
+	http.ResponseWriter
+	answer *http.ResponseController
+}
+
+func (l live) Write(p []byte) (int, error) {
+	l.answer.SetWriteDeadline(time.Now().Add(patience))
+	return l.ResponseWriter.Write(p)
 }
 
 // pageText writes the output of Docker as the text of a page: without the
@@ -132,7 +150,10 @@ func (t *pageText) Write(p []byte) (int, error) {
 			text = append(text, b)
 		}
 	}
-	template.HTMLEscape(t.w, text)
+	// One write: a page that stays open gives each write its own time.
+	var safe bytes.Buffer
+	template.HTMLEscape(&safe, text)
+	t.w.Write(safe.Bytes())
 	t.flush()
 	return len(p), nil
 }
