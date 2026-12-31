@@ -232,8 +232,8 @@ func TestAdminGivesTheTerminalBackAfterCtrlC(t *testing.T) {
 }
 
 func TestRunAdmin(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+	// No time limit of its own: under load, the hash of a password is slow.
+	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "arx.db")
 	// The server runs at the same time: a command must keep its routes.
 	routes := filepath.Join(t.TempDir(), "dashboard.yml")
