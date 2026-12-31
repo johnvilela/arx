@@ -81,8 +81,22 @@ func SaveProject(ctx context.Context, db *sql.DB, p Project) (int64, error) {
 	return result(db.QueryRowContext(ctx, "UPDATE projects SET name=? WHERE id=? RETURNING id", p.Name, p.ID))
 }
 
-func DeleteProject(ctx context.Context, db *sql.DB, id int64) error {
-	_, err := result(db.QueryRowContext(ctx, "DELETE FROM projects WHERE id=? RETURNING id", id))
+// DeleteProject removes the network before the row: only the row knows the
+// network, so a failure of Docker keeps the row for the next try. No
+// transaction is open while Docker works: Docker can take longer than a
+// write of another request waits. The first statement finds the network only
+// of a project without services. The last one refuses the others, also when
+// a service came in between: its deployment makes the network again.
+func DeleteProject(ctx context.Context, db *sql.DB, id int64, socket string) error {
+	var network int64
+	err := db.QueryRowContext(ctx, "SELECT coalesce(run_id,0) FROM projects WHERE id=? AND NOT EXISTS(SELECT 1 FROM services WHERE project_id=projects.id)", id).Scan(&network)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if network != 0 && deploy.RemoveNetwork(ctx, socket, network) != nil {
+		return fmt.Errorf("%w. Docker could not remove the project network. Check Docker and try again.", ErrRefused)
+	}
+	_, err = result(db.QueryRowContext(ctx, "DELETE FROM projects WHERE id=? RETURNING id", id))
 	if errors.Is(err, missingProject) { // The foreign key blocks deleting a nonempty project.
 		return fmt.Errorf("%w. Project is not empty. Remove its services first.", ErrRefused)
 	}
@@ -168,6 +182,9 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 		if err != nil && tx.QueryRowContext(ctx, "SELECT 1 FROM services WHERE id=? AND project_id=? AND state='Deleting'", s.ID, s.ProjectID).Scan(&deleting) == nil {
 			err = fmt.Errorf("%w. The service is in deletion. Delete the service again.", ErrRefused)
 		}
+	}
+	if err == nil {
+		err = checkAlias(ctx, tx, s)
 	}
 	if err == nil && replace {
 		err = saveEnv(ctx, tx, s)

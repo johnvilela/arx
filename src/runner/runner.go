@@ -314,8 +314,14 @@ func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Write
 		var reason error
 		spec.Token, reason = sourceToken(ctx, r.db, s.Source)
 		spec.Dir = filepath.Join(r.dir, "source")
-		if err = deploy.Up(ctx, r.socket, spec, out); err != nil {
-			err = errors.Join(err, reason)
+		spec.Slug = catalog.Slug(s.Name)
+		spec.Network, err = catalog.PrepareNetwork(ctx, r.db, s)
+		if err == nil {
+			if err = deploy.Up(ctx, r.socket, spec, out); err != nil {
+				err = errors.Join(err, reason)
+			} else {
+				err = catalog.ReleaseAliases(ctx, r.db, s)
+			}
 		}
 	}
 	state := "Deployed"
@@ -502,4 +508,8 @@ func (r *Runner) Remove(ctx context.Context, serviceID int64) error {
 		return err
 	}
 	return os.RemoveAll(filepath.Join(r.dir, strconv.FormatInt(serviceID, 10)))
+}
+
+func (r *Runner) RemoveProject(ctx context.Context, id int64) error {
+	return catalog.DeleteProject(ctx, r.db, id, r.socket)
 }

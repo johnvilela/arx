@@ -41,8 +41,12 @@ func TestEngine(t *testing.T) {
 	}
 	for name, content := range map[string]string{
 		"main.go": `package main
-import ("fmt";"os";"time";"os/signal";"syscall")
+import ("fmt";"net";"os";"time";"os/signal";"syscall")
 func main(){
+ if len(os.Args)==3 && os.Args[1]=="lookup" {
+  if hosts,err:=net.LookupHost(os.Args[2]);err==nil{fmt.Println(hosts[0])}
+  return
+ }
  if len(os.Args)>1 {
   secret,_:=os.ReadFile("/run/secrets/GIT_AUTH_TOKEN")
   os.WriteFile("/stolen",[]byte(fmt.Sprint(string(secret),os.Environ())),0644)
@@ -66,7 +70,8 @@ func main(){
 	}
 	docker("build", "-t", tag, dir)
 	defer docker("image", "rm", tag)
-	s := Spec{ID: id, Kind: "image", Source: tag, Env: "TOKEN=a$HOME=b", Volumes: "data:/data", CPUs: "0.5", Memory: "64"}
+	mainKey := "s" + strconv.FormatInt(id, 10)
+	s := Spec{ID: id, Network: id, Slug: "primary", Kind: "image", Source: tag, Env: "TOKEN=a$HOME=b", Volumes: "data:/data", CPUs: "0.5", Memory: "64"}
 	up := func() {
 		t.Helper()
 		p, err := s.project()
@@ -86,6 +91,9 @@ func main(){
 		if err := Down(t.Context(), socket, id); err != nil {
 			t.Error(err)
 		}
+		if err := RemoveNetwork(t.Context(), socket, id); err != nil {
+			t.Error(err)
+		}
 		docker("volume", "rm", project+"_data")
 	}()
 	up()
@@ -99,6 +107,11 @@ func main(){
 	if docker("network", "ls", "-q", "--filter", "label=com.docker.compose.project="+project) != "" {
 		t.Fatal("network still present: " + project + "_default")
 	}
+	// Down leaves a shared network. Removing it before a deploy is repairable.
+	docker("network", "inspect", projectNetwork(id))
+	if err := RemoveNetwork(t.Context(), socket, id); err != nil {
+		t.Fatal(err)
+	}
 	s.Kind = "compose"
 	s.Source = "services:\n  app:\n    image: " + tag + "\n  worker:\n    image: " + tag
 	s.Env = ""
@@ -107,10 +120,27 @@ func main(){
 		t.Fatal("missing containers")
 	}
 	// Docker has the limits on the main container only, with no swap past the memory.
-	if got := docker("inspect", "--format", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}", project+"-app-1", project+"-worker-1"); got != "500000000 67108864 67108864\n0 0 0" {
+	if got := docker("inspect", "--format", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}", project+"-"+mainKey+"-1", project+"-worker-1"); got != "500000000 67108864 67108864\n0 0 0" {
 		t.Errorf("limits = %q", got)
 	}
 
+	// A peer can see the main container but no sidecar. Another
+	// project's bridge cannot resolve the same name.
+	other := rand.Int64N(1<<60) + 1
+	if err := network(t.Context(), socket, other, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := RemoveNetwork(t.Context(), socket, other); err != nil {
+			t.Error(err)
+		}
+	}()
+	lookup := func(netID int64, host string) string {
+		return docker("run", "--rm", "--network", projectNetwork(netID), tag, "lookup", host)
+	}
+	if lookup(id, "primary.internal") == "" || lookup(id, "worker") != "" || lookup(id, "app") != "" || lookup(other, "primary.internal") != "" {
+		t.Fatal("network aliases are not isolated")
+	}
 	// Stop, start and restart act on the containers that are there. The check
 	// of the data that follows proves that the volume survives the three.
 	running := func() int {
@@ -144,7 +174,7 @@ func main(){
 	if running() != 2 {
 		t.Fatal("restart: the containers do not run")
 	}
-	app := docker("ps", "-q", "--filter", "label=com.docker.compose.project="+project, "--filter", "label=com.docker.compose.service=app")
+	app := docker("ps", "-q", "--filter", "label=com.docker.compose.project="+project, "--filter", "label=com.docker.compose.service="+mainKey)
 	dest := filepath.Join(t.TempDir(), "probe")
 	docker("cp", app+":/data/probe", dest)
 	if data, err := os.ReadFile(dest); err != nil || string(data) != "ok" {
@@ -207,13 +237,13 @@ func main(){
 	// Only the address of the repository changes here: production adds the branch.
 	wantRevision := func(branch, want string) {
 		t.Helper()
-		p, err := (Spec{Kind: "git", Source: "https://github.com/test/app", Branch: branch}).project()
+		p, err := (Spec{ID: id, Network: id, Slug: "primary", Kind: "git", Source: "https://github.com/test/app", Branch: branch}).project()
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := p.Services["app"]
+		c := p.Services[mainKey]
 		c.Build = strings.Replace(c.Build, "https://github.com/test/app.git", server.URL+"/app.git", 1)
-		p.Services["app"] = c
+		p.Services[mainKey] = c
 		if err := p.up(t.Context(), socket, id, "", "", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +258,13 @@ func main(){
 		}
 		run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qam", label)
 	}
+	// The stack with the worker has a network of its own. The one container
+	// that takes its place does not use it: Docker has few networks.
+	docker("network", "inspect", project+"_default")
 	wantRevision("", "")
+	if left := docker("network", "ls", "--format", "{{.Name}}", "--filter", "label=com.docker.compose.project="+project); left != "" {
+		t.Errorf("the network of the old stack stays: %s", left)
+	}
 	revise("two")
 	wantRevision("", "two")
 	run("checkout", "-qb", "release/next")
@@ -255,13 +291,13 @@ func main(){
 	temporary := t.TempDir()
 	private := func(address, branch, token string) (string, error) {
 		t.Helper()
-		p, err := (Spec{Kind: "git", Source: "https://github.com/test/app", Branch: branch}).project()
+		p, err := (Spec{ID: id, Network: id, Slug: "primary", Kind: "git", Source: "https://github.com/test/app", Branch: branch}).project()
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := p.Services["app"]
+		c := p.Services[mainKey]
 		c.Build = strings.Replace(c.Build, "https://github.com/test/app.git", address, 1)
-		p.Services["app"] = c
+		p.Services[mainKey] = c
 		var out strings.Builder
 		err = p.up(t.Context(), socket, id, token, temporary, &out)
 		for _, secret := range []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))} {
@@ -326,7 +362,7 @@ func main(){
 	}
 	// Docker never had the token: not the build, the image or the build cache.
 	for _, secret := range forms {
-		if strings.Contains(string(loot)+docker("history", "--no-trunc", project+"-app")+docker("inspect", project+"-app")+docker("inspect", list())+docker("buildx", "du", "--verbose"), secret) {
+		if strings.Contains(string(loot)+docker("history", "--no-trunc", project+"-"+mainKey)+docker("inspect", project+"-"+mainKey)+docker("inspect", list())+docker("buildx", "du", "--verbose"), secret) {
 			t.Errorf("the build, the image or the build cache has the token: the build read %q", loot)
 		}
 	}
@@ -384,5 +420,5 @@ func main(){
 	if err := Down(t.Context(), socket, id); err != nil {
 		t.Fatal(err)
 	}
-	docker("image", "rm", project+"-app")
+	docker("image", "rm", project+"-"+mainKey)
 }

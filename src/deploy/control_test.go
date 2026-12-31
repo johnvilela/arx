@@ -17,6 +17,11 @@ import (
 // tests read the command line that the real Docker would get.
 func fakeDocker(t *testing.T, script string) {
 	t.Helper()
+	dockerScript(t, `if [ "$3" = network ]; then exit 0; fi
+`+script)
+}
+
+func dockerScript(t *testing.T, script string) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
 		t.Fatal(err)

@@ -96,6 +96,13 @@ var migrations = []string{
 	// is there before this setting stays as it is: the admin turns it on.
 	"ALTER TABLE services ADD COLUMN on_push INTEGER NOT NULL DEFAULT 0",
 	oldToken,
+	`ALTER TABLE projects ADD COLUMN run_id INTEGER CHECK(run_id > 0);
+	 CREATE UNIQUE INDEX project_network ON projects(run_id);
+	 CREATE TABLE aliases (
+	 	service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+		slug TEXT NOT NULL,
+		PRIMARY KEY(service_id,slug)
+	 ) STRICT, WITHOUT ROWID`,
 }
 
 func migrate(db *sql.DB) error {

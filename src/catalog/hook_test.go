@@ -17,6 +17,7 @@ func twoServices(t *testing.T, db *sql.DB) (ids, runIDs [2]int64) {
 	s := service(t, db)
 	s.Kind, s.Source, s.Branch = "git", "https://github.com/org/repo", "main"
 	for i, name := range []string{"Web", "Api"} {
+		s.Ports = ""
 		s.Name = name
 		id, err := SaveService(t.Context(), db, s)
 		if err != nil {

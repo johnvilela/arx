@@ -112,6 +112,13 @@ func main(){
 		if err := deploy.Down(context.Background(), socket, service.RunID); err != nil {
 			t.Error(err)
 		}
+		var network int64
+		if err := s.db.QueryRow("SELECT coalesce(run_id,0) FROM projects WHERE id=1").Scan(&network); err == nil && network != 0 {
+			if err := deploy.RemoveNetwork(context.Background(), socket, network); err != nil {
+				t.Error(err)
+			}
+		}
+
 		left := docker("ps", "-aq", "--filter", "label=com.docker.compose.project="+project) + docker("network", "ls", "-q", "--filter", "name="+project)
 		if left != "" {
 			t.Errorf("the test left containers or the network: %q", left)
@@ -145,7 +152,7 @@ func main(){
 	}
 	// Each line has its container and its time, and the app decides nothing
 	// on the page.
-	if !regexp.MustCompile(`<pre>app-1 +\| \d{4}-\d\d-\d\dT[\d:.]+Z the app says first &lt;b&gt;\n`).MatchString(page) || strings.ContainsAny(page, "\x1b") {
+	if !regexp.MustCompile(`<pre>s[0-9]+-1 +\| \d{4}-\d\d-\d\dT[\d:.]+Z the app says first &lt;b&gt;\n`).MatchString(page) || strings.ContainsAny(page, "\x1b") {
 		t.Errorf("the page does not have the first line of the app as text:\n%s", page)
 	}
 

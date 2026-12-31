@@ -74,9 +74,17 @@ services:
 The following settings apply to the only container or to `app` in a stack.
 
 - **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Back up the database and its separate `ARX_DB` key file (default on the VPS is `/var/lib/arx/arx.db.key`) securely. Keep the key private with mode 0600.
-- **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and network but leaves volumes in Docker. A new service gets its own volumes.
+- **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and its stack network but leaves volumes in Docker. A new service gets its own volumes.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
+
+## Project networks
+
+**After an upgrade**, deploy each service again to join the project network. Two services of one project cannot have names that give the same address, such as `My DB` and `my-db`: arx refuses an edit or a deployment of such a service until you rename one of them. All main containers in one project can then reach each other on every listening port. Group only services that trust one another. Keep database authentication on. Use separate projects for different trust boundaries.
+
+For example, a service named `My DB` is available at `my-db.internal` on its container port. No host port is necessary. Arx converts names to lowercase, replaces groups of punctuation and spaces with one hyphen, and uses up to 63 characters. Two services in a project cannot use the same address. After a rename, deploy the service again to release its old address.
+
+In a Compose stack, only `app` joins the project network. The sidecars stay on the stack network. A stack with multiple containers and no `app` stays private to that stack. Deleting the last service keeps the project network until you delete the project. If the network is missing, deploy again to create it.
 
 ## Connect GitHub
 

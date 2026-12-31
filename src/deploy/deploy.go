@@ -20,6 +20,8 @@ import (
 // Spec identifies one Arx service. Its immutable database ID determines
 // project and volume names, so renaming the service preserves its data.
 type Spec struct {
+	Network                                                 int64
+	Slug                                                    string
 	ID                                                      int64
 	Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory string
 	// Token gets the code of a private Git source, and no other step has it.
@@ -28,23 +30,27 @@ type Spec struct {
 }
 
 type project struct {
+	main     string
+	network  int64
+	Networks map[string]external  `json:"networks,omitempty"`
 	Services map[string]container `json:"services"`
 	Volumes  map[string]struct{}  `json:"volumes,omitempty"`
 }
 
 type container struct {
-	PullPolicy  string            `json:"pull_policy,omitempty"`
-	Image       string            `json:"image,omitempty"`
-	Build       string            `json:"build,omitempty"`
-	Environment map[string]string `json:"environment,omitempty"`
-	Volumes     []string          `json:"volumes,omitempty"`
-	Ports       []string          `json:"ports,omitempty"`
-	Security    []string          `json:"security_opt"`
-	Restart     string            `json:"restart"`
-	Pids        int               `json:"pids_limit"`
-	CPUs        string            `json:"cpus,omitempty"`
-	Memory      string            `json:"mem_limit,omitempty"`
-	Swap        string            `json:"memswap_limit,omitempty"`
+	Networks    map[string]endpoint `json:"networks,omitempty"`
+	PullPolicy  string              `json:"pull_policy,omitempty"`
+	Image       string              `json:"image,omitempty"`
+	Build       string              `json:"build,omitempty"`
+	Environment map[string]string   `json:"environment,omitempty"`
+	Volumes     []string            `json:"volumes,omitempty"`
+	Ports       []string            `json:"ports,omitempty"`
+	Security    []string            `json:"security_opt"`
+	Restart     string              `json:"restart"`
+	Pids        int                 `json:"pids_limit"`
+	CPUs        string              `json:"cpus,omitempty"`
+	Memory      string              `json:"mem_limit,omitempty"`
+	Swap        string              `json:"memswap_limit,omitempty"`
 }
 
 // Never interpolate environment values or share them with sidecars.
@@ -109,7 +115,8 @@ func (s Spec) project() (project, error) {
 		}
 		p.Services[id] = c
 	}
-	return p, nil
+	err := p.connect(s, app)
+	return p, err
 }
 
 // Up builds Git sources and waits for the project's containers to start.
@@ -143,7 +150,7 @@ func (p project) up(ctx context.Context, socket string, id int64, token, dir str
 }
 
 func (p project) run(ctx context.Context, socket string, id int64, token, dir string, out io.Writer) error {
-	if app := p.Services["app"]; token != "" && app.Build != "" {
+	if app := p.Services[p.main]; token != "" && app.Build != "" {
 		// The folder of arx on the disk, for arx only: the temporary folder
 		// is memory on some distributions.
 		err := os.MkdirAll(dir, 0o700)
@@ -160,9 +167,24 @@ func (p project) run(ctx context.Context, socket string, id int64, token, dir st
 		app.Build = dir
 		// All the other settings stay. A copy: the caller has the same map.
 		p.Services = maps.Clone(p.Services)
-		p.Services["app"] = app
+		p.Services[p.main] = app
 	}
-	return compose(ctx, socket, id, p, out, "up", "--build", "--wait", "--wait-timeout", "90", "--remove-orphans")
+	if p.network != 0 {
+		if err := network(ctx, socket, p.network, false, out); err != nil {
+			return err
+		}
+	}
+	if err := compose(ctx, socket, id, p, out, "up", "--build", "--wait", "--wait-timeout", "90", "--remove-orphans"); err != nil {
+		return err
+	}
+	if p.network != 0 && len(p.Services) == 1 {
+		// The one container is on the network of the project now. The network
+		// of its own stack, from an older arx or from a time with more
+		// containers, has no use: Docker has about 30 networks. Docker
+		// refuses when the network is not there or still has a container.
+		dockerCommand(ctx, socket, "/", "network", "rm", "arx-s"+strconv.FormatInt(id, 10)+"_default").Run()
+	}
+	return nil
 }
 
 // Down removes containers and their private network, preserving named volumes.
@@ -187,16 +209,13 @@ func compose(ctx context.Context, socket string, id int64, p project, out io.Wri
 		return err
 	}
 	defer os.RemoveAll(dir)
-	opts := []string{"--host", "unix://" + socket, "compose", "--progress", "plain", "--ansi", "never", "--project-name", "arx-s" + strconv.FormatInt(id, 10), "--env-file", "/dev/null"}
+	opts := []string{"compose", "--progress", "plain", "--ansi", "never", "--project-name", "arx-s" + strconv.FormatInt(id, 10), "--env-file", "/dev/null"}
 	// Without a file, Compose finds the containers and the network by the name
 	// of the project. An empty file hides them: Compose then does nothing.
 	if p.Services != nil {
 		opts = append(opts, "--file", "-")
 	}
-	cmd := exec.CommandContext(ctx, "docker", append(opts, args...)...)
-	ownGroup(cmd)
-	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/local/bin:/usr/bin:/bin"}
+	cmd := dockerCommand(ctx, socket, dir, append(opts, args...)...)
 	// Only strings, integers, slices and maps of these are encoded. Keep
 	// secrets off disk and out of the command line, logs and error messages.
 	data, _ := json.Marshal(p)
@@ -211,4 +230,12 @@ func ownGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
+}
+
+func dockerCommand(ctx context.Context, socket, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", "unix://" + socket}, args...)...)
+	ownGroup(cmd)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/local/bin:/usr/bin:/bin"}
+	return cmd
 }

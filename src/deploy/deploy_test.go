@@ -11,19 +11,19 @@ import (
 )
 
 func TestProject(t *testing.T) {
-	for _, tc := range []struct{ kind, source, service string }{
-		{"image", "redis:7", "app"},
-		{"git", "https://github.com/example/demo", "app"},
-		{"compose", "services:\n  web:\n    image: nginx", "web"},
-		{"compose", stack, "app"},
+	for _, tc := range []struct{ kind, source string }{
+		{"image", "redis:7"},
+		{"git", "https://github.com/example/demo"},
+		{"compose", "services:\n  web:\n    image: nginx"},
+		{"compose", stack},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			s := Spec{ID: 12, Kind: tc.kind, Source: tc.source, Env: "KEY=abc$HOME=ok", Volumes: "data:/data", Ports: "8080:80", CPUs: "0.5", Memory: "64"}
+			s := Spec{ID: 12, Network: 9, Slug: "app", Kind: tc.kind, Source: tc.source, Env: "KEY=abc$HOME=ok", Volumes: "data:/data", Ports: "8080:80", CPUs: "0.5", Memory: "64"}
 			project, err := s.project()
 			if err != nil {
 				t.Fatal(err)
 			}
-			app := project.Services[tc.service]
+			app := project.Services["s12"]
 			if app.Environment["KEY"] != "abc$$HOME=ok" || app.Volumes[0] != "data:/data" || app.Ports[0] != "127.0.0.1:8080:80" {
 				t.Error("bad app settings")
 			}
@@ -46,7 +46,7 @@ func TestProject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := project.Services[tc.service].Build, map[bool]string{true: tc.source + ".git#release/1.2"}[tc.kind == "git"]; got != want {
+			if got, want := project.Services["s12"].Build, map[bool]string{true: tc.source + ".git#release/1.2"}[tc.kind == "git"]; got != want {
 				t.Errorf("build = %q, want %q", got, want)
 			}
 			if tc.kind != "git" && app.PullPolicy != "always" {
@@ -85,7 +85,7 @@ func TestInvalidDeployment(t *testing.T) {
 
 func TestDockerFailure(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "missing.sock")
-	s := Spec{ID: 7, Kind: "image", Source: "nginx", Env: "SECRET=never-show-this"}
+	s := Spec{ID: 7, Network: 9, Slug: "app", Kind: "image", Source: "nginx", Env: "SECRET=never-show-this"}
 	var out strings.Builder
 	if err := Up(t.Context(), socket, s, &out); err == nil || strings.Contains(err.Error(), "never-show-this") {
 		t.Error("unexpected deployment result")
@@ -136,7 +136,7 @@ func TestCancelCLIGroup(t *testing.T) {
 // must name the limit of arx. A cancel by the user is not the limit.
 func TestSlowDeployment(t *testing.T) {
 	fakeDocker(t, `sleep 60`)
-	s := Spec{ID: 7, Kind: "image", Source: "nginx"}
+	s := Spec{ID: 7, Network: 9, Slug: "app", Kind: "image", Source: "nginx"}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := Up(ctx, "/run/docker.sock", s, nil); err == nil || strings.Contains(err.Error(), "arx stopped it") {

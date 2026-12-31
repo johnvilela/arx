@@ -110,6 +110,13 @@ func main(){done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);sel
 		if err := deploy.Down(context.Background(), socket, id); err != nil {
 			t.Error(err)
 		}
+		var network int64
+		if err := r.db.QueryRow("SELECT coalesce(run_id,0) FROM projects WHERE id=1").Scan(&network); err == nil && network != 0 {
+			if err := deploy.RemoveNetwork(context.Background(), socket, network); err != nil {
+				t.Error(err)
+			}
+		}
+
 		if left := docker("network", "ls", "-q", "--filter", "name="+project); len(containers()) != 0 || left != "" {
 			t.Errorf("the test left containers or the network %q", left)
 		}

@@ -154,7 +154,8 @@ func TestAddRefusesWhatCannotRun(t *testing.T) {
 func docker(t *testing.T, script string) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+`if [ "$3" = network ]; then exit 0; fi
+`+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -1495,5 +1496,29 @@ func TestJobShowsItsTimes(t *testing.T) {
 		if got := job.Took(); got != "" {
 			t.Errorf("%+v took %q, want nothing", job, got)
 		}
+	}
+}
+
+func TestRunnerReservesNetwork(t *testing.T) {
+	r, web := start(t)
+	docker(t, `grep -o "web.internal"`)
+	run(t, r)
+	job, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, done := follow(t, r, job)
+	if done.State != "Done" || !strings.Contains(output, "web.internal") {
+		t.Fatal(done)
+	}
+}
+
+func TestRemoveEmptyProject(t *testing.T) {
+	r, id := start(t)
+	if err := r.Remove(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RemoveProject(t.Context(), 1); err != nil {
+		t.Fatal(err)
 	}
 }

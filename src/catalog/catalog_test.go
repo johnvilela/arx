@@ -30,6 +30,18 @@ func invalid(t *testing.T, err error) {
 	}
 }
 
+// reason wants the refusal of the settings with exactly these words.
+func reason(t *testing.T, err error, want string) {
+	t.Helper()
+	if !errors.Is(err, ErrInvalid) || errors.Is(err, ErrRefused) || err.Error() != "Invalid settings. "+want {
+		t.Errorf("error = %v, want %q about the settings", err, want)
+	}
+}
+
+const (
+	sameAddress = "Two services of a project cannot have names that give the same address. Rename one of them. A renamed service keeps its old address until its next deployment."
+)
+
 func TestProjects(t *testing.T) {
 	db, _ := database(t)
 	ctx := t.Context()
@@ -52,10 +64,10 @@ func TestProjects(t *testing.T) {
 	if err != nil || len(projects) != 1 || projects[0].Name != "Main site" || projects[0].ID != id || len(projects[0].Services) != 0 {
 		t.Fatalf("projects = %v, %v", projects, err)
 	}
-	if err := DeleteProject(ctx, db, id); err != nil {
+	if err := DeleteProject(ctx, db, id, "/missing/docker.sock"); err != nil {
 		t.Fatal(err)
 	}
-	invalid(t, DeleteProject(ctx, db, id))
+	invalid(t, DeleteProject(ctx, db, id, "/missing/docker.sock"))
 	db.Close()
 	if _, err := Projects(ctx, db); err == nil {
 		t.Fatal("listed closed database")
@@ -79,7 +91,7 @@ func TestRefusalsDoNotBlameTheSettings(t *testing.T) {
 	s.ProjectID = 9
 	_, homeless := SaveService(ctx, db, s)
 	for want, err := range map[string]error{
-		"Request refused. Project is not empty. Remove its services first.": DeleteProject(ctx, db, 1),
+		"Request refused. Project is not empty. Remove its services first.": DeleteProject(ctx, db, 1, "/missing/docker.sock"),
 		"Request refused. Service not found.":                               missing,
 		"Request refused. Project or service not found.":                    unknown,
 		"Request refused. Project not found.":                               homeless,
@@ -129,7 +141,7 @@ func TestServices(t *testing.T) {
 	if info, err := os.Stat(path + ".key"); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("missing private key file", err)
 	}
-	if err := DeleteProject(ctx, db, s.ProjectID); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "Remove its services first") {
+	if err := DeleteProject(ctx, db, s.ProjectID, "/missing/docker.sock"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "Remove its services first") {
 		t.Fatalf("nonempty: %v", err)
 	}
 	other, err := SaveProject(ctx, db, Project{Name: "Second"})
@@ -336,6 +348,7 @@ func TestEnvBoundToService(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Name = "second"
+	s.Ports = ""
 	second, err := SaveService(ctx, db, s)
 	if err != nil {
 		t.Fatal(err)

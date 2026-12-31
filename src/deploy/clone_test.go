@@ -18,7 +18,7 @@ const token = "ghs_never-show-this-token"
 // private returns a Git service that needs the token, and the folder of arx
 // for its code. The folder is not there before the first build.
 func private(t *testing.T) Spec {
-	return Spec{ID: 7, Kind: "git", Source: "https://github.com/example/demo", Branch: "release/1.2", Token: token, Dir: filepath.Join(t.TempDir(), "source")}
+	return Spec{ID: 7, Network: 9, Slug: "app", Kind: "git", Source: "https://github.com/example/demo", Branch: "release/1.2", Token: token, Dir: filepath.Join(t.TempDir(), "source")}
 }
 
 // wantNoCode checks that no code of the repository stays on the server.
@@ -225,9 +225,9 @@ func TestPrivateSourceFailure(t *testing.T) {
 // gets it, and nothing of the repository comes to the disk of the server.
 func TestOnlyAPrivateGitSourceUsesGit(t *testing.T) {
 	for _, s := range []Spec{
-		{ID: 7, Kind: "git", Source: "https://github.com/example/demo"},
-		{ID: 7, Kind: "image", Source: "nginx", Token: token},
-		{ID: 7, Kind: "compose", Source: "services:\n  app:\n    image: nginx", Token: token},
+		{ID: 7, Network: 9, Slug: "web", Kind: "git", Source: "https://github.com/example/demo"},
+		{ID: 7, Network: 9, Slug: "web", Kind: "image", Source: "nginx", Token: token},
+		{ID: 7, Network: 9, Slug: "web", Kind: "compose", Source: "services:\n  app:\n    image: nginx", Token: token},
 	} {
 		record := fakeTools(t, "", "")
 		if err := Up(t.Context(), "/run/docker.sock", s, nil); err != nil {

@@ -324,6 +324,12 @@ func TestOpenUpgradesAnOldDatabase(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO settings (name, value) VALUES ('a', 'b')"); err != nil {
 		t.Errorf("the upgrade did not make the table: %v", err)
 	}
+	// Its project gets a network at the first deployment, as a new one does:
+	// the deletion of an empty project then needs no Docker.
+	var network sql.NullInt64
+	if err := db.QueryRow("SELECT run_id FROM projects WHERE id=1").Scan(&network); err != nil || network.Valid {
+		t.Errorf("network of the old project = %v, %v, want none", network, err)
+	}
 	// Its services keep working: the settings of later versions are empty.
 	var settings string
 	if err := db.QueryRow("SELECT branch||cpus||memory FROM services WHERE name='Web'").Scan(&settings); err != nil || settings != "" {
