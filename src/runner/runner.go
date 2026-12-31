@@ -201,7 +201,9 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 	}
 	if err != nil {
 		// The reason, also when Docker did not start. It has no secret.
-		fmt.Fprintf(file, "\n%v\n", err)
+		if _, writeErr := fmt.Fprintf(file, "\n%v\n", err); writeErr != nil {
+			log.Printf("the output of the job %d: %v", job.ID, writeErr) // No page can show the reason.
+		}
 	}
 	return err
 }
@@ -398,8 +400,11 @@ func (r *Runner) Remove(ctx context.Context, serviceID int64) error {
 		return err
 	}
 	// Docker has nothing of a draft.
-	if state == "Deleting" && deploy.Down(ctx, r.socket, docker) != nil {
-		return ErrDocker
+	if state == "Deleting" {
+		if err := deploy.Down(ctx, r.socket, docker); err != nil {
+			log.Printf("remove the service %d: %v", serviceID, err) // The page tells less.
+			return ErrDocker
+		}
 	}
 	// The rows of its jobs go with the service.
 	err = r.db.QueryRowContext(ctx, "DELETE FROM services WHERE id=? AND state IN ('Draft','Deleting') AND NOT "+busy+" RETURNING id", serviceID).Scan(&serviceID)

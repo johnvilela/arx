@@ -936,12 +936,15 @@ func TestRemoveKeepsAServiceThatDockerCannotClean(t *testing.T) {
 	r, web := start(t)
 	ctx := t.Context()
 	docker(t, `echo "Cannot connect to the Docker daemon"; exit 1`)
+	lines := logs(t)
 	if err := catalog.SetState(ctx, r.db, web, "Failed"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Remove(ctx, web); !errors.Is(err, ErrDocker) {
 		t.Fatalf("removal: %v, want ErrDocker", err)
 	}
+	// The page tells only that Docker failed: the log has what Docker said.
+	lines.want(t, "remove the service 1: exit status 1: Cannot connect to the Docker daemon")
 	// No new job comes in the middle of the removal.
 	if got := state(t, r, web); got != "Deleting" {
 		t.Errorf("state = %s, want Deleting", got)
@@ -1016,6 +1019,31 @@ func TestRunDeploysTheSettingsOfItsStart(t *testing.T) {
 	output, job := follow(t, r, id)
 	if got := state(t, r, web); job.State != "Done" || got != "Deployed" || output != `"image":"redis"`+"\n" {
 		t.Errorf("job = %+v, state = %s, Docker got %q, want the image of the edit", job, got, output)
+	}
+}
+
+// On a full disk the page cannot show why a job failed: the log does.
+func TestRunLogsTheReasonThatTheOutputCannotKeep(t *testing.T) {
+	r, web := start(t)
+	docker(t, "echo ran")
+	lines := logs(t)
+	// The file of the output is a device that takes no data, like a full disk.
+	path := r.path(Job{ID: 1, ServiceID: web})
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/full", path); err != nil {
+		t.Fatal(err)
+	}
+	stop := run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines.want(t, "the output of the job 1: write "+path+": no space left on device")
+	stop()
+	if job, err := Get(t.Context(), r.db, id); err != nil || job.State != "Failed" {
+		t.Errorf("job = %+v, %v, want a failed job", job, err)
 	}
 }
 

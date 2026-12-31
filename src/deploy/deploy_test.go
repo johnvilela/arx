@@ -97,6 +97,10 @@ func TestDockerFailure(t *testing.T) {
 	if err := Down(t.Context(), socket, 0); err == nil {
 		t.Error("accepted zero service ID")
 	}
+	// Down has no output: its error has what Docker said.
+	if err := Down(t.Context(), socket, 9); err == nil || !strings.Contains(err.Error(), "missing.sock") {
+		t.Errorf("down = %v, want the reason of Docker", err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := Down(ctx, socket, 9); err == nil {

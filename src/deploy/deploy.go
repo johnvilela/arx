@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -158,10 +159,16 @@ func (p project) run(ctx context.Context, socket string, id int64, token string,
 }
 
 // Down removes containers and their private network, preserving named volumes.
+// It gives no secret to Docker, so its error has what Docker said.
 func Down(ctx context.Context, socket string, id int64) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	return compose(ctx, socket, id, project{}, nil, "down", "--remove-orphans")
+	var said bytes.Buffer
+	err := compose(ctx, socket, id, project{}, &said, "down", "--remove-orphans")
+	if err != nil && said.Len() > 0 {
+		err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(said.Bytes()))
+	}
+	return err
 }
 
 func compose(ctx context.Context, socket string, id int64, p project, out io.Writer, args ...string) error {
