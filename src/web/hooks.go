@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -11,8 +12,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"arx/src/catalog"
@@ -75,6 +78,13 @@ type hooks struct {
 	db    *sql.DB
 	jobs  *runner.Runner
 	slots chan struct{}
+
+	// The signatures of the last deliveries that added a job.
+	// shortcut: 256 of them, in memory: arx forgets them when it starts
+	// again. Keep them in the database when that matters.
+	mu   sync.Mutex
+	seen [256]string
+	next int
 }
 
 func newHooks(db *sql.DB, jobs *runner.Runner) *hooks {
@@ -138,7 +148,15 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 		}
 		note = push.note()
 	}
-	job, err := h.jobs.Add(r.Context(), service, "deploy", "webhook", note)
+	var job int64
+	var err error
+	if !h.first(signature, func() bool {
+		job, err = h.jobs.Add(r.Context(), service, "deploy", "webhook", note)
+		return err == nil
+	}) {
+		io.WriteString(w, again)
+		return
+	}
 	if errors.Is(err, catalog.ErrInvalid) { // The service is in deletion, or gone.
 		http.NotFound(w, r)
 		return
@@ -162,7 +180,7 @@ func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	body, _, ok := hookBody(w, r, secret, false)
+	body, signature, ok := hookBody(w, r, secret, false)
 	if !ok {
 		return
 	}
@@ -170,32 +188,71 @@ func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	count := 0
+	count, first := 0, true
 	if r.Header.Get("X-GitHub-Event") == "push" {
-		services, err := catalog.Pushed(r.Context(), h.db, push.Repository.FullName)
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		for _, service := range services {
-			if !push.to(service.Branch) {
-				continue
-			}
-			// A service in deletion gets no job, and the others get theirs.
-			if _, err := h.jobs.Add(r.Context(), service.ID, "deploy", "webhook", push.note()); err == nil {
-				count++
-			} else if !errors.Is(err, catalog.ErrInvalid) {
-				internalError(w, err)
-				return
-			}
-		}
+		first = h.first(signature, func() bool {
+			count, err = h.push(r.Context(), push)
+			return err == nil && count > 0
+		})
 	}
-	if count == 0 {
+	switch {
+	case !first:
+		io.WriteString(w, again)
+	case err != nil:
+		internalError(w, err)
+	case count == 0:
 		io.WriteString(w, "No service deploys on this event.\n")
-		return
+	default:
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprintf(w, "Deployments in the queue: %d.\n", count)
 	}
-	w.WriteHeader(http.StatusAccepted)
-	fmt.Fprintf(w, "Deployments in the queue: %d.\n", count)
+}
+
+// push adds a deployment for each service that deploys on this push, and
+// returns how many.
+func (h *hooks) push(ctx context.Context, push push) (count int, err error) {
+	services, err := catalog.Pushed(ctx, h.db, push.Repository.FullName)
+	if err != nil {
+		return 0, err
+	}
+	for _, service := range services {
+		if !push.to(service.Branch) {
+			continue
+		}
+		// A service in deletion gets no job, and the others get theirs.
+		if _, err := h.jobs.Add(ctx, service.ID, "deploy", "webhook", push.note()); err == nil {
+			count++
+		} else if !errors.Is(err, catalog.ErrInvalid) {
+			return count, err
+		}
+	}
+	return count, nil
+}
+
+// The answer to a delivery that arx accepted before.
+const again = "arx got this delivery before.\n"
+
+// first lets a delivery add its jobs, and add tells if they are in the
+// queue. It returns false, without a call of add, when arx accepted a
+// delivery with the same signature before: somebody who saw a delivery of
+// GitHub cannot make arx deploy with it again. A caller that sent the secret
+// itself has no signature: nobody else can send its request.
+func (h *hooks) first(signature string, add func() bool) bool {
+	if signature == "" {
+		add()
+		return true
+	}
+	// One delivery after the other: the same one cannot come two times at once.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if slices.Contains(h.seen[:], signature) {
+		return false
+	}
+	if add() {
+		h.seen[h.next] = signature
+		h.next = (h.next + 1) % len(h.seen)
+	}
+	return true
 }
 
 // hookBody returns the body of a request that has the secret, and the
