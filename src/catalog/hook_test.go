@@ -35,12 +35,12 @@ func twoServices(t *testing.T, db *sql.DB) (ids, runIDs [2]int64) {
 // empty secret means no webhook.
 func wantHook(t *testing.T, db *sql.DB, runID, id int64, secret string) {
 	t.Helper()
-	gotID, branch, got, err := Hook(t.Context(), db, runID)
+	want := Service{ID: id, Branch: "main", State: "Draft"}
 	if secret == "" {
-		id = 0
+		want = Service{}
 	}
-	if err != nil || got != secret || gotID != id || (secret != "" && branch != "main") {
-		t.Fatalf("webhook = service %d, branch %q, secret %q, %v, want service %d with %q", gotID, branch, got, err, id, secret)
+	if got, gotSecret, err := Hook(t.Context(), db, runID); err != nil || gotSecret != secret || got != want {
+		t.Fatalf("webhook = %+v, secret %q, %v, want %+v with %q", got, gotSecret, err, want, secret)
 	}
 }
 
@@ -91,6 +91,17 @@ func TestHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantHook(t, db, runID, id, second)
+	// The request learns the state of the service: a webhook does not deploy
+	// in every state.
+	if err := SetState(ctx, db, id, "Stopped"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := Hook(ctx, db, runID); err != nil || got != (Service{ID: id, Branch: "main", State: "Stopped"}) {
+		t.Fatalf("webhook of a stopped service = %+v, %v", got, err)
+	}
+	if err := SetState(ctx, db, id, "Draft"); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := RemoveHook(ctx, db, id); err != nil {
 		t.Fatal(err)
@@ -110,8 +121,8 @@ func TestHook(t *testing.T) {
 	if err := RemoveHook(ctx, db, id); err == nil || errors.Is(err, ErrInvalid) {
 		t.Errorf("removal in a closed database: %v", err)
 	}
-	if _, _, secret, err := Hook(ctx, db, runID); err == nil || secret != "" {
-		t.Errorf("read from a closed database: %v", err)
+	if service, secret, err := Hook(ctx, db, runID); err == nil || secret != "" || service != (Service{}) {
+		t.Errorf("read from a closed database: %+v, %v", service, err)
 	}
 }
 
@@ -293,6 +304,10 @@ func pushed(t *testing.T, db *sql.DB, repository string) string {
 		if err := db.QueryRow("SELECT name FROM services WHERE id=?", s.ID).Scan(&name); err != nil {
 			t.Fatal(err)
 		}
+		// A service is new until its first deployment.
+		if s.State != "Draft" {
+			name += "(" + s.State + ")"
+		}
 		found = append(found, name+":"+s.Branch)
 	}
 	return strings.Join(found, " ")
@@ -324,14 +339,14 @@ func TestPushed(t *testing.T) {
 		}
 	}
 	// Only a Git source is a repository, whatever the text of the source is.
-	if _, err := db.Exec("UPDATE services SET kind='image' WHERE name='Other'"); err != nil {
+	if _, err := db.Exec("UPDATE services SET kind='image' WHERE name='Other'; UPDATE services SET state='Stopped' WHERE name='Two'; UPDATE services SET state='Deployed' WHERE name='Pre'"); err != nil {
 		t.Fatal(err)
 	}
 	for repository, want := range map[string]string{
 		"org/app":        "Web:main Api: Upper:dev",
 		"ORG/app":        "Web:main Api: Upper:dev",
-		"org/app2":       "Two:",
-		"xorg/app":       "Pre:",
+		"org/app2":       "Two(Stopped):",
+		"xorg/app":       "Pre(Deployed):",
 		"org/app.git":    "Dots:",
 		"org/app.github": "Hub:",
 		long:             "Long:",
@@ -350,8 +365,8 @@ func TestPushed(t *testing.T) {
 		}
 	}
 	// A row that arx cannot read, then no database.
-	if _, err := db.Exec(`DROP TABLE services; CREATE TABLE services(id,kind,source,branch,on_push);
-		INSERT INTO services VALUES ('bad','git','https://github.com/org/app','',1)`); err != nil {
+	if _, err := db.Exec(`DROP TABLE services; CREATE TABLE services(id,kind,source,branch,state,on_push);
+		INSERT INTO services VALUES ('bad','git','https://github.com/org/app','','Draft',1)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Pushed(ctx, db, "org/app"); err == nil {

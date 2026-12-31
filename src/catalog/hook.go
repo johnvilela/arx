@@ -43,26 +43,26 @@ func RemoveHook(ctx context.Context, db *sql.DB, serviceID int64) error {
 	return err
 }
 
-// Hook returns the service with this Docker ID, its branch and the secret
-// of its webhook, to check a request. The secret is empty when there is no
-// such service, when it has no webhook and when the key file cannot open
-// the secret: the caller of a webhook must not learn which one, and cannot
-// fill the log with it. The page of a job shows a problem of the key.
-// Never render or log the secret.
-func Hook(ctx context.Context, db *sql.DB, runID int64) (serviceID int64, branch, secret string, err error) {
+// Hook returns what a request to a webhook needs: the service with this
+// Docker ID (its ID, its branch and its state) and the secret of its webhook.
+// The result is empty when there is no such service, when it has no webhook
+// and when the key file cannot open the secret: the caller of a webhook must
+// not learn which one, and cannot fill the log with it. Never render or log
+// the secret.
+func Hook(ctx context.Context, db *sql.DB, runID int64) (s Service, secret string, err error) {
 	var data []byte
-	err = db.QueryRowContext(ctx, "SELECT id,branch,hook FROM services WHERE run_id=? AND hook IS NOT NULL", runID).Scan(&serviceID, &branch, &data)
+	err = db.QueryRowContext(ctx, "SELECT id,branch,state,hook FROM services WHERE run_id=? AND hook IS NOT NULL", runID).Scan(&s.ID, &s.Branch, &s.State, &data)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", "", nil
+		return Service{}, "", nil
 	}
 	if err != nil {
-		return 0, "", "", err
+		return Service{}, "", err
 	}
-	plain, err := open(ctx, db, "hook", serviceID, data)
+	plain, err := open(ctx, db, "hook", s.ID, data)
 	if err != nil {
-		return 0, "", "", nil
+		return Service{}, "", nil
 	}
-	return serviceID, branch, string(plain), nil
+	return s, string(plain), nil
 }
 
 // AppHook returns the webhook secret of the GitHub App, to check a request.
@@ -82,15 +82,16 @@ func AppHook(ctx context.Context, db *sql.DB) (string, error) {
 }
 
 // Pushed returns the Git services that deploy on a push to this repository
-// of GitHub, "owner/name": the ID and the branch of each one. The name comes
-// from a request: one that cannot be the source of a service finds nothing.
+// of GitHub, "owner/name": the ID, the branch and the state of each one. The
+// name comes from a request: one that cannot be the source of a service
+// finds nothing.
 func Pushed(ctx context.Context, db *sql.DB, repository string) ([]Service, error) {
 	source := "https://github.com/" + repository
 	if !deploy.Valid("git", source) {
 		return nil, nil
 	}
 	// The source of a service can have another case, and .git at its end.
-	rows, err := db.QueryContext(ctx, `SELECT id,branch FROM services WHERE kind='git' AND on_push
+	rows, err := db.QueryContext(ctx, `SELECT id,branch,state FROM services WHERE kind='git' AND on_push
 		AND lower(iif(source LIKE '%.git',substr(source,1,length(source)-4),source))=lower(?) ORDER BY id`, source)
 	if err != nil {
 		return nil, err
@@ -99,7 +100,7 @@ func Pushed(ctx context.Context, db *sql.DB, repository string) ([]Service, erro
 	var list []Service
 	for rows.Next() {
 		var s Service
-		if err := rows.Scan(&s.ID, &s.Branch); err != nil {
+		if err := rows.Scan(&s.ID, &s.Branch, &s.State); err != nil {
 			return nil, err
 		}
 		list = append(list, s)

@@ -25,11 +25,12 @@ import (
 )
 
 // hooked is the shop where the service Web builds the branch main and has a
-// webhook. It returns the path of the webhook and its secret.
+// webhook, after its first deployment. It returns the path of the webhook
+// and its secret.
 func hooked(t *testing.T) (s *site, path, secret string) {
 	t.Helper()
 	s = shop(t)
-	if _, err := s.db.Exec("UPDATE services SET kind='git',source='https://github.com/org/repo',branch='main'"); err != nil {
+	if _, err := s.db.Exec("UPDATE services SET kind='git',source='https://github.com/org/repo',branch='main',state='Deployed'"); err != nil {
 		t.Fatal(err)
 	}
 	return s, s.hookPath(t, 1), s.newHook(t, 1)
@@ -551,7 +552,15 @@ func TestWebhookSettings(t *testing.T) {
 	first, page := s.makeHook(t, "arx.example.com", "https")
 	wantText(t, page, "<title>Webhook of Web · arx</title>", "Shop", `good">On`, "<code>https://arx.example.com"+path+"</code>",
 		"arx does not show it again", "public", "https://", "GitHub", "application/json", "GitLab", "Secret token",
-		"curl", "Authorization: Bearer", "the default branch", `href="/services/1"`)
+		"curl", "Authorization: Bearer", "the default branch", "before the first deployment of the service", `href="/services/1"`)
+	// The service is new: its first deployment is by the admin.
+	if rec := s.call(path, "", "Authorization", "Bearer "+first); rec.Code != http.StatusOK || rec.Body.String() != onlyAdmin {
+		t.Errorf("the webhook of a new service = %d %q, want 200 and the reason", rec.Code, rec.Body)
+	}
+	s.wantJobs(t, 0)
+	if err := catalog.SetState(t.Context(), s.db, 1, "Deployed"); err != nil {
+		t.Fatal(err)
+	}
 	s.wantDeploy(t, s.call(path, "", "Authorization", "Bearer "+first), 1)
 
 	// Later, the pages tell only that the webhook is on.
@@ -603,6 +612,9 @@ func TestWebhookSettings(t *testing.T) {
 func TestWebhookSettingsNeedASession(t *testing.T) {
 	s := shop(t)
 	path := s.hookPath(t, 1)
+	if err := catalog.SetState(t.Context(), s.db, 1, "Deployed"); err != nil {
+		t.Fatal(err)
+	}
 	attack := func() {
 		t.Helper()
 		for _, target := range []string{"/services/1/hook", "/services/1/hook/remove"} {

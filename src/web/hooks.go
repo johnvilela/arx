@@ -120,10 +120,10 @@ func (h *hooks) limit(next http.HandlerFunc) http.HandlerFunc {
 func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 	// An unknown address, a service without a webhook and a wrong secret get
 	// the same answer.
-	var service int64
-	var branch, secret string
+	var service catalog.Service
+	var secret string
 	if runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64); err == nil {
-		if service, branch, secret, err = catalog.Hook(r.Context(), h.db, runID); err != nil {
+		if service, secret, err = catalog.Hook(r.Context(), h.db, runID); err != nil {
 			internalError(w, err)
 			return
 		}
@@ -142,16 +142,20 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if event != "push" && event != "Push Hook" || !push.to(branch) {
+		if event != "push" && event != "Push Hook" || !push.to(service.Branch) {
 			io.WriteString(w, "arx deploys only on a push to the branch of the service.\n")
 			return
 		}
 		note = push.note()
 	}
+	if idle(service.State) {
+		io.WriteString(w, onlyAdmin)
+		return
+	}
 	var job int64
 	var err error
 	if !h.first(signature, func() bool {
-		job, err = h.jobs.Add(r.Context(), service, "deploy", "webhook", note)
+		job, err = h.jobs.Add(r.Context(), service.ID, "deploy", "webhook", note)
 		return err == nil
 	}) {
 		io.WriteString(w, again)
@@ -188,10 +192,10 @@ func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	count, first := 0, true
+	count, waits, first := 0, false, true
 	if r.Header.Get("X-GitHub-Event") == "push" {
 		first = h.first(signature, func() bool {
-			count, err = h.push(r.Context(), push)
+			count, waits, err = h.push(r.Context(), push)
 			return err == nil && count > 0
 		})
 	}
@@ -200,34 +204,49 @@ func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, again)
 	case err != nil:
 		internalError(w, err)
-	case count == 0:
-		io.WriteString(w, "No service deploys on this event.\n")
-	default:
+	case count > 0:
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprintf(w, "Deployments in the queue: %d.\n", count)
+	case waits:
+		io.WriteString(w, onlyAdmin)
+	default:
+		io.WriteString(w, "No service deploys on this event.\n")
 	}
 }
 
-// push adds a deployment for each service that deploys on this push, and
-// returns how many.
-func (h *hooks) push(ctx context.Context, push push) (count int, err error) {
+// push adds a deployment for each service that deploys on this push. It
+// returns how many, and if a service waits for the admin.
+func (h *hooks) push(ctx context.Context, push push) (count int, waits bool, err error) {
 	services, err := catalog.Pushed(ctx, h.db, push.Repository.FullName)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	for _, service := range services {
 		if !push.to(service.Branch) {
+			continue
+		}
+		if idle(service.State) {
+			waits = true
 			continue
 		}
 		// A service in deletion gets no job, and the others get theirs.
 		if _, err := h.jobs.Add(ctx, service.ID, "deploy", "webhook", push.note()); err == nil {
 			count++
 		} else if !errors.Is(err, catalog.ErrInvalid) {
-			return count, err
+			return count, waits, err
 		}
 	}
-	return count, nil
+	return count, waits, nil
 }
+
+// The answer for a service that only the admin deploys now.
+const onlyAdmin = "arx does not deploy a new or a stopped service by itself. Deploy it on its page first.\n"
+
+// idle tells that a webhook must not deploy a service in this state. A new
+// service deploys on a push from its first save on, before the admin set its
+// variables or its limits: the first deployment is by the admin. And a
+// webhook does not start what the admin stopped.
+func idle(state string) bool { return state == "Draft" || state == "Stopped" }
 
 // The answer to a delivery that arx accepted before.
 const again = "arx got this delivery before.\n"

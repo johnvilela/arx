@@ -47,11 +47,12 @@ func TestServiceFormHasDeployOnPush(t *testing.T) {
 const appSecret = "the-webhook-secret-of-the-App"
 
 // connected is the shop with the GitHub App, where the service Web builds
-// the branch main of github.com/org/app and deploys on a push.
+// the branch main of github.com/org/app and deploys on a push, after its
+// first deployment.
 func connected(t *testing.T) *site {
 	t.Helper()
 	s := shop(t)
-	if _, err := s.db.Exec("UPDATE services SET kind='git',source='https://github.com/org/app',branch='main',on_push=1"); err != nil {
+	if _, err := s.db.Exec("UPDATE services SET kind='git',source='https://github.com/org/app',branch='main',on_push=1,state='Deployed'"); err != nil {
 		t.Fatal(err)
 	}
 	if err := catalog.SetSecret(t.Context(), s.db, "github-hook", appSecret); err != nil {
@@ -60,12 +61,16 @@ func connected(t *testing.T) *site {
 	return s
 }
 
-// add makes more Git services in the shop.
+// add makes more Git services in the shop, after their first deployment.
 func (s *site) add(t *testing.T, services ...catalog.Service) {
 	t.Helper()
 	for _, service := range services {
 		service.ProjectID, service.Kind = 1, "git"
-		if _, err := catalog.SaveService(t.Context(), s.db, service); err != nil {
+		id, err := catalog.SaveService(t.Context(), s.db, service)
+		if err == nil {
+			err = catalog.SetState(t.Context(), s.db, id, "Deployed")
+		}
+		if err != nil {
 			t.Fatal(service.Name, err)
 		}
 	}
@@ -280,6 +285,85 @@ func TestAppHookRefusesWithoutTheSignatureOfTheApp(t *testing.T) {
 	if text := output.String(); text != "" {
 		t.Errorf("the log has a text for a refused request:\n%s", text)
 	}
+}
+
+// A new Git service deploys on a push from its first save on, and a push
+// can come before the admin set its variables or its limits. So the first
+// deployment is by the admin. And a push does not start what the admin
+// stopped.
+func TestWebhooksNeverDeployANewOrAStoppedService(t *testing.T) {
+	s := connected(t)
+	path, secret := s.hookPath(t, 1), s.newHook(t, 1)
+	call := s.server()
+	const idle = "arx does not deploy a new or a stopped service by itself. Deploy it on its page first.\n"
+	state := func(state, service string) {
+		t.Helper()
+		if _, err := s.db.Exec("UPDATE services SET state=? WHERE name=?", state, service); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests := map[string]func(branch, message string) *httptest.ResponseRecorder{
+		"a script": func(string, string) *httptest.ResponseRecorder {
+			return call(path, "", "Authorization", "Bearer "+secret)
+		},
+		"a push of GitLab": func(branch, message string) *httptest.ResponseRecorder {
+			return call(path, gitlabPush("refs/heads/"+branch, message), "X-Gitlab-Event", "Push Hook", "X-Gitlab-Token", secret)
+		},
+		"a push of GitHub": func(branch, message string) *httptest.ResponseRecorder {
+			body := githubPush("refs/heads/"+branch, message)
+			return call(path, body, "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(secret, body))
+		},
+		"a push to the App": func(branch, message string) *httptest.ResponseRecorder {
+			body := appPush("org/app", "refs/heads/"+branch, message)
+			return call("/hooks/github", body, "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(appSecret, body))
+		},
+	}
+	for _, now := range []string{"Draft", "Stopped"} {
+		state(now, "Web")
+		for name, request := range requests {
+			if rec := request("main", "one"); rec.Code != http.StatusOK || rec.Body.String() != idle {
+				t.Errorf("%s for a service in the state %s = %d %q, want 200 and the reason", name, now, rec.Code, rec.Body)
+			}
+			// Another branch is the first reason.
+			if rec := request("dev", "one"); name != "a script" && (rec.Code != http.StatusOK || rec.Body.String() == idle) {
+				t.Errorf("%s to another branch for a service in the state %s = %d %q, want 200 for the branch", name, now, rec.Code, rec.Body)
+			}
+		}
+		s.wantJobs(t, 0)
+	}
+	// After the admin deployed it, every state gets its push: also the push
+	// that came too early, when GitHub sends it again.
+	for i, now := range []string{"Deployed", "Changed", "Failed", "Deploying"} {
+		state(now, "Web")
+		for name, request := range requests {
+			if rec := request("main", []string{"one", "two", "three", "four"}[i]); rec.Code != http.StatusAccepted {
+				t.Errorf("%s for a service in the state %s = %d %q, want 202", name, now, rec.Code, rec.Body)
+			}
+			if job := s.wantJobs(t, 1); job.State != "Queued" {
+				t.Errorf("%s for a service in the state %s: job = %+v, want one that waits", name, now, job)
+			}
+			if _, err := s.db.Exec("DELETE FROM jobs"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// The App deploys the other services of the repository, and tells the
+	// reason only when no service deploys.
+	s.add(t, catalog.Service{Name: "Api", Source: "https://github.com/org/app", Branch: "main", OnPush: true},
+		catalog.Service{Name: "Dev", Source: "https://github.com/org/app", Branch: "dev", OnPush: true})
+	state("Draft", "Api")
+	state("Stopped", "Dev")
+	s.deployed(t, "a push for a service that runs and a new one", requests["a push to the App"]("main", "five"), "Web")
+	if rec := requests["a push to the App"]("dev", "six"); rec.Code != http.StatusOK || rec.Body.String() != idle {
+		t.Errorf("a push for a stopped service = %d %q, want 200 and the reason", rec.Code, rec.Body)
+	}
+	s.deployed(t, "a push to a branch of no service", requests["a push to the App"]("other", "seven"))
+	state("Draft", "Web")
+	if rec := requests["a push to the App"]("main", "eight"); rec.Code != http.StatusOK || rec.Body.String() != idle {
+		t.Errorf("a push for two new services = %d %q, want 200 and the reason", rec.Code, rec.Body)
+	}
+	s.deployed(t, "the pushes for new and stopped services", s.event("ping", "{}"))
 }
 
 // Without the key file, arx cannot open the secret of a webhook. A caller

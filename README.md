@@ -92,7 +92,11 @@ A private repository has three limits:
 
 ## Deploy on push
 
-A push can deploy a service without a click, in two ways. Both deploy only the branch of the service, or the default branch of the repository when the service has no branch. Arx does nothing for another branch, a tag, a deleted branch or another event. The history shows the commit of the push. Requests while a deployment waits add no second job.
+A push can deploy a service without a click, in two ways. Both deploy only the branch of the service, or the default branch of the repository when the service has no branch. Arx does nothing for another branch, a tag, a deleted branch or another event.
+
+The first deployment of a service is yours: before it, a push or a webhook deploys nothing, so you have the time to set the variables and the limits. A push or a webhook also does not start a service that you stopped. The answer of arx tells the reason.
+
+The history shows the commit of the push. Requests while a deployment waits add no second job.
 
 ### GitHub App
 
@@ -107,7 +111,7 @@ For GitLab, a script or a CI job. On the page of a service, choose **Make a webh
 Send a `POST` request to the address, with the secret in one of three ways:
 
 - **GitLab** sends the secret (`X-Gitlab-Token`). In the project, open **Settings**, **Webhooks** and **Add new webhook**. Enter the address, enter the secret as the secret token and choose **Push events**.
-- **A script or a CI job** sends a bearer token: `curl -X POST -H "Authorization: Bearer SECRET" https://arx.example.com/hooks/123`. This request always deploys.
+- **A script or a CI job** sends a bearer token: `curl -X POST -H "Authorization: Bearer SECRET" https://arx.example.com/hooks/123`. This request needs no push.
 - **GitHub without the App** signs the request (`X-Hub-Signature-256`). In the repository, open **Settings**, **Webhooks** and **Add webhook**. Enter the address as the payload URL, choose the content type `application/json`, enter the secret and keep the push event.
 
 ### Safety

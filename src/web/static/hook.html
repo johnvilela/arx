@@ -23,7 +23,8 @@
         <p><strong>GitLab:</strong> in the project, open Settings, Webhooks, Add new webhook. URL: the address. Secret token: the secret. Trigger: push events.</p>
         <p><strong>A script or a CI job:</strong> <code>curl -X POST -H "Authorization: Bearer SECRET" {{.Address}}</code></p>
         <p><strong>GitHub without the GitHub App:</strong> in the repository, open Settings, Webhooks, Add webhook. Payload URL: the address. Content type: <code>application/json</code>. Secret: the secret. Events: just the push event.</p>
-        <p>A push deploys only {{with .Service.Branch}}the branch <code>{{.}}</code>{{else}}the default branch of the repository{{end}}. A script always deploys.</p>
+        <p>A push deploys only {{with .Service.Branch}}the branch <code>{{.}}</code>{{else}}the default branch of the repository{{end}}. A script needs no push.</p>
+        <p>The webhook deploys nothing before the first deployment of the service, and nothing while the service is stopped: deploy it on its page first.</p>
       </section>
       <a href="/services/{{.Service.ID}}">Back to the service</a>
     </main>
