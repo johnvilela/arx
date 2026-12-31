@@ -452,3 +452,110 @@ func TestSecretBoundToItsUse(t *testing.T) {
 		t.Error("secret opened for another row")
 	}
 }
+
+func TestSecrets(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	if got, err := Secret(ctx, db, "github"); got != "" || err != nil {
+		t.Fatalf("missing secret = %q, %v", got, err)
+	}
+	// Set it, then replace it.
+	for _, value := range []string{"supersecret", "another"} {
+		if err := SetSecret(ctx, db, "github", value); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Secret(ctx, db, "github"); got != value || err != nil {
+			t.Fatalf("secret = %q, %v, want %q", got, err, value)
+		}
+	}
+	var blob []byte
+	if err := db.QueryRow("SELECT value FROM secrets WHERE name='github'").Scan(&blob); err != nil || strings.Contains(string(blob), "another") {
+		t.Fatalf("secret not encrypted: %v", err)
+	}
+	if info, err := os.Stat(path + ".key"); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("missing private key file", err)
+	}
+	// An empty value removes it.
+	if err := SetSecret(ctx, db, "github", ""); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := db.QueryRow("SELECT count(*) FROM secrets").Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("%d secrets after the removal, %v", rows, err)
+	}
+	if got, err := Secret(ctx, db, "github"); got != "" || err != nil {
+		t.Fatalf("removed secret = %q, %v", got, err)
+	}
+}
+
+func TestSecretBoundToItsName(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	if err := SetSecret(ctx, db, "github", "supersecret"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO secrets(name,value) SELECT 'other',value FROM secrets"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Secret(ctx, db, "other"); err == nil || got != "" {
+		t.Fatal("secret could be copied to another name")
+	}
+}
+
+// A new key cannot open the secrets of the lost one.
+func TestSecretsNeverReplaceALostKey(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	if err := SetSecret(ctx, db, "github", "supersecret"); err != nil {
+		t.Fatal(err)
+	}
+	key := path + ".key"
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSecret(ctx, db, "other", "value"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second secret: %v", err)
+	}
+	if _, err := SaveService(ctx, db, service(t, db)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("variables: %v", err)
+	}
+	if _, err := os.Stat(key); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replaced lost key: %v", err)
+	}
+	if got, err := Secret(ctx, db, "github"); got != "" || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost key: %q, %v", got, err)
+	}
+	// The admin can still remove what arx cannot open.
+	if err := SetSecret(ctx, db, "github", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The removal of the old value and the new value are one step.
+func TestFailedSecretChangeKeepsTheOldOne(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	if err := SetSecret(ctx, db, "github", "supersecret"); err != nil {
+		t.Fatal(err)
+	}
+	key := path + ".key"
+	if err := os.Chmod(key, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSecret(ctx, db, "github", "another"); err == nil {
+		t.Fatal("used world-readable key")
+	}
+	if err := os.Chmod(key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Secret(ctx, db, "github"); got != "supersecret" || err != nil {
+		t.Fatalf("secret = %q, %v", got, err)
+	}
+	db.Close()
+	if err := SetSecret(ctx, db, "github", "another"); err == nil {
+		t.Error("saved to closed database")
+	}
+	if _, err := Secret(ctx, db, "github"); err == nil {
+		t.Error("read from closed database")
+	}
+}

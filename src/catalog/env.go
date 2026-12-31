@@ -55,6 +55,43 @@ func saveEnv(ctx context.Context, tx *sql.Tx, s Service) error {
 	return err
 }
 
+// SetSecret keeps a setting that only the key file can open, bound to its
+// name and to the row 0, which no service has. An empty value removes it.
+func SetSecret(ctx context.Context, db *sql.DB, name, value string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// The removal comes first: seal needs a write transaction to make the key.
+	_, err = tx.ExecContext(ctx, "DELETE FROM secrets WHERE name=?", name)
+	if err == nil && value != "" {
+		var data []byte
+		if data, err = seal(ctx, tx, name, 0, []byte(value)); err == nil {
+			_, err = tx.ExecContext(ctx, "INSERT INTO secrets(name,value) VALUES (?,?)", name, data)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Secret returns an empty text when the setting is not there. Never render
+// or log the result.
+func Secret(ctx context.Context, db *sql.DB, name string) (string, error) {
+	var data []byte
+	err := db.QueryRowContext(ctx, "SELECT value FROM secrets WHERE name=?", name).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	plain, err := open(ctx, db, name, 0, data)
+	return string(plain), err
+}
+
 type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
@@ -71,7 +108,7 @@ func envCipher(ctx context.Context, q queryer, create bool) (cipher.AEAD, error)
 	err := loadKey(path, &key)
 	if create && errors.Is(err, os.ErrNotExist) {
 		var used bool
-		if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM services WHERE env IS NOT NULL)").Scan(&used); err != nil {
+		if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM services WHERE env IS NOT NULL) OR EXISTS(SELECT 1 FROM secrets)").Scan(&used); err != nil {
 			return nil, err
 		}
 		if !used {

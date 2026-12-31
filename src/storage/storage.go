@@ -63,6 +63,8 @@ var migrations = []string{
 	schema,
 	"ALTER TABLE services ADD COLUMN branch TEXT NOT NULL DEFAULT ''",
 	"ALTER TABLE services ADD COLUMN cpus TEXT NOT NULL DEFAULT ''; ALTER TABLE services ADD COLUMN memory TEXT NOT NULL DEFAULT ''",
+	// Settings that only the key file can open, such as a token.
+	"CREATE TABLE secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT, WITHOUT ROWID",
 }
 
 func migrate(db *sql.DB) error {
