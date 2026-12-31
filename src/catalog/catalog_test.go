@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"arx/src/deploy"
 	"arx/src/storage"
 )
 
@@ -373,5 +374,13 @@ func TestSeparateDockerResourcesAcrossDatabases(t *testing.T) {
 	a, b := create(), create()
 	if a.ID != b.ID || a.RunID == b.RunID || a.RunID == 1 || b.RunID == 1 {
 		t.Fatalf("same row ids need separate generated Docker ids: %d, %d", a.RunID, b.RunID)
+	}
+}
+
+func TestSpecUsesTheDockerID(t *testing.T) {
+	s := Service{ID: 3, RunID: 77, Kind: "image", Source: "nginx", Env: "A=1", Volumes: "data:/data", Ports: "8080:80"}
+	want := deploy.Spec{ID: 77, Kind: "image", Source: "nginx", Env: "A=1", Volumes: "data:/data", Ports: "8080:80"}
+	if got := s.Spec(); got != want {
+		t.Fatalf("spec = %+v, want %+v", got, want)
 	}
 }

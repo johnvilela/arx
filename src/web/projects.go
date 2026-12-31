@@ -97,10 +97,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, socket st
 		if err = catalog.SetState(ctx, db, id, "Deploying"); err != nil {
 			return err
 		}
-		err = deploy.Up(ctx, socket, deploy.Spec{
-			ID: s.RunID, Kind: s.Kind, Source: s.Source,
-			Env: s.Env, Volumes: s.Volumes, Ports: s.Ports,
-		})
+		err = deploy.Up(ctx, socket, s.Spec())
 		return finishDeploy(context.WithoutCancel(ctx), db, id, err)
 	default:
 		return catalog.ErrInvalid

@@ -26,6 +26,11 @@ type Service struct {
 	Name, Kind, Source, Env, Volumes, Ports, State string
 }
 
+// Spec returns what Docker needs to run the service, under its Docker ID.
+func (s Service) Spec() deploy.Spec {
+	return deploy.Spec{ID: s.RunID, Kind: s.Kind, Source: s.Source, Env: s.Env, Volumes: s.Volumes, Ports: s.Ports}
+}
+
 // Errors wrapping ErrInvalid are safe to display without revealing user input.
 var ErrInvalid = errors.New("Invalid settings")
 var missingProject = fmt.Errorf("%w. Project not found.", ErrInvalid)
