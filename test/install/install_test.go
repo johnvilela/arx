@@ -341,6 +341,9 @@ func TestInstall(t *testing.T) {
 			// The port of the new settings is in use.
 			s.ok(t, "systemctl stop arx && rm -r /etc/systemd/system/arx.service.d && printf '[Service]\\nEnvironment=ARX_DB=/var/lib/other.db ARX_ADDR=127.0.0.1:8080\\nExecStart=/usr/local/bin/arx\\n' > /etc/systemd/system/other.service && systemctl daemon-reload && systemctl start other && sleep 1 && curl -fsS http://127.0.0.1:8080/healthz")
 			s.fails(t, pipe, "address already in use")
+			// The other program would get the password of the admin: without
+			// the routes, the proxy sends it no request.
+			s.want(t, "ls /var/lib/arx-routes; curl -sk -m 5 -o /dev/null -w '%{http_code}' https://"+ip+"/healthz", "404")
 		})
 	}
 }

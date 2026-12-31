@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -158,6 +160,44 @@ func TestRunWritesTheRoutesBeforeItIsReady(t *testing.T) {
 	}
 	if err := stop(); err != nil {
 		t.Error(err)
+	}
+	// After the end another program can take the port of arx.
+	if _, err := os.Stat(filepath.Join(dir, "dashboard.yml")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the routes after the end: %v, want no file", err)
+	}
+}
+
+// The proxy sends the password of the admin to the address in the routes.
+// When arx does not listen there, another program can: the proxy must send
+// it nothing.
+func TestRunRemovesTheRoutesWhenItDoesNotServe(t *testing.T) {
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	missing := filepath.Join(t.TempDir(), "missing", "file")
+	for name, values := range map[string]map[string]string{
+		"address already in use":   {"ARX_ADDR": other.Addr().String()},
+		"connect to Docker Engine": {"ARX_DOCKER_SOCKET": missing},
+		"open the database":        {"ARX_DB": missing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "dashboard.yml")
+			if err := os.WriteFile(file, []byte("the routes of the last run"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			settings := map[string]string{"ARX_ADDR": "127.0.0.1:0", "ARX_ROUTES": dir, "ARX_PUBLIC_IP": "203.0.113.7"}
+			maps.Copy(settings, values)
+			_, stop := start(t, settings)
+			if err := stop(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("error = %v, want %q", err, name)
+			}
+			if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the routes: %v, want no file", err)
+			}
+		})
 	}
 }
 

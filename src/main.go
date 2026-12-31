@@ -36,11 +36,19 @@ func main() {
 }
 
 // run serves arx until ctx is cancelled, or runs the command in args.
-func run(ctx context.Context, args []string, getenv func(string) string, in *os.File, out io.Writer) error {
+func run(ctx context.Context, args []string, getenv func(string) string, in *os.File, out io.Writer) (err error) {
 	ifMissing := slices.Equal(args, []string{"admin", "--if-missing"})
 	isAdmin := ifMissing || slices.Equal(args, []string{"admin"})
 	if len(args) > 0 && !isAdmin {
 		return errors.New("usage: arx [admin [--if-missing]]")
+	}
+	// The proxy sends the password of the admin to the address in the routes.
+	// They are there only while arx serves: when it does not, another program
+	// can take the port. Without the folder there is no proxy, for example in
+	// development.
+	routes := getenv("ARX_ROUTES")
+	if routes != "" && !isAdmin {
+		defer func() { err = errors.Join(err, proxy.Remove(routes)) }()
 	}
 
 	path := cmp.Or(getenv("ARX_DB"), "arx.db")
@@ -64,10 +72,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	if err != nil {
 		return err
 	}
-	// Without the folder there is no proxy, for example in development.
 	var dashboard *proxy.Dashboard
-	if dir := getenv("ARX_ROUTES"); dir != "" {
-		dashboard, err = proxy.New(ctx, db, dir, getenv("ARX_PUBLIC_IP"), "http://"+ln.Addr().String())
+	if routes != "" {
+		dashboard, err = proxy.New(ctx, db, routes, getenv("ARX_PUBLIC_IP"), "http://"+ln.Addr().String())
 		if err != nil {
 			return fmt.Errorf("write the routes: %w", err)
 		}

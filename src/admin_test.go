@@ -235,7 +235,17 @@ func TestRunAdmin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "arx.db")
-	settings := env(map[string]string{"ARX_DB": path})
+	// The server runs at the same time: a command must keep its routes.
+	routes := filepath.Join(t.TempDir(), "dashboard.yml")
+	if err := os.WriteFile(routes, []byte("the routes of the server"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := os.Stat(routes); err != nil {
+			t.Errorf("the routes after the commands: %v, want the file", err)
+		}
+	}()
+	settings := env(map[string]string{"ARX_DB": path, "ARX_ROUTES": filepath.Dir(routes)})
 	if err := run(ctx, []string{"admin"}, settings, pipeOf(t, answers), io.Discard); err != nil {
 		t.Fatal(err)
 	}

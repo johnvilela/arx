@@ -82,13 +82,19 @@ func CheckDomain(domain string) error {
 	return nil
 }
 
+// Remove deletes the routes of the dashboard in the folder dir. Without
+// them, the proxy sends no visitor to the address of arx.
+func Remove(dir string) error {
+	if err := os.Remove(filepath.Join(dir, "dashboard.yml")); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // write replaces the file in one step, so Traefik never reads a part of it.
 func (d *Dashboard) write(domain string) error {
 	if d.IP == "" && domain == "" {
-		if err := os.Remove(d.file); !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		return nil
+		return Remove(filepath.Dir(d.file))
 	}
 
 	type object = map[string]any

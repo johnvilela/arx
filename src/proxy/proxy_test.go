@@ -170,6 +170,26 @@ func TestNoPartOfTheRoutesIsEmpty(t *testing.T) {
 	}
 }
 
+func TestRemoveDeletesTheRoutes(t *testing.T) {
+	dir := t.TempDir()
+	newDashboard(t, openDB(t), dir, ip)
+	for range 2 { // The second time, there is no file.
+		if err := Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Errorf("files = %v, %v, want none", files, err)
+		}
+	}
+	// A folder with a file in the place of the routes: the removal fails.
+	if err := os.MkdirAll(filepath.Join(dir, "dashboard.yml", "file"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(dir); err == nil {
+		t.Error("want an error")
+	}
+}
+
 func TestDomainSurvivesARestart(t *testing.T) {
 	db, dir := openDB(t), t.TempDir()
 	if err := newDashboard(t, db, dir, ip).SetDomain(t.Context(), domain); err != nil {
