@@ -71,16 +71,16 @@ func TestWebhookDeploysOneTimeForADelivery(t *testing.T) {
 			t.Errorf("a push to another branch = %d %q, want 200 for another branch", rec.Code, rec.Body)
 		}
 	}
-	if _, err := s.db.Exec("ALTER TABLE jobs RENAME TO lost"); err != nil {
+	if _, err := s.db.Exec("CREATE TRIGGER broken BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'broken'); END"); err != nil {
 		t.Fatal(err)
 	}
 	failed := githubPush("refs/heads/main", "four")
 	for range 2 {
 		if rec := github(failed); rec.Code != http.StatusInternalServerError {
-			t.Errorf("a push without the jobs = %d %q, want 500", rec.Code, rec.Body)
+			t.Errorf("a push with a queue that takes no job = %d %q, want 500", rec.Code, rec.Body)
 		}
 	}
-	if _, err := s.db.Exec("ALTER TABLE lost RENAME TO jobs; UPDATE services SET state='Deleting'"); err != nil {
+	if _, err := s.db.Exec("DROP TRIGGER broken; UPDATE services SET state='Deleting'"); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

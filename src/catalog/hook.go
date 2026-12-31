@@ -12,6 +12,14 @@ import (
 
 const removeHook = "UPDATE services SET hook=NULL WHERE id=? RETURNING id"
 
+// hookState is the state of a service for a webhook: Stopped also when the
+// newest job of the service that waits, runs or is done is a stop. The state
+// alone does not always tell that the admin stopped the service: a change of
+// the settings takes the place of Stopped, and a service with a change or a
+// failure keeps its state after a stop.
+const hookState = `CASE WHEN (SELECT j.action FROM jobs j WHERE j.service_id=services.id AND j.state IN ('Queued','Running','Done')
+	ORDER BY j.id DESC LIMIT 1)='stop' THEN 'Stopped' ELSE services.state END`
+
 // NewHook gives the service a new webhook secret, in place of the old one,
 // and returns it: 32 random bytes as text. Only now can somebody read it.
 func NewHook(ctx context.Context, db *sql.DB, serviceID int64) (string, error) {
@@ -44,14 +52,15 @@ func RemoveHook(ctx context.Context, db *sql.DB, serviceID int64) error {
 }
 
 // Hook returns what a request to a webhook needs: the service with this
-// Docker ID (its ID, its branch and its state) and the secret of its webhook.
+// Docker ID (its ID, its branch and its state for a webhook) and the secret
+// of its webhook.
 // The result is empty when there is no such service, when it has no webhook
 // and when the key file cannot open the secret: the caller of a webhook must
 // not learn which one, and cannot fill the log with it. Never render or log
 // the secret.
 func Hook(ctx context.Context, db *sql.DB, runID int64) (s Service, secret string, err error) {
 	var data []byte
-	err = db.QueryRowContext(ctx, "SELECT id,branch,state,hook FROM services WHERE run_id=? AND hook IS NOT NULL", runID).Scan(&s.ID, &s.Branch, &s.State, &data)
+	err = db.QueryRowContext(ctx, "SELECT id,branch,"+hookState+",hook FROM services WHERE run_id=? AND hook IS NOT NULL", runID).Scan(&s.ID, &s.Branch, &s.State, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Service{}, "", nil
 	}
@@ -82,16 +91,16 @@ func AppHook(ctx context.Context, db *sql.DB) (string, error) {
 }
 
 // Pushed returns the Git services that deploy on a push to this repository
-// of GitHub, "owner/name": the ID, the branch and the state of each one. The
-// name comes from a request: one that cannot be the source of a service
-// finds nothing.
+// of GitHub, "owner/name": the ID, the branch and the state for a webhook of
+// each one. The name comes from a request: one that cannot be the source of
+// a service finds nothing.
 func Pushed(ctx context.Context, db *sql.DB, repository string) ([]Service, error) {
 	source := "https://github.com/" + repository
 	if !deploy.Valid("git", source) {
 		return nil, nil
 	}
 	// The source of a service can have another case, and .git at its end.
-	rows, err := db.QueryContext(ctx, `SELECT id,branch,state FROM services WHERE kind='git' AND on_push
+	rows, err := db.QueryContext(ctx, "SELECT id,branch,"+hookState+` FROM services WHERE kind='git' AND on_push
 		AND lower(iif(source LIKE '%.git',substr(source,1,length(source)-4),source))=lower(?) ORDER BY id`, source)
 	if err != nil {
 		return nil, err

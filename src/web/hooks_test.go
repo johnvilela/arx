@@ -505,14 +505,19 @@ func TestWebhookHidesDatabaseErrors(t *testing.T) {
 			t.Errorf("%s = %d %q, want 500 without details", name, rec.Code, rec.Body)
 		}
 	}
+	// The secret is correct, and the job cannot go in the queue.
+	if _, err := s.db.Exec("CREATE TRIGGER broken BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'broken'); END"); err != nil {
+		t.Fatal(err)
+	}
+	check("with a queue that takes no job")
 	if _, err := s.db.Exec("DROP TABLE jobs"); err != nil {
 		t.Fatal(err)
 	}
 	check("without the jobs")
 	s.db.Close()
 	check("without the database")
-	if text := output.String(); strings.Count(text, "\n") != 2 || strings.Contains(text, secret) || strings.Contains(text, "private") || strings.Contains(text, "sha256=") {
-		t.Errorf("the log has the secret, the body or a header, or not the two problems:\n%s", text)
+	if text := output.String(); strings.Count(text, "\n") != 3 || strings.Contains(text, secret) || strings.Contains(text, "private") || strings.Contains(text, "sha256=") {
+		t.Errorf("the log has the secret, the body or a header, or not the three problems:\n%s", text)
 	}
 }
 

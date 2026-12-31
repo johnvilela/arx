@@ -366,6 +366,75 @@ func TestWebhooksNeverDeployANewOrAStoppedService(t *testing.T) {
 	s.deployed(t, "the pushes for new and stopped services", s.event("ping", "{}"))
 }
 
+// The admin stops a service with a job. A push does not start the service
+// again, in whatever state the stop found it, and also after a change of
+// its settings.
+func TestWebhooksDoNotStartWhatTheAdminStopped(t *testing.T) {
+	s := connected(t)
+	path, secret := s.hookPath(t, 1), s.newHook(t, 1)
+	count := 0
+	// requests sends a push to the App and a script to the webhook.
+	requests := func() []*httptest.ResponseRecorder {
+		count++
+		return []*httptest.ResponseRecorder{s.event("push", appPush("org/app", "refs/heads/main", strconv.Itoa(count))), s.call(path, "", "Authorization", "Bearer "+secret)}
+	}
+	stopped := func(name string) {
+		t.Helper()
+		for _, rec := range requests() {
+			if rec.Code != http.StatusOK || rec.Body.String() != onlyAdmin {
+				t.Errorf("%s = %d %q, want 200 and the reason", name, rec.Code, rec.Body)
+			}
+		}
+	}
+	runs := func(name string) {
+		t.Helper()
+		for _, rec := range requests() {
+			if rec.Code != http.StatusAccepted {
+				t.Errorf("%s = %d %q, want 202", name, rec.Code, rec.Body)
+			}
+		}
+		if _, err := s.db.Exec("DELETE FROM jobs WHERE trigger='webhook'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// job adds a job like the button of the admin does, in this state.
+	job := func(action, state string) {
+		t.Helper()
+		id, err := s.jobs.Add(t.Context(), 1, action, "manual", "")
+		if err == nil {
+			_, err = s.db.Exec("UPDATE jobs SET state=? WHERE id=?", state, id)
+		}
+		if err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	for _, state := range []string{"Changed", "Failed", "Deployed"} {
+		s.setState(t, state)
+		runs("a service in the state " + state)
+		job("stop", "Queued")
+		stopped("a service in the state " + state + " with a stop that waits")
+		if _, err := s.db.Exec("UPDATE jobs SET state='Done'"); err != nil {
+			t.Fatal(err)
+		}
+		stopped("a service in the state " + state + " after a stop")
+		job("start", "Failed")
+		stopped("a service in the state " + state + " after a start that failed")
+		job("start", "Done")
+		runs("a service in the state " + state + " after a start")
+	}
+	// The stop makes the state Stopped, and a change of the settings takes it away.
+	s.setState(t, "Stopped")
+	job("stop", "Done")
+	if _, err := catalog.SaveService(t.Context(), s.db, catalog.Service{ID: 1, ProjectID: 1, Name: "Web", Kind: "git", Source: "https://github.com/org/app", Branch: "main", OnPush: true}); err != nil {
+		t.Fatal(err)
+	}
+	stopped("a stopped service after a change of its settings")
+	job("stop", "Failed")
+	stopped("a stopped service after a second stop that failed")
+	job("deploy", "Done")
+	runs("a service that the admin deployed again")
+}
+
 // Without the key file, arx cannot open the secret of a webhook. A caller
 // must not learn from this that the webhook is there, and cannot fill the log.
 func TestWebhooksWithoutTheKeyAnswerLikeNoWebhook(t *testing.T) {

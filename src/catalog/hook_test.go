@@ -126,6 +126,73 @@ func TestHook(t *testing.T) {
 	}
 }
 
+// The state of a service does not always tell that the admin stopped it: a
+// change of the settings takes the place of Stopped, and a service with a
+// change or a failure keeps its state after a stop. The jobs tell it.
+func TestWebhookLearnsThatTheAdminStoppedTheService(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	ids, runIDs := twoServices(t, db)
+	if _, err := NewHook(ctx, db, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE services SET on_push=1,state='Deployed'"); err != nil {
+		t.Fatal(err)
+	}
+	// want checks the state that both kinds of webhook learn.
+	want := func(name, state string) {
+		t.Helper()
+		service, _, err := Hook(ctx, db, runIDs[0])
+		if err != nil || service.State != state {
+			t.Errorf("%s: the webhook learns the state %q, %v, want %q", name, service.State, err, state)
+		}
+		if got := pushed(t, db, "org/repo"); got != "Web("+state+"):main Api(Stopped):main" {
+			t.Errorf("%s: a push learns %q, want Web in the state %s and Api, which the admin stopped", name, got, state)
+		}
+	}
+	job := func(service int64, action, state string) {
+		t.Helper()
+		if _, err := db.Exec("INSERT INTO jobs(service_id,action,trigger,state,queued_at) VALUES (?,?,'manual',?,0)", service, action, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each service has its own jobs.
+	job(ids[1], "stop", "Done")
+	want("without a job", "Deployed")
+	job(ids[0], "deploy", "Done")
+	want("after a deployment", "Deployed")
+	// From the click on, the admin wants the service to stop.
+	job(ids[0], "stop", "Queued")
+	want("with a stop that waits", "Stopped")
+	for _, state := range []string{"Running", "Done"} {
+		if _, err := db.Exec("UPDATE jobs SET state=? WHERE service_id=? AND action='stop'", state, ids[0]); err != nil {
+			t.Fatal(err)
+		}
+		want("with a stop in the state "+state, "Stopped")
+	}
+	for _, state := range []string{"Changed", "Failed", "Stopped", "Deployed"} {
+		if err := SetState(ctx, db, ids[0], state); err != nil {
+			t.Fatal(err)
+		}
+		want("after a stop, with the state "+state, "Stopped")
+	}
+	// A job that did not do its work changes nothing.
+	job(ids[0], "start", "Failed")
+	job(ids[0], "deploy", "Canceled")
+	want("after a start that failed", "Stopped")
+	job(ids[0], "start", "Queued")
+	want("with a start that waits", "Deployed")
+	job(ids[0], "stop", "Failed")
+	job(ids[0], "stop", "Canceled")
+	want("after a stop that failed", "Deployed")
+	job(ids[0], "stop", "Done")
+	job(ids[0], "restart", "Done")
+	want("after a restart", "Deployed")
+	job(ids[0], "stop", "Done")
+	job(ids[0], "deploy", "Running")
+	want("with a deployment that runs", "Deployed")
+}
+
 // A secret that somebody moves in the database must not open: not for
 // another service, not as the variables, and the variables not as a secret.
 func TestHookBoundToItsServiceAndItsUse(t *testing.T) {
