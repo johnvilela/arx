@@ -117,10 +117,22 @@ func Up(ctx context.Context, socket string, s Spec, out io.Writer) error {
 	return p.up(ctx, socket, s.ID, out)
 }
 
+// limit is the time that a deployment has. The tests make it short. The
+// text and the README name it too: change them together.
+var (
+	limit   = 10 * time.Minute
+	errSlow = errors.New("The deployment took more than 10 minutes: arx stopped it.")
+)
+
 func (p project) up(ctx context.Context, socket string, id int64, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, errSlow)
 	defer cancel()
-	return compose(ctx, socket, id, p, out, "up", "--build", "--wait", "--wait-timeout", "90", "--remove-orphans")
+	err := compose(ctx, socket, id, p, out, "up", "--build", "--wait", "--wait-timeout", "90", "--remove-orphans")
+	// Docker only says "signal: killed", as when the server has no memory.
+	if err != nil && context.Cause(ctx) == errSlow {
+		return errSlow
+	}
+	return err
 }
 
 // Down removes containers and their private network, preserving named volumes.

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestProject(t *testing.T) {
@@ -124,5 +125,22 @@ func TestCancelCLIGroup(t *testing.T) {
 	cancel()
 	if cmd.Wait() == nil {
 		t.Fatal("command outlived request")
+	}
+}
+
+// "signal: killed" reads as if the server had no memory left. The output
+// must name the limit of arx. A cancel by the user is not the limit.
+func TestSlowDeployment(t *testing.T) {
+	fakeDocker(t, `sleep 60`)
+	s := Spec{ID: 7, Kind: "image", Source: "nginx"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := Up(ctx, "/run/docker.sock", s, nil); err == nil || strings.Contains(err.Error(), "arx stopped it") {
+		t.Errorf("canceled deployment: %v, want an error that does not name the limit", err)
+	}
+	limit = 100 * time.Millisecond
+	t.Cleanup(func() { limit = 10 * time.Minute })
+	if err := Up(t.Context(), "/run/docker.sock", s, nil); err == nil || err.Error() != "The deployment took more than 10 minutes: arx stopped it." {
+		t.Errorf("slow deployment: %v, want the limit in plain words", err)
 	}
 }
