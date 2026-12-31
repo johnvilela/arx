@@ -24,10 +24,8 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 	// One administrator and one Docker host. Never race an edit against a
 	// deletion.
 	var changes sync.Mutex
+	// change makes the change that a parsed form asks for.
 	change := func(w http.ResponseWriter, r *http.Request) {
-		if !parseForm(w, r) {
-			return
-		}
 		if !changes.TryLock() {
 			http.Error(w, "Another change is in progress. Try again shortly.", http.StatusConflict)
 			return
@@ -40,13 +38,24 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		// Back to the page of the form.
 		http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
 	}
-	mux.HandleFunc("POST /projects", change)
-	// The form of the settings has no address: on the page of a service, the
-	// browser sends it there.
-	mux.HandleFunc("POST /services/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := pathID(w, r); ok {
+	mux.HandleFunc("POST /projects", func(w http.ResponseWriter, r *http.Request) {
+		if parseForm(w, r) {
 			change(w, r)
 		}
+	})
+	// The form of the settings has no address: on the page of a service, the
+	// browser sends it there. This address changes only the settings of its
+	// own service: the ID of the form must be the ID of the address.
+	mux.HandleFunc("POST /services/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r)
+		if !ok || !parseForm(w, r) {
+			return
+		}
+		if r.PostForm.Get("action") != "service" || r.PostForm.Get("id") != strconv.FormatInt(id, 10) {
+			changeFailed(w, catalog.ErrInvalid)
+			return
+		}
+		change(w, r)
 	})
 }
 

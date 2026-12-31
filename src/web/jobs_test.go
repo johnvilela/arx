@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +71,8 @@ func TestServicePage(t *testing.T) {
 	wantText(t, body, "<title>Web · arx</title>", "Shop", "Draft", "nginx", "127.0.0.1:8081:80",
 		`action="/services/1/jobs"`, `name="action" value="deploy"`, "No jobs yet",
 		"Saved keys: TOKEN", "data:/app", `value="8081:80"`, `name="action" value="service"`,
+		// The settings form sends the ID of its service to this address.
+		"<form class=\"editor\" method=\"post\">\n  <input type=\"hidden\" name=\"id\" value=\"1\">",
 		`action="/projects"`, `name="action" value="delete-service"`)
 	for _, path := range []string{"/services/2", "/services/0", "/services/-1", "/services/abc", "/services/1x", "/services/1/x", "/services/"} {
 		if code, body := s.get(path); code != http.StatusNotFound || strings.Contains(body, "Web") {
@@ -395,6 +399,52 @@ func TestServicePageSavesTheSettings(t *testing.T) {
 	}
 	if _, body := s.get("/services/1"); strings.Contains(body, "Moved") {
 		t.Error("a request to a path that is not a service changed the service")
+	}
+}
+
+// The page of a service changes only the settings of that service: a form
+// with another ID or another action does nothing there.
+func TestServicePageChangesOnlyItsService(t *testing.T) {
+	s := shop(t)
+	ctx := t.Context()
+	if id, err := catalog.SaveService(ctx, s.db, catalog.Service{ProjectID: 1, Name: "Api", Kind: "image", Source: "redis"}); err != nil || id != 2 {
+		t.Fatal(id, err)
+	}
+	// A project without services: arx can delete it.
+	if id, err := catalog.SaveProject(ctx, s.db, catalog.Project{Name: "Spare"}); err != nil || id != 2 {
+		t.Fatal(id, err)
+	}
+	before, err := catalog.Projects(ctx, s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each form has its own name: no form fails only from the name of another.
+	names := 0
+	settings := func(id string) []string {
+		names++
+		return []string{"action", "service", "id", id, "project", "1", "name", "Moved" + strconv.Itoa(names), "kind", "image", "source", "redis"}
+	}
+	for name, req := range map[string]*http.Request{
+		"the ID of another service":       form("/services/1", settings("2")...),
+		"the ID of a new service":         form("/services/1", settings("0")...),
+		"an ID that is not the same text": form("/services/1", settings("+1")...),
+		"two IDs":                         form("/services/1?id=1", settings("2")...),
+		"no ID":                           form("/services/1", settings("")...),
+		"a service that does not exist":   form("/services/9", settings("1")...),
+		"the deletion of the service":     form("/services/1", "action", "delete-service", "id", "1"),
+		"the deletion of another one":     form("/services/1", "action", "delete-service", "id", "2"),
+		"the deletion of a project":       form("/services/2", "action", "delete-project", "id", "2"),
+		"the new name of a project":       form("/services/1", "action", "project", "id", "1", "name", "Moved"),
+		"a new project":                   form("/services/1", "action", "project", "id", "0", "name", "Moved"),
+		"no action":                       form("/services/1", "id", "1", "name", "Moved"),
+	} {
+		if code, _ := s.send(req); code != http.StatusUnprocessableEntity {
+			t.Errorf("%s = %d, want 422", name, code)
+		}
+	}
+	after, err := catalog.Projects(ctx, s.db)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Errorf("projects = %+v, %v, want no change from %+v", after, err, before)
 	}
 }
 
