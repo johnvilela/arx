@@ -151,8 +151,8 @@ func (r *Runner) finish(ctx context.Context, job Job, state string) error {
 		_, deleteErr := r.db.ExecContext(ctx, "DELETE FROM jobs WHERE service_id=? AND id<=? AND id<>? AND state NOT IN ('Queued','Running')", job.ServiceID, jobs[keep].ID, job.ID)
 		err = errors.Join(err, deleteErr)
 		for _, old := range jobs[keep:] {
-			if old.ID != job.ID && old.Ended() {
-				os.Remove(r.path(old)) // A job that did not start has no file.
+			if old.ID != job.ID {
+				os.Remove(r.path(old)) // A job that waits has no file.
 			}
 		}
 	}
