@@ -1,0 +1,25 @@
+{{define "logs-top"}}<!doctype html>
+<html lang="en">
+  <head>
+    {{template "head"}}
+    <title>Logs of {{.Service.Name}} · arx</title>
+  </head>
+  <body>
+    {{template "header"}}
+    <main class="job">
+      <div class="title">
+        <h1><span>~/{{.Project.Name}}/</span><a href="/services/{{.Service.ID}}">{{.Service.Name}}</a><span>/</span>logs</h1>
+      </div>
+      {{if .End}}{{template "logs-close" .}}{{else}}
+      <p class="live"><span class="state wait" role="status">The last 200 lines of each container, then the new lines while this page is open. The times are in UTC.</span></p>
+      <div class="output" role="region" aria-label="Logs" tabindex="0"><pre>{{end}}{{end}}
+
+{{define "logs-end"}}</pre></div>
+      {{template "logs-close" .}}{{end}}
+
+{{define "logs-close"}}<p class="result">{{.End}}</p>
+      <a href="/services/{{.Service.ID}}">Back to the service</a>
+    </main>
+  </body>
+</html>
+{{end}}

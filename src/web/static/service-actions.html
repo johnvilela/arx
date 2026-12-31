@@ -13,6 +13,7 @@
     <button name="action" value="stop">Stop</button>
     {{end}}
     {{end}}
+    {{if ne .Service.State "Draft"}}<a href="/services/{{.Service.ID}}/logs">Logs</a>{{end}}
   </form>
   <p>A job waits for the jobs before it, then runs in the background. Its page shows the output of Docker.</p>
   {{if $deployed}}<p>Start, stop and restart keep the containers and their settings. Only a deployment uses new settings.</p>{{end}}

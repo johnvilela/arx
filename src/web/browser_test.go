@@ -256,3 +256,18 @@ func TestJobPageInABrowser(t *testing.T) {
  });`, func(http.ResponseWriter) bool { return false }, job)
 	wantText(t, page, "<title>true,true,false,true,true,true</title>", "the last line", "Done")
 }
+
+func TestLogsPageInABrowser(t *testing.T) {
+	s := logsShop(t)
+	long := "a long line of an app without spaces" + strings.Repeat("/0123456789", 20)
+	fakeDocker(t, `i=0; while [ $i -lt 200 ]; do echo "$i `+long+`"; i=$((i+1)); done; echo "the last line"`)
+	page := browseAt(t, s, `
+ addEventListener("load",()=>{
+ const box=document.querySelector(".output").getBoundingClientRect(),text=document.querySelector(".output pre").getBoundingClientRect();
+ // The start of the logs is over the box, and the end is in view.
+ const end=text.top<box.top&&text.bottom<=box.bottom;
+ // The text for a page that follows goes away at the end.
+ document.title=[end,document.querySelector(".live").checkVisibility(),...`+widths+`].join();
+ });`, func(http.ResponseWriter) bool { return false }, "/services/1/logs")
+	wantText(t, page, "<title>true,false,true,true,true</title>", "the last line", "The containers stopped.")
+}

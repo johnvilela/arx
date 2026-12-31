@@ -38,6 +38,10 @@ func TestServicePageOffersTheActionsOfItsState(t *testing.T) {
 		if !found || strings.Join(got, " ") != want {
 			t.Errorf("%s: the buttons are %q, want %q:\n%s", state, got, want, form)
 		}
+		// Docker has no logs of a draft.
+		if logs := strings.Contains(form, `<a href="/services/1/logs">Logs</a>`); logs != (state != "Draft") {
+			t.Errorf("%s: the link to the logs is there: %v:\n%s", state, logs, form)
+		}
 	}
 }
 

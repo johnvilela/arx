@@ -2,6 +2,7 @@
 package web
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"embed"
@@ -59,6 +60,9 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	registerProjects(private, db, jobs)
 	registerJobs(private, db, jobs)
 	registerHooks(private, db)
+	// The pages that follow logs end when the server stops.
+	stopping, stop := context.WithCancel(context.Background())
+	registerLogs(private, db, socket, stopping)
 	private.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		showHome(db, dashboard, socket, w, r, http.StatusOK, homeData{})
 	})
@@ -99,7 +103,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	mux.HandleFunc("POST /hooks/{id}", func(w http.ResponseWriter, r *http.Request) { handleHook(db, jobs, w, r) })
 	mux.HandleFunc("POST /hooks/github", func(w http.ResponseWriter, r *http.Request) { handleAppHook(db, jobs, w, r) })
 
-	return &http.Server{
+	server := &http.Server{
 		// CrossOriginProtection refuses the forms that other sites send (CSRF).
 		Handler:           secure(http.NewCrossOriginProtection().Handler(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -107,6 +111,8 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
+	server.RegisterOnShutdown(stop)
+	return server
 }
 
 // parseForm reads a small form. When it returns false, the visitor already
