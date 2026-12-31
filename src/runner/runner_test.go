@@ -302,8 +302,10 @@ func TestRunFailsBeforeDocker(t *testing.T) {
 	if job.State != "Failed" || !strings.Contains(output, "arx.db.key: no such file") || strings.Contains(output, "Docker ran") {
 		t.Errorf("job = %+v, want a failed job with the reason:\n%s", job, output)
 	}
-	if got := state(t, r, web); got != "Draft" {
-		t.Errorf("state = %s, want Draft: Docker has nothing of this service", got)
+	// Not Deploying for ever. A deletion asks Docker to clean up: that is
+	// safe when Docker has nothing.
+	if got := state(t, r, web); got != "Failed" {
+		t.Errorf("state = %s, want Failed", got)
 	}
 }
 
@@ -866,6 +868,25 @@ func TestRunFailsAJobWithoutAPlaceForItsOutput(t *testing.T) {
 	}
 	if got := logged.String(); !strings.Contains(got, folder) || strings.Contains(got, secret) {
 		t.Errorf("log = %q, want the reason", got)
+	}
+}
+
+// The page must never say Deployed while Docker runs the settings from before
+// an edit. Here the edit comes at the worst moment: when the deployment starts.
+func TestRunDeploysTheSettingsOfItsStart(t *testing.T) {
+	r, web := start(t)
+	docker(t, `grep -o '"image":"[^"]*"'`)
+	if _, err := r.db.Exec("CREATE TRIGGER edit AFTER UPDATE OF state ON services WHEN NEW.state='Deploying' BEGIN UPDATE services SET source='redis' WHERE id=NEW.id; END"); err != nil {
+		t.Fatal(err)
+	}
+	run(t, r)
+	id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, job := follow(t, r, id)
+	if got := state(t, r, web); job.State != "Done" || got != "Deployed" || output != `"image":"redis"`+"\n" {
+		t.Errorf("job = %+v, state = %s, Docker got %q, want the image of the edit", job, got, output)
 	}
 }
 

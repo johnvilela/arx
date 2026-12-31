@@ -197,16 +197,16 @@ func (o *output) Write(p []byte) (int, error) {
 }
 
 func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Writer) error {
-	s, err := catalog.Get(ctx, r.db, serviceID)
-	if err != nil {
-		return err
-	}
 	// Before Docker makes something: a deletion must then clean up, also
-	// when arx stops in the middle.
+	// when arx stops in the middle. And before the read of the settings: an
+	// edit after the read makes the state Changed, and the end keeps it.
 	if err := catalog.SetState(ctx, r.db, serviceID, "Deploying"); err != nil {
 		return err
 	}
-	err = deploy.Up(ctx, r.socket, s.Spec(), out)
+	s, err := catalog.Get(ctx, r.db, serviceID)
+	if err == nil {
+		err = deploy.Up(ctx, r.socket, s.Spec(), out)
+	}
 	state := "Deployed"
 	if err != nil {
 		state = "Failed"
