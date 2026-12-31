@@ -162,6 +162,8 @@ func TestInvalidService(t *testing.T) {
 		func(s *Service) { s.Env = "KEY=supersecret\nKEY=again" },
 		func(s *Service) { s.Volumes = "/:/host" },
 		func(s *Service) { s.Ports = "22:22" },
+		func(s *Service) { s.CPUs = "1e3" },
+		func(s *Service) { s.Memory = "5" },
 	} {
 		s := base
 		f(&s)
@@ -210,7 +212,7 @@ func TestStorageFailures(t *testing.T) {
 	if _, err := db.Exec("DROP TABLE projects; CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES ('bad','site')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("CREATE TABLE services(id,project_id,name,kind,source,branch,env_names,volumes,ports,state)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE services(id,project_id,name,kind,source,branch,env_names,volumes,ports,cpus,memory,state)"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Projects(ctx, db); err == nil {
@@ -379,8 +381,8 @@ func TestSeparateDockerResourcesAcrossDatabases(t *testing.T) {
 }
 
 func TestSpecUsesTheDockerID(t *testing.T) {
-	s := Service{ID: 3, RunID: 77, Kind: "image", Source: "nginx", Branch: "dev", Env: "A=1", Volumes: "data:/data", Ports: "8080:80"}
-	want := deploy.Spec{ID: 77, Kind: "image", Source: "nginx", Branch: "dev", Env: "A=1", Volumes: "data:/data", Ports: "8080:80"}
+	s := Service{ID: 3, RunID: 77, Kind: "image", Source: "nginx", Branch: "dev", Env: "A=1", Volumes: "data:/data", Ports: "8080:80", CPUs: "0.5", Memory: "256"}
+	want := deploy.Spec{ID: 77, Kind: "image", Source: "nginx", Branch: "dev", Env: "A=1", Volumes: "data:/data", Ports: "8080:80", CPUs: "0.5", Memory: "256"}
 	if got := s.Spec(); got != want {
 		t.Fatalf("spec = %+v, want %+v", got, want)
 	}
@@ -410,4 +412,25 @@ func TestBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("")
+}
+
+func TestLimits(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	// Set the limits, then remove them.
+	for _, limit := range [][2]string{{" 0.5 ", " 256\n"}, {}} {
+		s.CPUs, s.Memory = limit[0], limit[1]
+		id, err := SaveService(ctx, db, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.ID = id
+		got, err := Get(ctx, db, id)
+		list, listErr := Projects(ctx, db)
+		cpus, memory := strings.TrimSpace(limit[0]), strings.TrimSpace(limit[1])
+		if err != nil || listErr != nil || got.CPUs != cpus || got.Memory != memory || list[0].Services[0].CPUs != cpus || list[0].Services[0].Memory != memory {
+			t.Fatalf("limits = %q, %q, %v, list = %+v, %v, want %q, %q", got.CPUs, got.Memory, err, list, listErr, cpus, memory)
+		}
+	}
 }

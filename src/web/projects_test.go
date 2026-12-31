@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"arx/src/catalog"
 )
 
 func projectPost(values url.Values) *http.Request {
@@ -133,34 +135,68 @@ func TestProjectChangesDoNotOverlap(t *testing.T) {
 	}
 }
 
+// saveService sends the form of a service of the first project. It returns
+// the answer and the list of projects after it.
+func saveService(t *testing.T, s *site, status int, id string, fields ...string) (string, string) {
+	t.Helper()
+	values := url.Values{"action": {"service"}, "id": {id}, "project": {"1"}, "name": {"Web"}, "kind": {"image"}, "source": {"nginx"}}
+	for i := 0; i < len(fields); i += 2 {
+		values.Set(fields[i], fields[i+1])
+	}
+	code, answer := s.send(projectPost(values))
+	if code != status {
+		t.Fatalf("%v: got %d, want %d", fields, code, status)
+	}
+	_, list := s.send(httptest.NewRequest("GET", "/projects", nil))
+	return answer, list
+}
+
 func TestServiceBranch(t *testing.T) {
 	s := newSite(t, ip)
 	if _, err := s.db.Exec("INSERT INTO projects(name) VALUES ('Site')"); err != nil {
 		t.Fatal(err)
 	}
-	// save returns the answer to the form and the page after it.
-	save := func(status int, id, kind, source, branch string) (string, string) {
-		t.Helper()
-		code, answer := s.send(projectPost(url.Values{"action": {"service"}, "id": {id}, "project": {"1"}, "name": {"Web"}, "kind": {kind}, "source": {source}, "branch": {branch}}))
-		if code != status {
-			t.Fatalf("branch %q: got %d, want %d", branch, code, status)
-		}
-		_, page := s.send(httptest.NewRequest("GET", "/projects", nil))
-		return answer, page
-	}
-	const saved = `name="branch" value="release/1.2"`
-	_, page := save(303, "0", "git", "https://github.com/org/repo", "release/1.2")
-	wantText(t, page, saved, "https://github.com/org/repo, branch release/1.2")
+	const kind, source = "git", "https://github.com/org/repo"
+	_, list := saveService(t, s, 303, "0", "kind", kind, "source", source, "branch", "release/1.2")
+	wantText(t, list, source+", branch release/1.2")
 	// A branch cannot add a folder or an option to the address of the build.
-	answer, page := save(422, "1", "git", "https://github.com/org/repo", "main:../..")
+	answer, list := saveService(t, s, 422, "1", "kind", kind, "source", source, "branch", "main:../..")
 	wantText(t, answer, "Check the deployment source and branch")
-	wantText(t, page, saved)
-	if strings.Contains(answer+page, "main:") {
+	wantText(t, list, source+", branch release/1.2")
+	if strings.Contains(answer+list, "main:") {
 		t.Error("the page shows the refused branch")
 	}
 	// Another source has no branch: the form still sends the hidden field.
-	_, page = save(303, "1", "image", "nginx", "release/1.2")
-	if strings.Contains(page, "release/1.2") {
-		t.Errorf("an image has a branch:\n%s", page)
+	_, list = saveService(t, s, 303, "1", "branch", "release/1.2")
+	if strings.Contains(list, "release/1.2") {
+		t.Errorf("an image has a branch:\n%s", list)
 	}
+}
+
+func TestServiceLimits(t *testing.T) {
+	s := newSite(t, ip)
+	if _, err := s.db.Exec("INSERT INTO projects(name) VALUES ('Site')"); err != nil {
+		t.Fatal(err)
+	}
+	_, list := saveService(t, s, 303, "0", "cpus", "0.5", "memory", "256")
+	wantText(t, list, "max 0.5 CPU", "max 256 MB")
+	for _, bad := range [][2]string{{"cpus", "1e3"}, {"cpus", "-1"}, {"cpus", "0"}, {"memory", "5"}, {"memory", "64m"}, {"memory", "-64"}} {
+		answer, list := saveService(t, s, 422, "1", bad[0], bad[1])
+		wantText(t, answer, "Check variables, volumes, ports and limits")
+		wantText(t, list, "max 0.5 CPU", "max 256 MB")
+	}
+	// Blank fields remove the limits.
+	_, list = saveService(t, s, 303, "1")
+	if strings.Contains(list, "max 0.5 CPU") || strings.Contains(list, "max 256 MB") {
+		t.Errorf("the limits are still there:\n%s", list)
+	}
+}
+
+// The form is the same on every page that has it.
+func TestServiceFormShowsTheSavedSettings(t *testing.T) {
+	var form strings.Builder
+	if err := pages.ExecuteTemplate(&form, "service", catalog.Service{Kind: "git", Branch: "release/1.2", CPUs: "0.5", Memory: "256"}); err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, form.String(), `name="branch" value="release/1.2"`, `name="cpus" value="0.5"`, `name="memory" value="256"`)
 }

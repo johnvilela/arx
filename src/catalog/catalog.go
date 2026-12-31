@@ -22,13 +22,13 @@ type Project struct {
 }
 
 type Service struct {
-	ID, ProjectID, RunID                                   int64
-	Name, Kind, Source, Branch, Env, Volumes, Ports, State string
+	ID, ProjectID, RunID                                                 int64
+	Name, Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory, State string
 }
 
 // Spec returns what Docker needs to run the service, under its Docker ID.
 func (s Service) Spec() deploy.Spec {
-	return deploy.Spec{ID: s.RunID, Kind: s.Kind, Source: s.Source, Branch: s.Branch, Env: s.Env, Volumes: s.Volumes, Ports: s.Ports}
+	return deploy.Spec{ID: s.RunID, Kind: s.Kind, Source: s.Source, Branch: s.Branch, Env: s.Env, Volumes: s.Volumes, Ports: s.Ports, CPUs: s.CPUs, Memory: s.Memory}
 }
 
 // Errors wrapping ErrInvalid are safe to display without revealing user input.
@@ -80,7 +80,8 @@ func DeleteProject(ctx context.Context, db *sql.DB, id int64) error {
 func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT p.id,p.name,coalesce(s.id,0),coalesce(s.name,''),coalesce(s.kind,''),
-		       coalesce(s.source,''),coalesce(s.branch,''),coalesce(s.env_names,''),coalesce(s.volumes,''),coalesce(s.ports,''),coalesce(s.state,'')
+		       coalesce(s.source,''),coalesce(s.branch,''),coalesce(s.env_names,''),coalesce(s.volumes,''),coalesce(s.ports,''),
+		       coalesce(s.cpus,''),coalesce(s.memory,''),coalesce(s.state,'')
 		FROM projects p LEFT JOIN services s ON p.id=s.project_id ORDER BY p.name,s.name`)
 	if err != nil {
 		return nil, err
@@ -90,7 +91,7 @@ func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 	for rows.Next() {
 		var p Project
 		var s Service
-		if err := rows.Scan(&p.ID, &p.Name, &s.ID, &s.Name, &s.Kind, &s.Source, &s.Branch, &s.Env, &s.Volumes, &s.Ports, &s.State); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &s.ID, &s.Name, &s.Kind, &s.Source, &s.Branch, &s.Env, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State); err != nil {
 			return nil, err
 		}
 		if len(list) == 0 || list[len(list)-1].ID != p.ID {
@@ -124,12 +125,14 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	s.Env = lines(s.Env)
 	s.Volumes = lines(s.Volumes)
 	s.Ports = strings.TrimSpace(s.Ports)
+	s.CPUs = strings.TrimSpace(s.CPUs)
+	s.Memory = strings.TrimSpace(s.Memory)
 	replace := s.Env != ""
 	if s.Env == "-" {
 		s.Env = ""
 	}
-	if !deploy.ValidSettings(s.Env, s.Volumes, s.Ports) {
-		return 0, fmt.Errorf("%w. Check variables, volumes and ports.", ErrInvalid)
+	if !deploy.ValidSettings(s.Env, s.Volumes, s.Ports) || !deploy.ValidLimits(s.CPUs, s.Memory) {
+		return 0, fmt.Errorf("%w. Check variables, volumes, ports and limits.", ErrInvalid)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -138,12 +141,12 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	defer tx.Rollback()
 	if s.ID == 0 {
 		s.ID, err = result(tx.QueryRowContext(ctx, `
-			INSERT INTO services(project_id,name,kind,source,branch,volumes,ports)
-			VALUES (?,?,?,?,?,?,?) RETURNING id`, s.ProjectID, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports))
+			INSERT INTO services(project_id,name,kind,source,branch,volumes,ports,cpus,memory)
+			VALUES (?,?,?,?,?,?,?,?,?) RETURNING id`, s.ProjectID, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory))
 	} else {
 		_, err = result(tx.QueryRowContext(ctx, `
-			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,
-			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.ID, s.ProjectID))
+			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,cpus=?,memory=?,
+			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.ID, s.ProjectID))
 	}
 	if err == nil && replace {
 		err = saveEnv(ctx, tx, s)
@@ -168,8 +171,8 @@ func SetState(ctx context.Context, db *sql.DB, id int64, state string) error {
 func Get(ctx context.Context, db *sql.DB, id int64) (Service, error) {
 	s := Service{ID: id}
 	var data []byte
-	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,state FROM services WHERE id=?`, id).
-		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.State)
+	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state FROM services WHERE id=?`, id).
+		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Service{}, fmt.Errorf("%w. Service not found.", ErrInvalid)
 	}

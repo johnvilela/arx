@@ -62,6 +62,7 @@ const schema = `
 var migrations = []string{
 	schema,
 	"ALTER TABLE services ADD COLUMN branch TEXT NOT NULL DEFAULT ''",
+	"ALTER TABLE services ADD COLUMN cpus TEXT NOT NULL DEFAULT ''; ALTER TABLE services ADD COLUMN memory TEXT NOT NULL DEFAULT ''",
 }
 
 func migrate(db *sql.DB) error {

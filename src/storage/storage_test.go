@@ -126,9 +126,9 @@ func TestOpenUpgradesAnOldDatabase(t *testing.T) {
 		t.Errorf("the upgrade did not make the table: %v", err)
 	}
 	// Its services keep working: the settings of later versions are empty.
-	var branch string
-	if err := db.QueryRow("SELECT branch FROM services WHERE name='Web'").Scan(&branch); err != nil || branch != "" {
-		t.Errorf("branch = %q, %v", branch, err)
+	var settings string
+	if err := db.QueryRow("SELECT branch||cpus||memory FROM services WHERE name='Web'").Scan(&settings); err != nil || settings != "" {
+		t.Errorf("settings = %q, %v", settings, err)
 	}
 }
 

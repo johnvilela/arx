@@ -57,7 +57,7 @@ func main(){
 	}
 	docker("build", "-t", tag, dir)
 	defer docker("image", "rm", tag)
-	s := Spec{ID: id, Kind: "image", Source: tag, Env: "TOKEN=a$HOME=b", Volumes: "data:/data"}
+	s := Spec{ID: id, Kind: "image", Source: tag, Env: "TOKEN=a$HOME=b", Volumes: "data:/data", CPUs: "0.5", Memory: "64"}
 	up := func() {
 		t.Helper()
 		p, err := s.project()
@@ -96,6 +96,10 @@ func main(){
 	up()
 	if len(strings.Fields(list())) != 2 {
 		t.Fatal("missing containers")
+	}
+	// Docker has the limits on the main container only, with no swap past the memory.
+	if got := docker("inspect", "--format", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}", project+"-app-1", project+"-worker-1"); got != "500000000 67108864 67108864\n0 0 0" {
+		t.Errorf("limits = %q", got)
 	}
 
 	// Stop, start and restart act on the containers that are there. The check

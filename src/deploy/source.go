@@ -13,6 +13,7 @@ var (
 	image  = regexp.MustCompile(`^((docker\.io|ghcr\.io)/)?([a-z0-9][a-z0-9_-]*/)*[a-z0-9][a-z0-9_.-]*(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})?$`)
 	repo   = regexp.MustCompile(`^https://(github\.com|gitlab\.com)/[a-zA-Z0-9][a-zA-Z0-9_-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 	ref    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$`)
+	cores  = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.[0-9]{1,2})?$`)
 	name   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 	key    = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 	target = regexp.MustCompile(`^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$`)
@@ -95,4 +96,14 @@ func ValidSettings(env, volumes, ports string) bool {
 	host, _ := strconv.Atoi(h)
 	container, _ := strconv.Atoi(c)
 	return host >= 1024 && host <= 65535 && container >= 1 && container <= 65535 && strconv.Itoa(host)+":"+strconv.Itoa(container) == ports
+}
+
+// ValidLimits accepts plain numbers only: more than 0 and less than 1000
+// cores, and 6 MB, the minimum of Docker, to 1 TiB. Empty is no limit.
+func ValidLimits(cpus, memory string) bool {
+	if cpus != "" && (!cores.MatchString(cpus) || strings.Trim(cpus, "0.") == "") {
+		return false
+	}
+	mb, _ := strconv.Atoi(memory)
+	return memory == "" || mb >= 6 && mb <= 1<<20 && strconv.Itoa(mb) == memory
 }

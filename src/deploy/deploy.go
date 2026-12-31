@@ -18,8 +18,8 @@ import (
 // Spec identifies one Arx service. Its immutable database ID determines
 // project and volume names, so renaming the service preserves its data.
 type Spec struct {
-	ID                                        int64
-	Kind, Source, Branch, Env, Volumes, Ports string
+	ID                                                      int64
+	Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory string
 }
 
 type project struct {
@@ -37,11 +37,14 @@ type container struct {
 	Security    []string          `json:"security_opt"`
 	Restart     string            `json:"restart"`
 	Pids        int               `json:"pids_limit"`
+	CPUs        string            `json:"cpus,omitempty"`
+	Memory      string            `json:"mem_limit,omitempty"`
+	Swap        string            `json:"memswap_limit,omitempty"`
 }
 
 // Never interpolate environment values or share them with sidecars.
 func (s Spec) project() (project, error) {
-	if !Valid(s.Kind, s.Source) || !ValidBranch(s.Branch) || !ValidSettings(s.Env, s.Volumes, s.Ports) {
+	if !Valid(s.Kind, s.Source) || !ValidBranch(s.Branch) || !ValidSettings(s.Env, s.Volumes, s.Ports) || !ValidLimits(s.CPUs, s.Memory) {
 		return project{}, errors.New("invalid deployment settings")
 	}
 	app := "app"
@@ -63,7 +66,7 @@ func (s Spec) project() (project, error) {
 			}
 			p.Services[id] = container{Image: e}
 		}
-		if _, ok := entries[app]; !ok && (s.Env != "" || s.Volumes != "" || s.Ports != "") {
+		if _, ok := entries[app]; !ok && s.Env+s.Volumes+s.Ports+s.CPUs+s.Memory != "" {
 			return project{}, errors.New("name the main Compose service app to attach settings")
 		}
 	}
@@ -91,6 +94,12 @@ func (s Spec) project() (project, error) {
 			}
 			if s.Ports != "" {
 				c.Ports = []string{"127.0.0.1:" + s.Ports}
+			}
+			c.CPUs = s.CPUs
+			if s.Memory != "" {
+				// The same value for memory and swap together: no swap past the limit.
+				c.Memory = s.Memory + "m"
+				c.Swap = c.Memory
 			}
 		}
 		p.Services[id] = c

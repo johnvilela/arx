@@ -17,7 +17,7 @@ func TestProject(t *testing.T) {
 		{"compose", stack, "app"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			s := Spec{ID: 12, Kind: tc.kind, Source: tc.source, Env: "KEY=abc$HOME=ok", Volumes: "data:/data", Ports: "8080:80"}
+			s := Spec{ID: 12, Kind: tc.kind, Source: tc.source, Env: "KEY=abc$HOME=ok", Volumes: "data:/data", Ports: "8080:80", CPUs: "0.5", Memory: "64"}
 			project, err := s.project()
 			if err != nil {
 				t.Fatal(err)
@@ -29,7 +29,11 @@ func TestProject(t *testing.T) {
 			if _, ok := project.Volumes["data"]; !ok {
 				t.Error("missing volume")
 			}
-			if cache := project.Services["cache"]; len(cache.Environment) != 0 || len(cache.Ports) != 0 || len(cache.Volumes) != 0 {
+			// The same value for memory and swap together: no swap past the limit.
+			if app.CPUs != "0.5" || app.Memory != "64m" || app.Swap != "64m" {
+				t.Errorf("limits = %q, %q, %q", app.CPUs, app.Memory, app.Swap)
+			}
+			if cache := project.Services["cache"]; len(cache.Environment) != 0 || len(cache.Ports) != 0 || len(cache.Volumes) != 0 || cache.CPUs+cache.Memory+cache.Swap != "" {
 				t.Error("settings leaked to sidecar")
 			}
 			if tc.kind == "git" && app.Build != tc.source+".git" {
@@ -64,6 +68,10 @@ func TestInvalidDeployment(t *testing.T) {
 		{ID: 1, Kind: "git", Source: "https://github.com/example/demo", Branch: "main:../.."},
 		{ID: 1, Kind: "image", Source: "nginx", Branch: "a#b"},
 		{ID: 1, Kind: "compose", Source: strings.Replace(stack, "app:", "web:", 1), Env: "KEY=abc"},
+		{ID: 1, Kind: "compose", Source: strings.Replace(stack, "app:", "web:", 1), CPUs: "1"},
+		{ID: 1, Kind: "compose", Source: strings.Replace(stack, "app:", "web:", 1), Memory: "64"},
+		{ID: 1, Kind: "image", Source: "nginx", CPUs: "1e3"},
+		{ID: 1, Kind: "image", Source: "nginx", Memory: "5"},
 	} {
 		if _, err := s.project(); err == nil {
 			t.Fatal("invalid deployment accepted")

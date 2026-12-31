@@ -50,6 +50,7 @@
           <div class="row">
             <h3>{{.Name}}</h3>
             <span>{{if eq .Kind "compose"}}Compose{{else}}{{.Source}}{{end}}{{with .Branch}}, branch {{.}}{{end}}</span>
+            {{with .CPUs}}<span>max {{.}} CPU</span>{{end}}{{with .Memory}}<span>max {{.}} MB</span>{{end}}
             {{with .Ports}}<code>127.0.0.1:{{.}}</code>{{end}}
             <span class="state {{if eq .State "Deployed"}}good{{else if eq .State "Failed"}}bad{{else if ne .State "Draft"}}wait{{end}}">{{.State}}</span>
             <form method="post" class="launch">
@@ -116,6 +117,9 @@
     <p>One name:/path per line. No host paths.</p>
     <label>Local TCP port<input name="ports" placeholder="8081:80" value="{{.Ports}}"></label>
     <p>Optional host:container. Host ports start at 1024 and listen on localhost.</p>
+    <label>CPU limit<input name="cpus" value="{{.CPUs}}" inputmode="decimal" placeholder="0.5"></label>
+    <label>Memory limit in MB<input name="memory" value="{{.Memory}}" inputmode="numeric" placeholder="256"></label>
+    <p>Optional. Cores such as 0.5 or 2, and 6 MB or more. Blank means no limit.</p>
   </div>
   <button class="primary" name="action" value="service">Save service</button>
   <p>Deploy separately to apply changes.</p>

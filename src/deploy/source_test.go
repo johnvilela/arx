@@ -75,3 +75,23 @@ func TestBranch(t *testing.T) {
 		}
 	}
 }
+
+func TestLimits(t *testing.T) {
+	for _, limit := range [][2]string{{}, {"0.5", "256"}, {"2", "6"}, {"0.01", "1048576"}, {"999.99", ""}, {"1.50", "64"}, {"", "512"}} {
+		if !ValidLimits(limit[0], limit[1]) {
+			t.Errorf("rejected %q", limit)
+		}
+	}
+	for i, bad := range [][]string{
+		{"0", "0.0", "0.00", "0.001", "1000", "-1", "-0.5", "+1", "1e3", "1E-2", "0x1", "0x1p-2", "1,5", " 1", "1 ", "1\n", "1.", ".5", "01", "1.5.2", "1_0", "NaN", "Inf", "two", "١", "$CPUS"},
+		{"0", "5", "-64", "+64", "064", "64.0", "64m", "64MB", "1e3", "0x40", "1048577", "9223372036854775808", " 64", "64\n", "6_4", "many", "٦٤", "$MB"},
+	} {
+		for _, value := range bad {
+			var limit [2]string
+			limit[i] = value
+			if ValidLimits(limit[0], limit[1]) {
+				t.Errorf("accepted field %d %q", i, value)
+			}
+		}
+	}
+}

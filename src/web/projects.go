@@ -75,6 +75,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, socket st
 			ID: id, ProjectID: project, Name: field("name"),
 			Kind: field("kind"), Source: field("source"), Branch: field("branch"),
 			Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
+			CPUs: field("cpus"), Memory: field("memory"),
 		})
 	case "deploy", "delete-service":
 		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(11 * time.Minute))
