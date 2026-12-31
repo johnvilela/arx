@@ -378,6 +378,36 @@ func TestCancelStopsAJob(t *testing.T) {
 	}
 }
 
+// No worker tells the page of a job that waits: the cancel must do it.
+func TestCancelEndsThePageOfAJobThatWaits(t *testing.T) {
+	s := shop(t)
+	page := s.deploy(t)
+	// A job has no output before it starts. This line tells the test that
+	// the page read the job and now waits for news of it.
+	if err := os.MkdirAll(filepath.Join(s.logs, "1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.logs, "1", "1.log"), []byte("started\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, res, top := s.visit(t, page)
+	wantText(t, top, "Queued. The output comes while the job runs.")
+	if code, place := s.redirect(form(page + "/cancel")); code != http.StatusSeeOther || place != page {
+		t.Fatalf("cancel = %d %s, want a redirect to %s", code, place, page)
+	}
+	rest := make(chan string, 1)
+	go func() {
+		text, _ := io.ReadAll(res.Body)
+		rest <- string(text)
+	}()
+	select {
+	case text := <-rest:
+		wantText(t, text, `">Canceled`, "</html>")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the page of the canceled job continues")
+	}
+}
+
 // The form of the settings has no address: the browser sends it to the page
 // that shows it.
 func TestServicePageSavesTheSettings(t *testing.T) {
