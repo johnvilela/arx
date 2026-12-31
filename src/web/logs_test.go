@@ -161,46 +161,48 @@ func TestLogsPageStopsDockerWhenTheVisitorTakesNoText(t *testing.T) {
 	}
 }
 
+// follow opens the page of the logs on a real server and returns the answer
+// and the page until the text. It looks at the status first: a page that
+// follows has no end, and a test that waits for one leaves its Docker behind
+// when its time is over.
+func (s *site) follow(t *testing.T, server *httptest.Server, status int, until string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/services/1/logs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(s.cookie)
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	if res.StatusCode != status {
+		t.Fatalf("status = %d, want %d", res.StatusCode, status)
+	}
+	page := ""
+	for buffer := make([]byte, 4096); !strings.Contains(page, until); {
+		n, err := res.Body.Read(buffer)
+		page += string(buffer[:n])
+		if err != nil && !strings.Contains(page, until) {
+			t.Fatalf("the page ended before %q: %v\n%s", until, err, page)
+		}
+	}
+	return res, page
+}
+
 // Each follower costs the server two processes of Docker.
 func TestLogsPageHasTwoFollowersAtMost(t *testing.T) {
 	s := logsShop(t)
 	open := waitingDocker(t)
 	server := httptest.NewServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
 	t.Cleanup(server.Close)
-	// get returns the answer and the page until the text. It looks at the
-	// status first: a page that follows has no end, and a test that waits
-	// for one leaves its Docker behind when its time is over.
-	get := func(status int, until string) (*http.Response, string) {
-		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/services/1/logs", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.AddCookie(s.cookie)
-		res, err := server.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { res.Body.Close() })
-		if res.StatusCode != status {
-			t.Fatalf("status = %d, want %d", res.StatusCode, status)
-		}
-		page := ""
-		for buffer := make([]byte, 4096); !strings.Contains(page, until); {
-			n, err := res.Body.Read(buffer)
-			page += string(buffer[:n])
-			if err != nil && !strings.Contains(page, until) {
-				t.Fatalf("the page ended before %q: %v\n%s", until, err, page)
-			}
-		}
-		return res, page
-	}
 	var followers []*http.Response
 	for range 2 {
-		res, _ := get(200, "started\n")
+		res, _ := s.follow(t, server, 200, "started\n")
 		followers = append(followers, res)
 	}
-	_, page := get(http.StatusTooManyRequests, "</html>")
+	_, page := s.follow(t, server, http.StatusTooManyRequests, "</html>")
 	wantText(t, page, "<title>Logs of Web · arx</title>", "Two pages already follow logs. Close one of them, then open this page again.", `href="/services/1"`)
 	if strings.Contains(page, "<pre>") || strings.Contains(page, "started") {
 		t.Errorf("the third follower has logs:\n%s", page)
@@ -217,10 +219,53 @@ func TestLogsPageHasTwoFollowersAtMost(t *testing.T) {
 		wantText(t, string(rest), "finished\n</pre>", "The containers stopped.", "</html>")
 	}
 	for range 3 {
-		if _, page := get(200, "</html>"); !strings.Contains(page, "finished\n</pre>") {
+		if _, page := s.follow(t, server, 200, "</html>"); !strings.Contains(page, "finished\n</pre>") {
 			t.Errorf("after the end of the followers, the page has no logs:\n%s", page)
 		}
 	}
+}
+
+// A container that runs and says nothing gives arx no text to send, so the
+// time that a visitor has to take the text never starts. Such pages must not
+// keep the followers for ever: a page of logs has its own time.
+func TestLogsPageEndsAfterItsTime(t *testing.T) {
+	s := logsShop(t)
+	logsTime = time.Second
+	t.Cleanup(func() { logsTime = 30 * time.Minute })
+	started := filepath.Join(t.TempDir(), "pids")
+	fakeDocker(t, "echo $$ >> "+started+"; echo started; exec sleep 60")
+	server := httptest.NewServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
+	t.Cleanup(server.Close)
+	var followers []*http.Response
+	for range 2 {
+		res, _ := s.follow(t, server, 200, "started\n")
+		followers = append(followers, res)
+	}
+	// The visitors stay and take all the text that comes.
+	for _, res := range followers {
+		rest := make(chan string, 1)
+		go func() {
+			page, _ := io.ReadAll(res.Body)
+			rest <- string(page)
+		}()
+		select {
+		case page := <-rest:
+			wantText(t, page, "</pre>", `<p class="result">arx ends a page of logs after 30 minutes. Open it again to go on.</p>`, "</html>")
+		case <-time.After(10 * time.Second):
+			t.Fatal("the page of a container that says nothing has no end")
+		}
+	}
+	pids, err := os.ReadFile(started)
+	if err != nil || strings.Count(string(pids), "\n") != 2 {
+		t.Fatalf("Docker started %q, %v, want two times", pids, err)
+	}
+	for _, text := range strings.Fields(string(pids)) {
+		if pid, err := strconv.Atoi(text); err != nil || syscall.Kill(pid, 0) == nil {
+			t.Errorf("the Docker %s runs after the end of its page: %v", text, err)
+		}
+	}
+	// The next visitor gets the logs.
+	s.follow(t, server, 200, "started\n")
 }
 
 // An open page of logs does not delay the stop of arx, and Docker stops too.

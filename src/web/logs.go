@@ -3,7 +3,9 @@ package web
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
+	"time"
 
 	"arx/src/deploy"
 )
@@ -13,6 +15,12 @@ type logsPage struct {
 	servicePage
 	End string // Why the page has no logs, or no more logs.
 }
+
+// logsTime is the longest time of one page of logs. A container that runs
+// and says nothing gives arx no text to send, so the patience with a visitor
+// never ends such a page: without this time, two of them keep all the
+// followers. It is not a time without text: a quiet service is normal.
+var logsTime = 30 * time.Minute
 
 // registerLogs adds the page with the logs of the containers of a service.
 // The followers end when the context stopping ends.
@@ -43,7 +51,7 @@ func registerLogs(mux *http.ServeMux, db *sql.DB, socket string, stopping contex
 			pages.ExecuteTemplate(w, "logs-top", page)
 			return
 		}
-		ctx, cancel := context.WithCancel(r.Context())
+		ctx, cancel := context.WithTimeout(r.Context(), logsTime)
 		defer cancel()
 		defer context.AfterFunc(stopping, cancel)()
 		pages.ExecuteTemplate(w, "logs-top", page)
@@ -54,6 +62,8 @@ func registerLogs(mux *http.ServeMux, db *sql.DB, socket string, stopping contex
 			return answer.Flush()
 		}})
 		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			page.End = "arx ends a page of logs after 30 minutes. Open it again to go on."
 		case ctx.Err() != nil:
 			return // The visitor went away or arx stops: Docker did not fail.
 		case err != nil:
