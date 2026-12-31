@@ -102,6 +102,11 @@ func TestAddKeepsOneWaitingJobPerAction(t *testing.T) {
 func TestAddRefusesWhatCannotRun(t *testing.T) {
 	r, web := start(t)
 	ctx := t.Context()
+	// A draft takes only a deployment: with a deployed service, the list of
+	// the actions is all that refuses. The worker has no function for others.
+	if err := catalog.SetState(ctx, r.db, web, "Deployed"); err != nil {
+		t.Fatal(err)
+	}
 	for _, action := range []string{"", "Deploy", "down", "deploy; rm -rf /"} {
 		if _, err := r.Add(ctx, web, action, "manual", ""); !errors.Is(err, catalog.ErrInvalid) {
 			t.Errorf("action %q: %v, want a refusal", action, err)

@@ -186,6 +186,11 @@ func TestDeployAddsAJob(t *testing.T) {
 	if err != nil || len(jobs) != 1 || jobs[0].Action != "deploy" || jobs[0].Trigger != "manual" || jobs[0].State != "Queued" {
 		t.Errorf("jobs = %+v, %v, want one deployment that waits", jobs, err)
 	}
+	// A draft takes only a deployment: with a deployed service, the list of
+	// the actions is all that refuses an unknown one.
+	if _, err := s.db.Exec("UPDATE services SET state='Deployed'"); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		path, action string
 		status       int
