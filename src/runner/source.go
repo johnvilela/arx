@@ -20,7 +20,6 @@ func sourceToken(ctx context.Context, db *sql.DB, source string) (token string, 
 	if !onGitHub {
 		return "", nil
 	}
-	name = strings.TrimSuffix(name, ".git")
 	// Not connected: the App has the number 0.
 	var app int64
 	var slug, key string

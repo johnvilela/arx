@@ -174,7 +174,8 @@ func TestRunGivesTheTokenOnlyToGitHub(t *testing.T) {
 // The App is not installed on every repository: a public one builds without
 // a token. When the build fails, the output tells the admin what to do.
 func TestRunBuildsWithoutATokenWhenTheAppCannotReadTheRepository(t *testing.T) {
-	const advice = "The GitHub App of arx cannot read acme/other. Open the App on GitHub and choose this repository: https://github.com/apps/arx-test/installations/new\n"
+	// The name is as in the source of the service.
+	const advice = "The GitHub App of arx cannot read acme/other.git. Open the App on GitHub and choose this repository: https://github.com/apps/arx-test/installations/new\n"
 	for script, want := range map[string]string{"": "Done", "echo no access; exit 1": "Failed"} {
 		r, web := start(t)
 		asked := connect(t, r)
