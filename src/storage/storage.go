@@ -136,8 +136,10 @@ func Open(path string) (*sql.DB, error) {
 		return nil, err
 	}
 
+	// secure_delete writes zeros over deleted data: a deleted secret does not
+	// stay in a free part of the file.
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err == nil {
 		// Before the first write: SQLite copies the permissions then.

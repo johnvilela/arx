@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,8 @@ func TestOpenSetsPragmas(t *testing.T) {
 		"journal_mode": "wal",
 		"foreign_keys": "1",
 		"busy_timeout": "5000",
+		// A connection that forgets this leaves deleted secrets in the file.
+		"secure_delete": "1",
 	} {
 		var got string
 		if err := db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil {
@@ -97,6 +100,43 @@ func TestOpenClosesTheConnectionsAtRest(t *testing.T) {
 			if got := info.Mode().Perm(); got != 0o600 {
 				t.Errorf("permissions of arx.db%s = %o, want 600", suffix, got)
 			}
+		}
+	})
+}
+
+// A deleted secret must not stay in the files, where a backup takes it: the
+// key of a GitHub App that the admin disconnected, for example.
+func TestOpenOverwritesDeletedData(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "arx.db")
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		// More than one page: SQLite frees the pages of a long value.
+		secret := strings.Repeat("deleted secret ", 600)
+		if _, err := db.Exec("INSERT INTO secrets (name, value) VALUES ('old', ?), ('new', ?)", []byte(secret), []byte("secret that stays")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("DELETE FROM secrets WHERE name = 'old'"); err != nil {
+			t.Fatal(err)
+		}
+		// At rest the connections close. SQLite then moves the changes to the
+		// database and deletes the WAL file, which has the old pages.
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(data, []byte("secret that stays")) {
+			t.Error("the database does not have the secret that stays")
+		}
+		wal, _ := os.ReadFile(path + "-wal")
+		if bytes.Contains(append(data, wal...), []byte("deleted secret")) {
+			t.Error("the files still have the deleted secret")
 		}
 	})
 }
