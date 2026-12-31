@@ -39,6 +39,10 @@ func sourceToken(ctx context.Context, db *sql.DB, source string) (token string, 
 	if err == github.ErrNoAccess {
 		return "", fmt.Errorf("The GitHub App of arx cannot read %s. Open the App on GitHub and choose this repository: https://github.com/apps/%s/installations/new", name, slug)
 	}
+	if errors.Is(err, github.ErrRefused) {
+		// The admin has no token to change: the App signs with its key.
+		return "", errors.New("GitHub refused the key of the App. When the App is no longer on GitHub, disconnect it on the home page of arx.")
+	}
 	if err != nil {
 		return "", fmt.Errorf("The GitHub App of arx got no token for %s: %w", name, err)
 	}

@@ -210,6 +210,15 @@ func TestRunTellsWhyItHasNoToken(t *testing.T) {
 			t.Cleanup(server.Close)
 			github.API = server.URL
 		}, "exit status 1\nThe GitHub App of arx got no token for acme/shop: GitHub answered with the status 500\n"},
+		// The admin has no token: the App has a key, and GitHub refuses it
+		// when the App is gone.
+		"GitHub refuses the key": {func(t *testing.T, r *Runner) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				http.Error(w, "the secret answer of GitHub", http.StatusUnauthorized)
+			}))
+			t.Cleanup(server.Close)
+			github.API = server.URL
+		}, "exit status 1\nGitHub refused the key of the App. When the App is no longer on GitHub, disconnect it on the home page of arx.\n"},
 		"no settings": {func(t *testing.T, r *Runner) {
 			if _, err := r.db.Exec("DROP TABLE settings"); err != nil {
 				t.Fatal(err)
@@ -242,7 +251,7 @@ func TestRunTellsWhyItHasNoToken(t *testing.T) {
 		if job.State != "Failed" || got != "" || !strings.Contains(output, `"build":"https://github.com/acme/shop.git"`) {
 			t.Errorf("%s: job = %+v, Git ran: %t, want a failed build by Docker:\n%s", name, job, got != "", output)
 		}
-		if !strings.HasSuffix(output, tc.want) || name != "no App" && !strings.Contains(output, "exit status 1\nThe GitHub App of arx got no token for acme/shop: ") || strings.Contains(output, "secret answer") || strings.Contains(output, "PRIVATE KEY") {
+		if !strings.HasSuffix(output, tc.want) || name == "no key" && !strings.Contains(output, "exit status 1\nThe GitHub App of arx got no token for acme/shop: ") || strings.Contains(output, "secret answer") || strings.Contains(output, "PRIVATE KEY") || strings.Contains(output, "refused the token") {
 			t.Errorf("%s: the output must end with %q:\n%s", name, tc.want, output)
 		}
 		if len(*asked) != 0 {
