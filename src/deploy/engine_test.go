@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Build a local scratch image. The test never pulls an external app or sends
@@ -38,6 +39,7 @@ func TestEngine(t *testing.T) {
 		"main.go": `package main
 import ("os";"time";"os/signal";"syscall")
 func main(){
+ println("hello from the app")
  if os.Getenv("TOKEN")=="a$HOME=b" {os.WriteFile("/data/probe",[]byte("ok"),0600)}
  done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);select{case <-done:case <-time.After(time.Hour):}
 }`,
@@ -95,11 +97,69 @@ func main(){
 	if len(strings.Fields(list())) != 2 {
 		t.Fatal("missing containers")
 	}
+
+	// Stop, start and restart act on the containers that are there. The check
+	// of the data that follows proves that the volume survives the three.
+	running := func() int {
+		return len(strings.Fields(docker("ps", "-q", "--filter", "label=com.docker.compose.project="+project)))
+	}
+	started := func() string {
+		return docker(append([]string{"inspect", "--format", "{{.State.StartedAt}}"}, strings.Fields(list())...)...)
+	}
+	control := func(action string) {
+		t.Helper()
+		var out strings.Builder
+		if err := Control(t.Context(), socket, id, action, &out); err != nil {
+			t.Fatalf("%s: %v: %s", action, err, &out)
+		}
+	}
+	control("stop")
+	if running() != 0 || len(strings.Fields(list())) != 2 {
+		t.Fatal("stop: the containers still run or are gone")
+	}
+	control("start")
+	if running() != 2 {
+		t.Fatal("start: the containers do not run")
+	}
+	before := started()
+	control("restart")
+	for _, at := range strings.Fields(started()) {
+		if strings.Contains(before, at) {
+			t.Fatal("restart: a container kept its start time")
+		}
+	}
+	if running() != 2 {
+		t.Fatal("restart: the containers do not run")
+	}
 	app := docker("ps", "-q", "--filter", "label=com.docker.compose.project="+project, "--filter", "label=com.docker.compose.service=app")
 	dest := filepath.Join(t.TempDir(), "probe")
 	docker("cp", app+":/data/probe", dest)
 	if data, err := os.ReadFile(dest); err != nil || string(data) != "ok" {
 		t.Fatal("data lost")
+	}
+
+	// A line of the app arrives. The end of the context stops Docker soon,
+	// with the Compose plugin that it started.
+	logs, stop := follow(t, socket, id)
+	for {
+		line, err := logs.ReadString('\n')
+		if err != nil {
+			t.Fatal("logs ended without the line of the app: ", err)
+		}
+		if strings.Contains(line, "hello from the app") {
+			break
+		}
+	}
+	canceled := time.Now()
+	stop()
+	if time.Since(canceled) > time.Second {
+		t.Error("the logs were slow to stop")
+	}
+	commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, command := range commands {
+		if data, _ := os.ReadFile(command); strings.Contains(string(data), project) {
+			t.Errorf("the logs left a process: %q", data)
+		}
 	}
 
 	// Serve a known, harmless Git repository over loopback to BuildKit.
