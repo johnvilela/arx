@@ -85,6 +85,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	// The routes for everybody. All others need a session.
 	mux := http.NewServeMux()
 	mux.Handle("/", requireSession(sessions, private))
+	registerGitHub(private, mux, db, dashboard)
 	for _, name := range assets {
 		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			serveFile(w, r, name, r.FormValue("v") == version)

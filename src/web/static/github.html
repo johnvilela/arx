@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    {{template "head"}}
+    <title>GitHub App · arx</title>
+  </head>
+  <body>
+    {{template "header"}}
+    <main class="projects service">
+      <div class="title">
+        <h1><span>~/</span>github</h1>
+      </div>
+      <section class="panel" aria-labelledby="app">
+        <h2 id="app">Connect a GitHub App</h2>
+        {{if .App}}
+        <p>arx is connected to the GitHub App <strong>{{.App}}</strong>. To connect another App, disconnect this one on the <a href="/">home page</a> first.</p>
+        {{else if .Trouble}}
+        <p class="problem" role="alert">{{.Trouble}}</p>
+        {{with .Delete}}<p><a href="{{.}}">Open the App on GitHub</a></p>{{end}}
+        <a href="/github">Start the connection again</a>
+        {{else if .Manifest}}
+        <p>The App lets arx read the code of the repositories that you choose, also the private ones, and GitHub tells arx about each push to them. The App can change nothing.</p>
+        <ol>
+          <li>Choose <strong>Create the App on GitHub</strong>. GitHub shows the name of the App: confirm it there.</li>
+          <li>GitHub sends you back to arx. arx keeps the key of the App, encrypted.</li>
+          <li>On the home page, choose the repositories that the App can read.</li>
+        </ol>
+        <form action="/github">
+          <label for="org">Organization</label>
+          <p id="org-help">Leave it empty for the repositories of your own account. For the repositories of an organization, write its name: the App must belong to it.</p>
+          {{with .Problem}}<p id="org-problem" class="problem" role="alert">{{.}}</p>{{end}}
+          <div class="row">
+            <input id="org" name="org" value="{{.Org}}" placeholder="my-company" maxlength="39" autocomplete="off" autocapitalize="none" spellcheck="false" {{if .Problem}}aria-invalid="true" aria-describedby="org-problem org-help"{{else}}aria-describedby="org-help"{{end}}>
+            <button>Use</button>
+          </div>
+        </form>
+        <p>The App will belong to {{with .Owner}}the organization <strong>{{.}}</strong>{{else}}your own account{{end}}.</p>
+        <form method="post" action="{{.Action}}">
+          <input type="hidden" name="manifest" value="{{.Manifest}}">
+          <button class="primary">Create the App on GitHub</button>
+        </form>
+        {{else}}
+        <p class="problem">arx has no public HTTPS address. GitHub needs one: it sends you back to arx at the end, and it tells arx about each push.</p>
+        <p>Add a domain on the <a href="/">home page</a>, or install arx on a server with a public IP address.</p>
+        {{end}}
+      </section>
+      <a href="/">Back to the server</a>
+    </main>
+  </body>
+</html>

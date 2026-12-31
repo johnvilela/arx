@@ -174,9 +174,7 @@ func TestGitHubFormIsProtected(t *testing.T) {
 		t.Errorf("a broken form = %d, want 400", code)
 	}
 	// An address stays in logs and in the history of the browser.
-	if code, _ := s.send(httptest.NewRequest("GET", "/github?token="+githubToken, nil)); code != http.StatusMethodNotAllowed {
-		t.Errorf("GET = %d, want 405", code)
-	}
+	s.send(httptest.NewRequest("GET", "/github?token="+githubToken, nil))
 	s.send(httptest.NewRequest("POST", "/github?token="+githubToken, nil))
 	for _, cookie := range []string{"", "arx_session=x"} {
 		req := githubRequest(githubToken)

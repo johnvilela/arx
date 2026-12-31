@@ -115,7 +115,14 @@ func TestEveryPageNeedsASessionUnlessItIsPublic(t *testing.T) {
 			t.Errorf("POST %s = %d, want 404 for a webhook that is not there", path, rec.Code)
 		}
 	}
+	// GitHub sends the browser back to /github/callback from another site,
+	// without the session cookie: this page only sends the browser on.
+	if rec := request(db, "GET", "/github/callback?code=x&state="+strings.Repeat("A", 26)); rec.Code != http.StatusOK {
+		t.Errorf("GET /github/callback = %d, want 200", rec.Code)
+	}
 	for _, target := range []string{"GET /", "POST /", "POST /logout", "GET /missing", "DELETE /login", "GET /login/x", "POST /domain",
+		"GET /github", "GET /github/connect", "GET /github/connect?code=x&state=y", "POST /github/callback", "GET /github/callback/x", "GET /github/callback/",
+		"POST /github/hook", "POST /github/disconnect",
 		"GET /hooks/1", "POST /hooks", "POST /hooks/", "POST /hooks/1/x", "GET /hooks/github", "POST /hooks/github/", "POST /hooks/github/x"} {
 		method, path, _ := strings.Cut(target, " ")
 		for _, cookie := range []string{"", "arx_session=", "arx_session=x"} {

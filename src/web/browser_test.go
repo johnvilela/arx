@@ -3,13 +3,29 @@
 package web
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
+
+// chromium returns the path of the browser.
+func chromium(t *testing.T) string {
+	t.Helper()
+	for _, name := range []string{"chromium", "google-chrome", "chromium-browser"} {
+		if path, err := exec.LookPath(name); err == nil {
+			return path
+		}
+	}
+	t.Fatal("install Chromium or Google Chrome")
+	return ""
+}
 
 // browse opens the home page in a real browser. It returns the page after
 // some seconds, when script ran and the page refreshed itself. The function
@@ -20,17 +36,7 @@ func browse(t *testing.T, s *site, script string, change func(w http.ResponseWri
 
 func browseAt(t *testing.T, s *site, script string, change func(http.ResponseWriter) bool, path string) string {
 	t.Helper()
-	browser := ""
-	for _, name := range []string{"chromium", "google-chrome", "chromium-browser"} {
-		if path, err := exec.LookPath(name); err == nil {
-			browser = path
-			break
-		}
-	}
-	if browser == "" {
-		t.Fatal("install Chromium or Google Chrome")
-	}
-
+	browser := chromium(t)
 	first := true
 	arx := NewServer(s.db, s.proxy, s.socket, s.jobs).Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -270,4 +276,102 @@ func TestLogsPageInABrowser(t *testing.T) {
  document.title=[end,document.querySelector(".live").checkVisibility(),...`+widths+`].join();
  });`, func(http.ResponseWriter) bool { return false }, "/services/1/logs")
 	wantText(t, page, "<title>true,false,true,true,true</title>", "the last line", "The containers stopped.")
+}
+
+func TestGitHubAppPageInABrowser(t *testing.T) {
+	s := newSite(t, ip)
+	page := browseAt(t, s, `addEventListener("load",()=>{document.title=`+widths+`.join();});`, func(http.ResponseWriter) bool { return false }, "/github")
+	wantText(t, page, "<title>true,true,true</title>", `name="manifest"`, "Create the App on GitHub")
+}
+
+// GitHub sends the browser back to arx from another site. A real browser
+// then keeps the session cookie for itself, and sends it again when the page
+// of arx sends the browser on.
+func TestGitHubAppPageConnectsFromAnotherSite(t *testing.T) {
+	fakeAPI(t)
+	s := newSite(t, ip)
+	arx := NewServer(s.db, s.proxy, s.socket, s.jobs).Handler
+	var mu sync.Mutex
+	cookies := map[string]string{} // The cookies that arx got with each path.
+	end := make(chan string, 1)    // The home page, at the end.
+	done := end
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start": // The login: the browser gets the cookie as arx sends it.
+			setSession(w, s.cookie.Value, 3600)
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, `<meta http-equiv="refresh" content="0; url=/github">`)
+			return
+		case "/test.js": // The admin chooses the button.
+			w.Header().Set("Content-Type", "text/javascript")
+			io.WriteString(w, `addEventListener("load", () => document.querySelector("[name=manifest] + button").click());`)
+			return
+		}
+		rec := httptest.NewRecorder()
+		arx.ServeHTTP(rec, r)
+		body := rec.Body.String()
+		mu.Lock()
+		cookies[r.URL.Path] = r.Header.Get("Cookie")
+		if r.URL.Path == "/" && end != nil {
+			end <- body
+			end = nil
+		}
+		mu.Unlock()
+		if r.URL.Path == "/github" {
+			body = strings.Replace(body, "</body>", `<script src="/test.js"></script></body>`, 1)
+		}
+		for name, values := range rec.Header() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(rec.Code)
+		io.WriteString(w, body)
+	}))
+	defer server.Close()
+	// For a browser, "localhost" is another site than "127.0.0.1".
+	var manifest string
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" { // The icon of the site.
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		manifest = r.PostFormValue("manifest")
+		mu.Unlock()
+		// The admin confirms the name of the App, and GitHub sends the browser back.
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<meta http-equiv="refresh" content="0; url=`+server.URL+`/github/callback?code=good-code&amp;state=`+url.QueryEscape(r.URL.Query().Get("state"))+`">`)
+	}))
+	defer hub.Close()
+	old := gitHub
+	gitHub = strings.Replace(hub.URL, "127.0.0.1", "localhost", 1)
+	defer func() { gitHub = old }()
+
+	// The browser goes from page to page as long as it needs: the test stops
+	// it at the home page.
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	var problems strings.Builder
+	cmd := exec.CommandContext(ctx, chromium(t), "--headless=new", "--user-data-dir="+t.TempDir(), "--enable-logging=stderr", server.URL+"/start")
+	cmd.Stderr = &problems
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	page := ""
+	select {
+	case page = <-done:
+	case <-ctx.Done():
+	}
+	stop()
+	cmd.Wait()
+	if strings.Contains(problems.String(), "Content Security Policy") {
+		t.Errorf("the browser has a problem:\n%s", &problems)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	session := sessionCookie + "=" + s.cookie.Value
+	if cookies["/github"] != session || cookies["/github/callback"] != "" || cookies["/github/connect"] != session || !strings.Contains(manifest, `"default_events":["push"]`) {
+		t.Errorf("the cookies that the browser sent: %q, the manifest: %s", cookies, manifest)
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+	wantText(t, page, "Docker Engine")
 }
