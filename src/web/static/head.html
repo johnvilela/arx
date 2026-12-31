@@ -18,3 +18,6 @@
 admin or for the jobs before them. The value does not tell if a deletion runs:
 the page of the service does. */}}
 {{define "state"}}<span class="state {{if eq . "Deployed" "Done"}}good{{else if eq . "Failed"}}bad{{else if eq . "Deploying" "Running"}}wait{{else if not (eq . "Draft" "Stopped" "Canceled")}}pending{{end}}">{{.}}</span>{{end}}
+
+{{/* The dot is the address of the page: a form that arx refused shows the page at the address of the form. */}}
+{{define "lost"}}<p id="lost" class="problem" data-from="{{.}}" role="alert" hidden>arx does not answer. Values may be out of date. Reconnecting…</p>{{end}}

@@ -41,7 +41,7 @@ sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin
 
 ## Projects and services
 
-Open **Projects**, create a project and choose **New service**. Save the settings: arx opens the page of the new service. Later, choose the name of a service in the list to open its page. Each service has its own page with its state, its history, its webhook, its settings and its deletion. The status shows the result of the last deployment, stop or start, or a saved edit awaiting deployment (Changed), not a live container health check.
+Open **Projects**, create a project and choose **New service**. Save the settings: arx opens the page of the new service. Later, choose the name of a service in the list to open its page. Each service has its own page with its state, its history, its webhook, its settings and its deletion. The state shows the result of the last deployment, stop or start, or a saved edit that waits for a deployment (Changed). Next to it, the page shows what Docker says about each container at this moment: see [Monitoring](#monitoring).
 
 **Deploy** adds a job to a queue. Arx runs the jobs in the background, one at a time, in the order of arrival. A second click while a deployment waits adds no second job. The page of a job shows the output of Docker while the job runs, also without JavaScript. You can close the page: the job continues. **Cancel** stops a job that waits, or a deployment that runs. The button is on the page of the job, and on the page of the service. A start, a stop or a restart that already runs has no button: Docker ends it. A job that runs when arx stops fails, and the last line of its output says so: deploy again. A job that waits runs when arx starts again.
 
@@ -108,6 +108,12 @@ A referenced value can have references too. One pair of double quotes around a w
 To change a password, change it in one service and deploy the services that use it. The page of a service says when a value that it uses changed after its last deployment, or when arx no longer finds it: the service runs with the old value until you deploy it again. A deployment fails before Docker starts when a reference has no value, and the output says which variable.
 
 A reference never leaves its project, and a page never shows a value. A variable that had the text `$docker.` before the update that added references stays as it is until you save the variables again.
+
+## Monitoring
+
+The list of the projects shows the state of each container of a service: Running, Exited or Restarting, and the health when the image has a `HEALTHCHECK`. The page of a service also shows the memory and the CPU of each running container. 100% CPU is one core that works all the time. The first value of the CPU comes after some seconds, because it needs two measures.
+
+These pages get new values every 5 seconds while they are open in a visible tab. Arx asks Docker only then. **Unknown** means that Docker gave no answer, and **No container** means that Docker has no container of the service: deploy it again.
 
 ## Connect GitHub
 

@@ -28,5 +28,5 @@ func TestServiceReferenceWarning(t *testing.T) {
 	if code != 200 || strings.Contains(body, "sensitive") {
 		t.Fatal("unsafe reference page", code)
 	}
-	wantText(t, body, `id="references"`, "$docker.my-app", "my-app.internal", "$docker.custom_db_url", "A referenced value changed")
+	wantText(t, body, `id="references" data-live`, "$docker.my-app", "my-app.internal", "$docker.custom_db_url", "A referenced value changed")
 }

@@ -1,8 +1,10 @@
 {{define "service-actions"}}
 {{$deployed := not (eq .Service.State "Draft" "Deploying" "Deleting")}}
-<section class="panel" aria-labelledby="actions">
+{{/* The whole part is live: a job from a webhook or from another tab changes its state, its buttons and its queue. */}}
+<section class="panel" id="deployment" data-live aria-labelledby="actions">
   <h2 id="actions">Deployment</h2>
   <p class="value">{{if and .Removing (eq .Service.State "Deleting")}}<span class="state wait">Deleting</span>{{else}}{{template "state" .Service.State}}{{end}}</p>
+  {{template "containers" (.Containers.For .Service)}}
   {{if eq .Service.State "Deployed" "Changed"}}{{with .Service.Ports}}<p>On the server, the app listens on <code>127.0.0.1:{{hostPort .}}</code>.</p>{{end}}{{end}}
   {{if eq .Service.State "Deleting"}}
   {{/* A service in deletion takes no job: only a deletion goes on. */}}

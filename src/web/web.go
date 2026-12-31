@@ -19,6 +19,7 @@ import (
 
 	"arx/src/auth"
 	"arx/src/catalog"
+	"arx/src/docker"
 	"arx/src/proxy"
 	"arx/src/runner"
 )
@@ -73,8 +74,9 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 
 	// The routes for the admin.
 	private := http.NewServeMux()
-	registerProjects(private, db, jobs)
-	registerJobs(private, db, jobs)
+	monitor := &docker.Monitor{Socket: socket}
+	registerProjects(private, db, jobs, monitor)
+	registerJobs(private, db, jobs, monitor)
 	registerHooks(private, db)
 	// The pages that follow logs end when the server stops.
 	stopping, stop := context.WithCancel(context.Background())

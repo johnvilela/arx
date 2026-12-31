@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"arx/src/catalog"
+	"arx/src/docker"
 	"arx/src/runner"
 )
 
@@ -29,10 +30,11 @@ type servicePage struct {
 	Queue []runner.Job
 	// A deletion of the service runs now. Without one, a service in the
 	// state Deleting is what a deletion left when Docker refused.
-	Removing bool
+	Removing   bool
+	Containers snapshot
 }
 
-func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
+func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner, monitor *docker.Monitor) {
 	mux.HandleFunc("GET /services/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(w, r)
 		if !ok {
@@ -54,6 +56,9 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		page.Removing = jobs.Removing(id)
 		page.Slug = catalog.Slug(page.Service.Name)
 		page.ReferencesChanged = catalog.ReferencesChanged(r.Context(), db, id)
+		if hasContainers(page.Service.State) {
+			page.Containers = monitor.List(r.Context(), page.Service.RunID)
+		}
 		pages.ExecuteTemplate(w, "service.html", page)
 	})
 	mux.HandleFunc("POST /services/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {

@@ -11,17 +11,21 @@ import (
 	"time"
 
 	"arx/src/catalog"
+	"arx/src/docker"
 	"arx/src/runner"
 )
 
-func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
+func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner, monitor *docker.Monitor) {
 	mux.HandleFunc("GET /projects", func(w http.ResponseWriter, r *http.Request) {
 		projects, err := catalog.Projects(r.Context(), db)
 		if err != nil {
 			internalError(w, err)
 			return
 		}
-		pages.ExecuteTemplate(w, "projects.html", projects)
+		pages.ExecuteTemplate(w, "projects.html", struct {
+			Projects   []catalog.Project
+			Containers snapshot
+		}{projects, monitor.List(r.Context(), 0)})
 	})
 	// One administrator and one Docker host. Never race an edit against a
 	// deletion.

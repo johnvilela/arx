@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"arx/src/catalog"
+	"arx/src/docker"
 )
 
 func projectPost(values url.Values) *http.Request {
@@ -164,7 +165,7 @@ func TestFailedChangeLogsTheReasonWithoutTheForm(t *testing.T) {
 func TestProjectChangesDoNotOverlap(t *testing.T) {
 	s := newSite(t, ip)
 	mux := http.NewServeMux()
-	registerProjects(mux, s.db, s.jobs)
+	registerProjects(mux, s.db, s.jobs, &docker.Monitor{Socket: s.socket})
 	save := func() int {
 		req := projectPost(url.Values{"action": {"project"}, "name": {"App"}, "id": {"0"}})
 		res := httptest.NewRecorder()

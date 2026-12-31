@@ -9,7 +9,7 @@
     <main class="projects">
       <div class="title">
         <h1><span>~/</span>Projects</h1>
-        <span>{{len .}} total</span>
+        <span>{{len .Projects}} total</span>
       </div>
       <form method="post" action="/projects" class="row create">
         <label for="new-project">New project</label>
@@ -17,7 +17,8 @@
         <input type="hidden" name="id" value="0">
         <button class="primary" name="action" value="project">Create</button>
       </form>
-      {{range .}}
+      {{template "lost" "/projects"}}
+      {{range .Projects}}
       <section class="panel project" id="project-{{.ID}}">
         <h2>{{.Name}}</h2>
         <div class="row">
@@ -46,7 +47,10 @@
           <span>{{if eq .Kind "compose"}}Compose{{else}}{{.Source}}{{end}}{{with .Branch}}, branch {{.}}{{end}}</span>
           {{with .CPUs}}<span>max {{.}} CPU</span>{{end}}{{with .Memory}}<span>max {{.}} MB</span>{{end}}
           {{with .Ports}}<code>127.0.0.1:{{hostPort .}}</code>{{end}}
-          {{template "state" .State}}
+          <div class="row" id="runtime-{{.RunID}}" data-live>
+            {{template "state" .State}}
+            {{template "containers" ($.Containers.For .)}}
+          </div>
         </article>
         {{end}}
         <details>

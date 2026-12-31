@@ -1,0 +1,14 @@
+{{define "containers"}}
+{{range .}}
+<p class="row">
+  {{with .Name}}<strong>{{.}}</strong>{{end}}
+  {{if eq .State "running"}}<span class="{{if eq .Health "Unhealthy"}}bad{{else if eq .Health "Starting"}}pending{{else}}good{{end}}">Running{{with .Health}} · {{.}}{{end}}</span>
+  {{else if eq .State "restarting"}}<span class="bad">Restarting</span>
+  {{else if eq .State "exited"}}<span class="bad">Exited</span>
+  {{else if eq .State "Stopped"}}<span>Stopped</span>
+  {{else}}<span class="bad">{{.State}}</span>{{end}}
+  {{with .Detail}}<span>{{.}}</span>{{end}}
+  {{if .Memory}}<span>Memory {{.Memory}}</span><span>CPU {{or .CPU "—"}}</span>{{end}}
+</p>
+{{end}}
+{{end}}

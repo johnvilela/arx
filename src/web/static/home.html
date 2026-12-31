@@ -11,7 +11,7 @@
         <h1><span>arx@</span>{{.Name}}</h1>
         <p id="up" data-live>{{with .Host}}Up {{.Up}}{{end}}</p>
       </div>
-      <p id="lost" class="problem" role="alert" hidden>arx does not answer. Values may be out of date. Reconnecting…</p>
+      {{template "lost" "/"}}
 
       <div id="server" class="tiles" data-live>
         <section class="panel" aria-labelledby="docker">

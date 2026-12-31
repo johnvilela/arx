@@ -136,6 +136,17 @@ func main(){
 
 	server := httptest.NewServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
 	t.Cleanup(server.Close)
+	for i := range 2 {
+		req := httptest.NewRequest("GET", "/services/1", nil)
+		req.AddCookie(s.cookie)
+		rec := httptest.NewRecorder()
+		server.Config.Handler.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		wantText(t, body, "Running", "Memory ", " MiB", "CPU ")
+		if i == 1 && !regexp.MustCompile(`CPU [0-9]+\.[0-9]%`).MatchString(body) {
+			t.Error("no CPU sample on refresh")
+		}
+	}
 	res, page := s.follow(t, server, 200, "first more 1\n")
 	// A read of the page has no end by itself.
 	late := time.AfterFunc(2*time.Minute, func() { res.Body.Close() })

@@ -52,6 +52,8 @@ func browseAt(t *testing.T, s *site, script string, change func(http.ResponseWri
 				return
 			}
 			r.AddCookie(s.cookie)
+		} else if r.Method == http.MethodPost {
+			r.AddCookie(s.cookie) // A form of the page has the session too.
 		}
 		if s.host != "" {
 			r.Host = s.host
@@ -400,4 +402,93 @@ func TestGitHubAppPageConnectsFromAnotherSite(t *testing.T) {
 	}
 	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
 	wantText(t, page, "Docker Engine")
+}
+
+func TestContainerPagesKeepChangesOnRefresh(t *testing.T) {
+	for _, path := range []string{"/services/1", "/projects"} {
+		s := shop(t)
+		page := browseAt(t, s, `document.querySelector("[name=env]").setAttribute("data-edit","saved");`, func(http.ResponseWriter) bool {
+			if _, err := s.db.Exec("UPDATE services SET state='Deployed'"); err != nil {
+				t.Error(err)
+			}
+			return false
+		}, path)
+		wantText(t, page, `data-edit="saved"`, "Deployed", "Unknown", lostHidden)
+	}
+}
+
+// The home page is also the answer to a form that arx refused, at an address
+// that has no page of its own.
+func TestPageRefreshesItselfAfterARefusedForm(t *testing.T) {
+	page := browse(t, newSite(t, ip), `
+		document.getElementById("domain").value = "missing.example.com";
+		document.getElementById("domain").form.submit();`,
+		func(http.ResponseWriter) bool { return false })
+	wantText(t, page, "missing.example.com has no address", lostHidden)
+}
+
+// Another tab deleted a service: the page that still shows it goes on.
+func TestPageRefreshesItselfWhenAPartIsGone(t *testing.T) {
+	s := shop(t)
+	page := browseAt(t, s, "", func(http.ResponseWriter) bool {
+		if _, err := s.db.Exec("DELETE FROM services"); err != nil {
+			t.Error(err)
+		}
+		return false
+	}, "/projects")
+	wantText(t, page, lostHidden)
+}
+
+// A job from a webhook or from another tab changes the buttons, the queue and
+// the history on the page of the service while it is open.
+func TestServicePageFollowsItsJobs(t *testing.T) {
+	s := shop(t)
+	page := browseAt(t, s, "", func(http.ResponseWriter) bool {
+		if _, err := s.db.Exec("UPDATE services SET state='Deployed'"); err != nil {
+			t.Error(err)
+		}
+		if _, err := s.jobs.Add(t.Context(), 1, "restart", "manual", ""); err != nil {
+			t.Error(err)
+		}
+		return false
+	}, "/services/1")
+	wantText(t, page, `value="stop"`, `action="/jobs/1/cancel"`, `<span>manual</span>`, lostHidden)
+}
+
+// The part with the buttons of a service gets new values while a person is
+// on one of its buttons with the keyboard. The person stays on the same
+// button, and Enter still does what the button says. When the new part has
+// no such button, the focus goes to no other one.
+func TestPageKeepsThePersonOnTheButton(t *testing.T) {
+	const script = `
+		const first = document.querySelector('button[value="restart"]');
+		first.focus();
+		setTimeout(() => {
+			const on = document.activeElement;
+			document.title = (on.value ?? on.localName) + " " + document.contains(first);
+		}, 7000);`
+	for want, change := range map[string]func(s *site) error{
+		// A job from another tab: the part has its line now, and the same buttons.
+		"<title>restart false</title>": func(s *site) error {
+			_, err := s.jobs.Add(t.Context(), 1, "deploy", "manual", "")
+			return err
+		},
+		// A stopped service has no restart.
+		"<title>body false</title>": func(s *site) error {
+			_, err := s.db.Exec("UPDATE services SET state='Stopped'")
+			return err
+		},
+	} {
+		s := shop(t)
+		if _, err := s.db.Exec("UPDATE services SET state='Deployed'"); err != nil {
+			t.Fatal(err)
+		}
+		page := browseAt(t, s, script, func(http.ResponseWriter) bool {
+			if err := change(s); err != nil {
+				t.Error(err)
+			}
+			return false
+		}, "/services/1")
+		wantText(t, page, want, lostHidden)
+	}
 }
