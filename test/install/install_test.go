@@ -18,6 +18,10 @@ import (
 // The script reads the release from this folder, and not from GitHub.
 const pipe = "cat /repo/install.sh | ARX_RELEASE_URL=file:///release sh"
 
+// ip takes the place of the public address of the server. It stays the same
+// after a reboot.
+const ip = "127.0.0.2"
+
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
 	out, err := exec.Command("docker", args...).CombinedOutput()
@@ -35,7 +39,9 @@ func start(t *testing.T, args ...string) server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args = append([]string{"run", "-d", "--rm", "-v", repo + "/install.sh:/repo/install.sh:ro", "-v", repo + "/dist:/dist:ro"}, args...)
+	args = append([]string{"run", "-d", "--rm", "-v", repo + "/install.sh:/repo/install.sh:ro", "-v", repo + "/dist:/dist:ro",
+		// Pebble gives the certificates: it can only reach an address of the container.
+		"-v", repo + "/.cache:/traefik:ro", "-e", "ARX_PROXY_URL=file:///traefik", "-e", "ARX_PUBLIC_IP=" + ip}, args...)
 	s := server{docker(t, args...)}
 	t.Cleanup(func() { exec.Command("docker", "kill", s.id).Run() })
 	return s
@@ -51,7 +57,7 @@ func (s server) ok(t *testing.T, script string) string {
 	t.Helper()
 	out, ok := s.sh(script)
 	if !ok {
-		log, _ := s.sh("journalctl -u arx --no-pager -n 20")
+		log, _ := s.sh("journalctl -u arx -u arx-proxy --no-pager -n 20")
 		t.Fatalf("%s: failed\n%s\n%s", script, out, log)
 	}
 	return out
@@ -137,7 +143,8 @@ func TestInstall(t *testing.T) {
 			s := start(t, "--cap-add=SYS_ADMIN", "--cgroupns=private",
 				"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
 				"--tmpfs=/run", "--tmpfs=/tmp",
-				"--stop-signal=SIGRTMIN+3", // systemd shuts down on this signal
+				"--add-host=arx.example.com:255.255.255.255", // a wrong DNS record, that fails at once
+				"--stop-signal=SIGRTMIN+3",                   // systemd shuts down on this signal
 				// Docker Engine in the container needs a network and folders that are not on overlayfs.
 				"--cap-add=NET_ADMIN", "--cap-add=SYS_RESOURCE", "--tmpfs=/var/lib/docker", "--tmpfs=/var/lib/containerd", image)
 			s.waitForBoot(t)
@@ -153,13 +160,31 @@ func TestInstall(t *testing.T) {
 			s.ok(t, "cp /os /etc/os-release")
 			s.fails(t, "mkdir -p /snap/bin && touch /snap/bin/docker && "+pipe, "snap")
 			s.ok(t, "rm -r /snap")
-			s.want(t, "ls /usr/local/bin/arx /etc/systemd/system/arx.service 2>/dev/null; id -u arx 2>/dev/null; command -v dockerd", "")
+			s.fails(t, "mkdir /bad-proxy && for f in /traefik/*.tar.gz; do echo x > /bad-proxy/${f##*/}; done; ARX_PROXY_URL=file:///bad-proxy; "+pipe, "checksum")
+			s.fails(t, "export ARX_PUBLIC_IP='1.2.3.4 ARX_ADDR=0.0.0.0:80'; "+pipe, "ARX_PUBLIC_IP")
+			for port, listen := range map[string]string{"80": "80", "443": "127.0.0.1:443"} {
+				s.ok(t, "systemd-run --unit=web"+port+" systemd-socket-activate -l "+listen+" true && sleep 0.5")
+				s.fails(t, pipe, "port "+port)
+				s.ok(t, "systemctl stop web"+port)
+			}
+			s.want(t, "ls -d /usr/local/bin/* /etc/systemd/system/arx*.service /var/lib/arx* 2>/dev/null; id -u arx arx-proxy 2>/dev/null; command -v dockerd", "")
 
 			// Without a terminal nobody can answer, so the installer explains how to create the admin.
 			const newAdmin = "sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin"
-			if out := s.ok(t, pipe); !strings.Contains(out, "ssh -L 8080:127.0.0.1:8080") || !strings.Contains(out, newAdmin) {
-				t.Errorf("the output does not explain how to open the page and create the admin:\n%s", out)
+			// The certificate does not come, like behind the firewall of a cloud: the
+			// installer explains it and shows the tunnel. The short sleep makes it give up soon.
+			s.ok(t, "systemctl stop pebble; printf '#!/bin/sh\\nexec /bin/sleep 0.3\\n' > /fake/sleep; printf '#!/bin/sh\\necho $0 $* >> /firewall; echo Status: active' > /fake/ufw; cp /fake/ufw /fake/firewall-cmd; chmod +x /fake/*; rm /fake/uname")
+			out := s.ok(t, "export PATH=/fake:$PATH; "+pipe)
+			for _, want := range []string{"ssh -L 8080:127.0.0.1:8080", newAdmin, "ports 80 and 443", "again", "ARX_PUBLIC_IP=", "Unable to obtain ACME certificate"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("the output does not contain %q:\n%s", want, out)
+				}
 			}
+			if strings.Contains(out, "Open https://") || strings.Contains(out, "\x1b") {
+				t.Errorf("the output shows an address that does not work, or has colors:\n%s", out)
+			}
+			s.ok(t, "grep 'ufw allow 80/tcp' /firewall && grep 'ufw allow 443/tcp' /firewall && grep 'firewall-cmd --permanent .*http.*https' /firewall && grep 'firewall-cmd --add.*http.*https' /firewall")
+			s.ok(t, "rm -r /fake && systemctl start pebble")
 			const login = "curl -s -o /dev/null -w '%{http_code}' -d 'email=admin@example.com&password=Corr3ct-horse' http://127.0.0.1:8080/login"
 			s.want(t, login, "401")
 
@@ -169,7 +194,7 @@ func TestInstall(t *testing.T) {
 			if strings.Contains(screen, "Corr3ct-horse") {
 				t.Errorf("the screen shows the password:\n%s", screen)
 			}
-			if !strings.Contains(screen, "arx is ready") || strings.Contains(screen, newAdmin) {
+			if !strings.Contains(screen, "arx is ready") || !strings.Contains(screen, "https://"+ip) || strings.Contains(screen, newAdmin) {
 				t.Errorf("the screen does not end like a good install:\n%s", screen)
 			}
 			s.want(t, login, "303")
@@ -199,15 +224,51 @@ func TestInstall(t *testing.T) {
 			s.fails(t, "curl -sS -m 2 http://$(hostname -i | cut -d' ' -f1):8080/", "onnect")
 			s.want(t, "ls -A /tmp | grep -v -e systemd -e unix", "")
 
+			// The proxy gives HTTPS, with a certificate that the server trusts.
+			const byIP, byDomain = "curl -sS -m 5 https://" + ip, "curl -sS -m 5 --resolve arx.example.com:443:127.0.0.1 https://arx.example.com"
+			const redirect = "curl -s -m 5 -o /dev/null -w '%{http_code} %{redirect_url}' http://" + ip + "/login"
+			s.want(t, byIP+"/healthz", "ok")
+			s.want(t, redirect, "301 https://"+ip+"/login")
+			s.want(t, "curl -s -m 5 -o /dev/null -w '%{http_code}' -H 'Host: other.example.com' https://"+ip+"/", "404")
+			// The proxy has no privilege, except to listen on ports 80 and 443.
+			s.want(t, "systemctl is-active arx-proxy; systemctl is-enabled arx-proxy; id -nG arx-proxy; stat -c %U /proc/$(pidof arx-proxy)", "active\nenabled\narx-proxy\narx-proxy")
+			s.want(t, "grep -E '^(CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/$(pidof arx-proxy)/status | tr -s '\\t\\n' ' '", "CapEff: 0000000000000400 CapBnd: 0000000000000400 NoNewPrivs: 1 Seccomp: 2")
+			s.want(t, "cat /proc/$(pidof arx-proxy)/oom_score_adj; cat /sys/fs/cgroup/system.slice/arx-proxy.service/cpu.weight", "-500\n500")
+			s.want(t, "stat -c '%U:%G %a' /usr/local/bin/arx-proxy /var/lib/arx-proxy /var/lib/arx-proxy/acme.json /var/lib/arx-routes /var/lib/arx-routes/dashboard.yml",
+				"root:root 755\narx-proxy:arx-proxy 700\narx-proxy:arx-proxy 600\narx:arx-proxy 2750\narx:arx-proxy 640")
+			const asProxy = "runuser -u arx-proxy -- "
+			s.ok(t, asProxy+"cat /var/lib/arx-routes/dashboard.yml")
+			s.fails(t, asProxy+"ls /var/lib/arx", "ermission denied")
+			s.fails(t, asProxy+"touch /var/lib/arx-routes/x", "ermission denied")
+			s.fails(t, asProxy+"curl -sS --unix-socket /var/run/docker.sock http://docker/version", "onnect")
+			s.ok(t, "grep -x Environment=ARX_ACME_URL=https://acme-v02.api.letsencrypt.org/directory /etc/systemd/system/arx-proxy.service")
+			t.Logf("memory of arx-proxy:\n%s", s.ok(t, "grep -E '^(Rss|Private_Dirty|Anonymous):' /proc/$(pidof arx-proxy)/smaps_rollup"))
+
+			// The admin adds a domain while its DNS record is wrong, corrects it and tries again.
+			addDomain := "curl -sS -m 20 -o /dev/null -w '%{http_code}' -H 'Cookie: " + session + "' -d domain=arx.example.com https://" + ip + "/domain"
+			s.want(t, addDomain, "303")
+			s.ok(t, "for i in $(seq 60); do journalctl -u arx-proxy | grep 'nable to obtain ACME certificate.*arx.example.com' && exit; sleep 0.5; done; exit 1")
+			s.fails(t, byDomain+"/healthz", "certificate")
+			s.ok(t, "echo '127.0.0.1 arx.example.com' > /etc/hosts && sleep 6") // Pebble reads the file again after 5 seconds
+			s.want(t, addDomain, "303")
+			s.want(t, "for i in $(seq 60); do "+byDomain+"/healthz 2>/dev/null && break; sleep 0.5; done", "ok")
+			s.want(t, byIP+"/healthz", "ok")
+			s.want(t, "curl -sS -m 10 -H 'Cookie: "+session+"' https://"+ip+"/ | grep -o 'HTTPS works'", "HTTPS works")
+
 			// A bad download keeps the version that runs.
 			pid := s.ok(t, "pidof arx")
 			s.fails(t, "cp -r /release /bad && for f in /bad/arx-*; do echo x >> $f; done; cat /repo/install.sh | ARX_RELEASE_URL=file:///bad sh", "checksum")
 			s.want(t, "pidof arx", pid)
 
 			// The second run is an update: it keeps the data, the settings and Docker.
-			dockerPID := s.ok(t, "pidof dockerd")
+			// The proxy does not restart, so the apps stay online.
+			dockerPID, proxyPID := s.ok(t, "pidof dockerd"), s.ok(t, "pidof arx-proxy")
 			s.ok(t, "touch /var/lib/arx/keep && mkdir -p /etc/systemd/system/arx.service.d && printf '[Service]\\nEnvironment=ARX_ADDR=127.0.0.1:9090\\n' > /etc/systemd/system/arx.service.d/override.conf")
-			s.ok(t, pipe)
+			if out := s.ok(t, "export ARX_PROXY_URL=file:///missing; "+pipe); !strings.Contains(out, "https://"+ip) {
+				t.Errorf("the update does not show the address:\n%s", out)
+			}
+			s.want(t, "pidof arx-proxy", proxyPID)
+			s.want(t, byIP+"/healthz; "+byDomain+"/healthz", "ok\nok") // the proxy follows the new port of arx
 			s.want(t, "curl -fsS http://127.0.0.1:9090/healthz; ls /var/lib/arx/keep", "ok\n/var/lib/arx/keep")
 			s.want(t, "pidof dockerd", dockerPID)
 			if s.ok(t, "pidof arx") == pid {
@@ -218,7 +279,7 @@ func TestInstall(t *testing.T) {
 			s.ok(t, "systemctl disable --now docker.service docker.socket")
 			// In a terminal, the steps have a spinner and the cursor comes back.
 			// The admin exists, so there is no question.
-			out := s.inTerminal(t, pipe)
+			out = s.inTerminal(t, pipe)
 			if strings.Contains(out, "Email") {
 				t.Errorf("an update asks for the admin:\n%s", out)
 			}
@@ -230,20 +291,77 @@ func TestInstall(t *testing.T) {
 
 			s.want(t, "systemctl is-active docker; systemctl is-enabled docker", "active\nenabled")
 
+			// A new unit or a new binary of the proxy starts it again.
+			// It also does so when the first run stopped before that, because arx failed.
+			s.ok(t, "echo '# old' >> /etc/systemd/system/arx-proxy.service && printf '[Service]\\nEnvironment=ARX_ADDR=bad\\n' > /etc/systemd/system/arx.service.d/z.conf")
+			s.fails(t, pipe, "address bad")
+			s.want(t, "pidof arx-proxy", proxyPID)
+			s.ok(t, "rm /etc/systemd/system/arx.service.d/z.conf")
+			s.ok(t, pipe)
+			unitPID := s.ok(t, "pidof arx-proxy")
+			s.ok(t, "printf '#!/bin/sh\\necho Version: 1.0.0\\n' > /old && chmod 755 /old && mv /old /usr/local/bin/arx-proxy")
+			s.ok(t, pipe)
+			if binaryPID := s.ok(t, "pidof arx-proxy"); unitPID == proxyPID || binaryPID == unitPID {
+				t.Errorf("the proxy did not start again: %s, %s, %s", proxyPID, unitPID, binaryPID)
+			}
+
 			// After a reboot, arx starts without help and keeps its data and settings.
+			serials := func() string {
+				return s.ok(t, "for name in "+ip+" arx.example.com; do curl -sv --connect-to ::127.0.0.1: https://$name/healthz 2>&1 | grep 'start date'; done")
+			}
+			before := serials()
 			s.ok(t, "touch /run/before-reboot")
 			docker(t, "restart", "-t", "30", s.id)
 			s.waitForBoot(t)
 			s.want(t, "ls /run/before-reboot 2>/dev/null", "")
-			s.want(t, "systemctl is-active arx docker", "active\nactive")
+			s.want(t, "systemctl is-active arx docker arx-proxy", "active\nactive\nactive")
+			s.want(t, "for i in $(seq 20); do "+byIP+"/healthz 2>/dev/null && break; sleep 0.5; done; "+byDomain+"/healthz; "+redirect, "ok\nok\n301 https://"+ip+"/login")
+			if after := serials(); after != before {
+				t.Errorf("the certificates changed after a reboot:\n%s\n%s", before, after)
+			}
 			s.want(t, "curl -fsS http://127.0.0.1:9090/healthz; ls /var/lib/arx/keep", "ok\n/var/lib/arx/keep")
 			s.want(t, home("9090"), "Log out")
+
+			// The certificate expired while the renewal was not possible, like behind a
+			// closed firewall. The installer repairs it.
+			s.ok(t, "sed -i 's/576000 }/15 }/' /pebble/pebble.json && systemctl restart pebble && systemctl stop arx-proxy && rm /var/lib/arx-proxy/acme.json && systemctl start arx-proxy && for i in $(seq 20); do "+byIP+"/healthz 2>/dev/null && exit; sleep 0.5; done; exit 1")
+			s.ok(t, "systemctl stop arx-proxy pebble; sleep 16; systemctl start arx-proxy; sleep 3; sed -i 's/15 }/576000 }/' /pebble/pebble.json; systemctl start pebble")
+			s.fails(t, byIP+"/healthz", "")
+			s.ok(t, pipe)
+			s.want(t, byIP+"/healthz", "ok")
 
 			// The port of the new settings is in use.
 			s.ok(t, "systemctl stop arx && rm -r /etc/systemd/system/arx.service.d && printf '[Service]\\nEnvironment=ARX_DB=/var/lib/other.db ARX_ADDR=127.0.0.1:8080\\nExecStart=/usr/local/bin/arx\\n' > /etc/systemd/system/other.service && systemctl daemon-reload && systemctl start other && sleep 1 && curl -fsS http://127.0.0.1:8080/healthz")
 			s.fails(t, pipe, "address already in use")
 		})
 	}
+}
+
+// The script without its last line only defines its functions.
+func TestPublicIP(t *testing.T) {
+	t.Parallel()
+	s := start(t, "alpine:latest", "sleep", "60")
+	s.ok(t, "sed '$d' /repo/install.sh > /functions.sh")
+	for _, tc := range []struct{ name, set, addresses, service, want string }{
+		{"the user knows it", "ARX_PUBLIC_IP=10.0.0.9", "203.0.113.1", "", "10.0.0.9"},
+		{"the address of the SSH session", "SSH_CONNECTION='198.51.100.1 5000 203.0.113.2 22'", "203.0.113.1", "", "203.0.113.2"},
+		{"the first public address", "", "10.0.0.1 2001:db8::1 203.0.113.1 203.0.113.3", "", "203.0.113.1"},
+		{"behind NAT", "SSH_CONNECTION='198.51.100.1 5000 10.0.0.1 22'", "10.0.0.1", "203.0.113.4", "203.0.113.4"},
+		{"only private ranges", "", "0.1.1.1 100.64.0.1 100.127.9.9 127.0.0.1 169.254.1.1 172.16.0.1 172.31.0.1 192.168.1.1 224.0.0.1", "", ""},
+		{"near the private ranges", "", "100.128.0.1", "", "100.128.0.1"},
+		{"only IPv6", "SSH_CONNECTION='2001:db8::2 5000 2001:db8::1 22'", "2001:db8::1", "", ""},
+		{"a service with a private answer", "", "10.0.0.1", "10.0.0.2", ""},
+		{"a service with a wrong answer", "", "10.0.0.1", "<html>203.0.113.4</html>", ""},
+		{"a service with two lines", "", "10.0.0.1", "203.0.113.4\nUser=root", ""},
+		{"not an address", "", "203.0.113.256 203.0.113 203.0.113.1.1 203.0.113.01", "", ""},
+	} {
+		s.want(t, "unset ARX_PUBLIC_IP\n"+tc.set+"\n. /functions.sh; hostname() { echo '"+tc.addresses+"'; }; "+
+			"curl() { [ -n '"+tc.service+"' ] && echo '"+tc.service+"'; }; find_public_ip", tc.want)
+	}
+	s.ok(t, "mkdir -p /etc/systemd/system && echo Environment=ARX_PUBLIC_IP=203.0.113.5 > /etc/systemd/system/arx.service")
+	s.want(t, "unset ARX_PUBLIC_IP; . /functions.sh; hostname() { echo 10.0.0.1; }; curl() { return 1; }; find_public_ip", "203.0.113.5")
+	// An update keeps the address that the user corrected, and the user can change it again.
+	s.want(t, ". /functions.sh; unset ARX_PUBLIC_IP; hostname() { echo 203.0.113.1; }; find_public_ip; ARX_PUBLIC_IP=203.0.113.6; find_public_ip", "203.0.113.5\n203.0.113.6")
 }
 
 func TestInstallNeedsSystemd(t *testing.T) {

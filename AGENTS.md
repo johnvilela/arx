@@ -13,6 +13,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 ## Performance
 
 - Keep arx light: `make install-test` fails when it uses more than 20 MB of memory at rest or when the binary has more than 15 MB.
+- The limits are for arx only. Traefik runs as the service `arx-proxy` and uses about 120 MB: turn on only the features that arx needs.
 - Do no work at rest: no polling when an event or a request can start the work.
 - Measure before and after an optimization. Do not keep one that has no measured effect.
 
@@ -22,6 +23,8 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 - Listen on localhost by default. Never send credentials over plain HTTP on a public address.
 - Never put a secret in a log, an error response, a URL or the repository. Never store a password or a token as plain text.
 - Access to Docker is root access to the server. Never pass input from a request to Docker without authentication and validation, and never expose the socket.
+- The proxy faces the internet: never give it access to Docker or to the data of arx. arx talks to it only with files in `ARX_ROUTES`.
+- `install.sh` has the version and the checksums of Traefik. Change them together, and never skip the check.
 - Pass arguments to commands as a list. Never build a shell command from input.
 - Use placeholders in SQL. Never build a query from input.
 - Keep the Content-Security-Policy strict: no inline scripts or styles, and no files from other sites.
@@ -30,7 +33,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 ## Validation
 
 - `make -j check` runs the vet, format, race, coverage and vulnerability checks, and `make install-test`.
-- `make install-test` runs `install.sh` on real distributions in containers. It needs Docker. Keep `install.sh` in POSIX sh, without other downloads.
+- `make install-test` runs `install.sh` on real distributions in containers. It needs Docker. Pebble takes the place of Let's Encrypt: never use the real one in a test. Keep `install.sh` in POSIX sh, and check every download.
 - `make vps` enters a light test server, `make vps-stop` stops it and `make vps-reset` deletes it. After a change in `test/vps`, run `make vps-test`: `make check` does not run it. Try the installer there, and never on the PC of the user.
 - `make dev` runs arx with a development database. `make prod` builds `bin/arx`.
 

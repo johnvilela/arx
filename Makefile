@@ -6,6 +6,10 @@ GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
 # A static binary: it runs on any Linux server of the same architecture.
 BUILD := CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"
 
+# The archive of Traefik for the tests. install.sh has the version and the checksum.
+TRAEFIK_VERSION := $(shell sed -n 's/^traefik_version=//p' install.sh)
+TRAEFIK := .cache/traefik_$(TRAEFIK_VERSION)_linux_$(shell go env GOARCH).tar.gz
+
 # Turn on the commit hook. Run it one time after a clone.
 setup:
 	git config core.hooksPath .githooks
@@ -39,12 +43,18 @@ cover:
 vuln:
 	go run $(GOVULNCHECK) ./...
 
+$(TRAEFIK):
+	mkdir -p $(@D)
+	curl -fsSL https://github.com/traefik/traefik/releases/download/$(TRAEFIK_VERSION)/$(@F) -o $@.new
+	grep -q "$$(sha256sum <$@.new | cut -d ' ' -f 1)" install.sh
+	mv $@.new $@
+
 # Run install.sh on real distributions, in containers. It needs Docker.
-install-test: release
+install-test: release $(TRAEFIK)
 	go test -count=1 -tags install ./test/install
 
 # Enter a test server on this PC, like a new VPS. It needs Docker.
-vps: release
+vps: release $(TRAEFIK)
 	@sh test/vps/vps.sh ssh
 
 # Stop the test server and keep its data: 'make vps' starts it again.
@@ -55,5 +65,5 @@ vps-stop:
 vps-reset:
 	@sh test/vps/vps.sh reset
 
-vps-test: release
+vps-test: release $(TRAEFIK)
 	go test -count=1 -tags vps ./test/vps

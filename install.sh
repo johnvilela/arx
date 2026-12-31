@@ -5,11 +5,16 @@
 #
 # The script downloads the newest release, checks it, and runs it as a
 # service with its own user. It installs Docker Engine from the packages of
-# Docker when the server does not have it. Run it again to update: it keeps the data in
-# /var/lib/arx and the settings of 'systemctl edit arx'.
+# Docker when the server does not have it. Traefik runs as the service
+# arx-proxy: it receives the visitors on ports 80 and 443, and gets the HTTPS
+# certificates from Let's Encrypt, so you accept the terms of Let's Encrypt.
+# Run it again to update: it keeps the data in /var/lib/arx and the settings
+# of 'systemctl edit arx'.
 #
 # Environment variables:
 #   ARX_RELEASE_URL   Folder with the files of the release, for a mirror.
+#   ARX_PROXY_URL     Folder with the archive of Traefik, for a mirror.
+#   ARX_PUBLIC_IP     Public IPv4 address, when the script finds a wrong one.
 #
 # Keep it POSIX: sh is dash on Debian and Ubuntu. The style is plain shell,
 # so that root does not run one more download.
@@ -18,6 +23,18 @@ set -eu
 release="${ARX_RELEASE_URL:-https://github.com/johnvilela/arx/releases/latest/download}"
 binary=/usr/local/bin/arx
 unit=/etc/systemd/system/arx.service
+
+# The checksums are here, so a mirror cannot change Traefik.
+traefik_version=v3.8.3
+traefik_amd64=363fd1d499dd6a17b9acab8650a254f9d3581f115c0d46c8f6ad21fc98743cd1
+traefik_arm64=eba6d6d2ba625e757aa1c4eb0556aff69427939defa769199e45792d4b6dea23
+traefik_release="${ARX_PROXY_URL:-https://github.com/traefik/traefik/releases/download/$traefik_version}"
+proxy=/usr/local/bin/arx-proxy
+proxy_unit=/etc/systemd/system/arx-proxy.service
+routes=/var/lib/arx-routes
+# This file stays when the installer stops before it restarts the proxy, so
+# that the next run does it. A reboot removes it, and restarts the proxy too.
+proxy_changed=/run/arx-proxy-changed
 
 set_style() {
   terminal="" green="" red="" dim="" bold="" reset=""
@@ -49,9 +66,16 @@ fail() {
   exit 1
 }
 
-# step LABEL COMMAND... runs the command with a spinner. It shows the
-# output of the command only when it fails.
+# step LABEL COMMAND... stops the installer when the command fails.
 step() {
+  try "$@"
+  [ "$status" -eq 0 ] || exit 1
+}
+
+# try LABEL COMMAND... runs the command with a spinner, and sets $status. It
+# shows the output of the command only when it fails. Never use it with ||:
+# then the command does not stop at its first error.
+try() {
   label=$1
   shift
   "$@" >"$temporary/log" 2>&1 </dev/null &
@@ -73,14 +97,14 @@ step() {
   if [ "$status" -ne 0 ]; then
     printf '  %s%s%s %s\n\n' "$red" "$fail_mark" "$reset" "$label" >&2
     sed 's/^/    /' "$temporary/log" >&2
-    exit 1
+    return 0
   fi
   printf '  %s%s%s %s\n' "$green" "$done_mark" "$reset" "$label"
 }
 
 clean_up() {
   [ -z "$job" ] || kill "$job" 2>/dev/null || true
-  rm -rf "$temporary"
+  rm -rf "$temporary" "$proxy.new"
   [ -z "$terminal" ] || printf '\033[?25h'
 }
 
@@ -103,6 +127,72 @@ check_release() {
     echo "the checksum of $asset is wrong: nothing was installed"
     return 1
   }
+}
+
+proxy_is_current() {
+  [ "$("$proxy" version 2>/dev/null | awk '/^Version:/ { print "v" $2 }')" = "$traefik_version" ]
+}
+
+download_proxy() {
+  download "$traefik_release/$traefik" "$temporary/$traefik"
+  echo "$traefik_sum  $temporary/$traefik" | sha256sum -c - || {
+    echo "the checksum of $traefik is wrong: nothing was installed"
+    return 1
+  }
+}
+
+# The proxy needs both ports. /proc shows the user of each program that listens.
+check_ports() {
+  proxy_user=$(id -u arx-proxy 2>/dev/null) || proxy_user=none
+  for port in 80 443; do
+    if cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v end="$(printf ':%04X' "$port")" -v user="$proxy_user" \
+      '$4 == "0A" && substr($2, length($2) - 4) == end && $8 != user { used = 1 } END { exit !used }'; then
+      fail "another program uses port $port, and arx needs ports 80 and 443. Find it with 'ss -ltnp', stop it with 'systemctl disable --now NAME' and run the installer again"
+    fi
+  done
+}
+
+is_ipv4() {
+  case "$1" in
+    "" | *[!0-9.]*) return 1 ;;
+  esac
+  echo "$1" | awk -F . '{
+    for (i = 1; i <= NF; i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i > 255) exit 1
+    exit NF != 4
+  }'
+}
+
+# Let's Encrypt gives no certificate for a private or a reserved address.
+is_public_ipv4() {
+  is_ipv4 "$1" && echo "$1" | awk -F . '{
+    exit $1 == 0 || $1 == 10 || $1 == 127 || $1 >= 224 || ($1 == 100 && $2 >= 64 && $2 < 128) ||
+      ($1 == 169 && $2 == 254) || ($1 == 172 && $2 >= 16 && $2 < 32) || ($1 == 192 && $2 == 168)
+  }'
+}
+
+# An update keeps the address, because the user can have corrected it. A new
+# server uses the address of this SSH session, or its first public one.
+# Behind NAT, a service of Amazon tells it.
+find_public_ip() {
+  if [ -n "${ARX_PUBLIC_IP:-}" ]; then
+    echo "$ARX_PUBLIC_IP"
+    return
+  fi
+  address=$(sed -n 's/^Environment=ARX_PUBLIC_IP=//p' "$unit" 2>/dev/null) || address=""
+  if [ -n "$address" ]; then
+    echo "$address"
+    return
+  fi
+  for address in $(echo "${SSH_CONNECTION:-}" | cut -d ' ' -f 3) $(hostname -I 2>/dev/null); do
+    if is_public_ipv4 "$address"; then
+      echo "$address"
+      return
+    fi
+  done
+  address=$(curl -4 -fsS --proto '=https' --tlsv1.2 --max-time 10 https://checkip.amazonaws.com 2>/dev/null) || address=""
+  if is_public_ipv4 "$address"; then
+    echo "$address"
+  fi
 }
 
 set_up_docker() {
@@ -144,26 +234,42 @@ install_docker() {
   esac
 }
 
-create_user() {
-  id -u arx >/dev/null 2>&1 ||
-    useradd --system --user-group --no-create-home --home-dir /var/lib/arx --shell /usr/sbin/nologin arx
+create_users() {
+  for user in arx arx-proxy; do
+    id -u "$user" >/dev/null 2>&1 ||
+      useradd --system --user-group --no-create-home --home-dir "/var/lib/$user" --shell /usr/sbin/nologin "$user"
+  done
 }
 
-# Each file moves to its place in one step, so a stop leaves no half file.
-install_files() {
-  install -m 755 "$temporary/$asset" "$binary.new"
-  mv -f "$binary.new" "$binary"
-  write_unit >"$unit.new"
-  chmod 644 "$unit.new"
-  mv -f "$unit.new" "$unit"
+# place MODE FILE writes its input to the file. The file moves to its place
+# in one step, so a stop leaves no half file.
+place() {
+  cat >"$2.new"
+  chmod "$1" "$2.new"
+  mv -f "$2.new" "$2"
   # SELinux, on the family of Red Hat, needs the label of the folder.
   if command -v restorecon >/dev/null 2>&1; then
-    restorecon "$binary" "$unit"
+    restorecon "$2"
+  fi
+}
+
+install_files() {
+  place 755 "$binary" <"$temporary/$asset"
+  write_unit | place 644 "$unit"
+  # arx writes the routes here, and the proxy can only read them.
+  install -d -o arx -g arx-proxy -m 2750 "$routes"
+  if [ -f "$temporary/$traefik" ]; then
+    touch "$proxy_changed"
+    tar -xzOf "$temporary/$traefik" traefik | place 755 "$proxy"
+  fi
+  if [ "$(cat "$proxy_unit" 2>/dev/null)" != "$(write_proxy_unit)" ]; then
+    touch "$proxy_changed"
+    write_proxy_unit | place 644 "$proxy_unit"
   fi
 }
 
 write_unit() {
-  cat <<'EOF'
+  cat <<EOF
 # install.sh writes this file again on each update.
 # Change the settings with 'systemctl edit arx'.
 [Unit]
@@ -175,6 +281,8 @@ Wants=network-online.target docker.service
 Type=notify
 ExecStart=/usr/local/bin/arx
 Environment=ARX_DB=/var/lib/arx/arx.db
+Environment=ARX_ROUTES=$routes
+Environment=ARX_PUBLIC_IP=$public_ip
 Restart=on-failure
 RestartSec=5
 
@@ -193,10 +301,86 @@ StateDirectory=arx
 StateDirectoryMode=0700
 UMask=0077
 
-# arx can write only to its own folder and has no privilege. But access to
+# arx can write only to its own folders and has no privilege. But access to
 # Docker is the same as root: arx itself must protect it.
 NoNewPrivileges=yes
 CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=$routes
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+write_proxy_unit() {
+  cat <<'EOF'
+# install.sh writes this file again on each update.
+# Change the settings with 'systemctl edit arx-proxy'.
+[Unit]
+Description=HTTPS proxy of arx (Traefik)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+Environment=ARX_ACME_URL=https://acme-v02.api.letsencrypt.org/directory
+# Port 80 answers Let's Encrypt and sends the visitors to port 443. A
+# certificate for an address, and not for a domain, is always a short one.
+ExecStart=/usr/local/bin/arx-proxy \
+  --global.checknewversion=false \
+  --global.sendanonymoususage=false \
+  --log.nocolor=true \
+  --providers.file.directory=/var/lib/arx-routes \
+  --entrypoints.web.address=:80 \
+  --entrypoints.web.http.redirections.entrypoint.to=websecure \
+  --entrypoints.websecure.address=:443 \
+  --certificatesresolvers.ip.acme.caserver=${ARX_ACME_URL} \
+  --certificatesresolvers.ip.acme.storage=/var/lib/arx-proxy/acme.json \
+  --certificatesresolvers.ip.acme.httpchallenge.entrypoint=web \
+  --certificatesresolvers.ip.acme.profile=shortlived \
+  --certificatesresolvers.ip.acme.certificatesduration=160 \
+  --certificatesresolvers.domain.acme.caserver=${ARX_ACME_URL} \
+  --certificatesresolvers.domain.acme.storage=/var/lib/arx-proxy/acme.json \
+  --certificatesresolvers.domain.acme.httpchallenge.entrypoint=web
+Restart=on-failure
+RestartSec=5
+
+# After arx and before the apps, which need the proxy too.
+CPUWeight=500
+IOWeight=500
+OOMScoreAdjust=-500
+
+User=arx-proxy
+Group=arx-proxy
+StateDirectory=arx-proxy
+StateDirectoryMode=0700
+UMask=0077
+
+# The visitors talk to this service. It can only listen on the ports, read
+# the routes and write its certificates: no Docker and no data of arx.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ProtectProc=invisible
@@ -223,14 +407,51 @@ WantedBy=multi-user.target
 EOF
 }
 
-# The unit has Type=notify: systemctl waits until arx accepts connections.
+# The units have Type=notify: systemctl waits until they accept connections.
 start_service() {
   systemctl daemon-reload
-  systemctl enable arx
-  systemctl restart arx || {
-    journalctl -u arx -n 10 --no-pager -o cat
+  systemctl enable "$1"
+  systemctl "$2" "$1" || {
+    journalctl -u "$1" -n 10 --no-pager -o cat
     return 1
   }
+}
+
+# The apps are offline while the proxy restarts, so do it only when needed.
+start_proxy() {
+  if [ -f "$proxy_changed" ]; then
+    start_service arx-proxy restart
+    rm "$proxy_changed"
+    touch "$temporary/proxy-restarted"
+  else
+    start_service arx-proxy start
+  fi
+}
+
+# Do both: a reload of firewalld would remove the rules of Docker.
+open_firewalld() {
+  firewall-cmd --permanent --add-service=http --add-service=https
+  firewall-cmd --add-service=http --add-service=https
+}
+
+open_ufw() {
+  ufw allow 80/tcp
+  ufw allow 443/tcp
+}
+
+# It connects to this server, because some networks do not let a server
+# reach its own public address.
+wait_for_https() {
+  for attempt in $(seq 28); do
+    curl -fsS -m 5 --noproxy '*' --connect-to "::127.0.0.1:" "https://$public_ip/healthz" 2>/dev/null && return
+    # Only a new start makes Traefik try an expired certificate again at once.
+    if [ "$attempt" -eq 10 ] && [ ! -f "$temporary/proxy-restarted" ]; then
+      systemctl restart arx-proxy
+    fi
+    sleep 2
+  done
+  journalctl -u arx-proxy --no-pager -o cat | grep "Unable to obtain" | tail -n 1
+  return 1
 }
 
 # The user arx runs the command, so that the service can write the database.
@@ -243,6 +464,32 @@ create_admin() {
     "$@" --if-missing </dev/null >/dev/null 2>&1 && return
   fi
   admin_command="sudo $*"
+}
+
+show_page_address() {
+  if [ -n "$https" ]; then
+    echo "  Open ${bold}https://$public_ip${reset}"
+    echo
+    echo "  If it does not open, allow ports 80 and 443 in the firewall of your"
+    echo "  cloud provider."
+    echo
+    return
+  fi
+  if [ -n "$public_ip" ]; then
+    echo "  https://$public_ip has no certificate yet. Let's Encrypt must reach this"
+    echo "  server: allow ports 80 and 443 in the firewall of your cloud provider,"
+    echo "  and run the installer again. If the address is wrong, put the correct one"
+    echo "  before 'sh': ARX_PUBLIC_IP=203.0.113.10"
+  else
+    echo "  This server has no public IPv4 address, so arx has no HTTPS address yet."
+  fi
+  echo
+  echo "  You can always open the page with SSH. On your computer, run:"
+  echo
+  echo "    ${bold}ssh -L 8080:127.0.0.1:8080 ${SUDO_USER:-root}@$(server_address)${reset}"
+  echo
+  echo "  Then open ${bold}http://127.0.0.1:8080${reset}"
+  echo
 }
 
 # The address that this SSH session uses, or the first one of the server.
@@ -259,13 +506,18 @@ main() {
   [ -d /run/systemd/system ] || fail "arx needs a Linux server with systemd"
   [ "$(id -u)" -eq 0 ] || fail "run the installer as root: put 'sudo' before 'sh'"
   case "$(uname -m)" in
-    x86_64 | amd64) asset=arx-linux-amd64 ;;
-    aarch64 | arm64) asset=arx-linux-arm64 ;;
+    x86_64 | amd64) arch=amd64 traefik_sum=$traefik_amd64 ;;
+    aarch64 | arm64) arch=arm64 traefik_sum=$traefik_arm64 ;;
     *) fail "arx has no release for $(uname -m)" ;;
   esac
-  for tool in curl sha256sum useradd; do
+  asset=arx-linux-$arch
+  traefik=traefik_${traefik_version}_linux_$arch.tar.gz
+  for tool in awk curl gzip sha256sum tar useradd; do
     command -v "$tool" >/dev/null 2>&1 || fail "the installer needs $tool"
   done
+  [ -z "${ARX_PUBLIC_IP:-}" ] || is_ipv4 "$ARX_PUBLIC_IP" || fail "ARX_PUBLIC_IP is not an IPv4 address"
+  check_ports
+  public_ip=$(find_public_ip)
 
   update=""
   if systemctl is-active --quiet arx; then update=1; fi
@@ -278,10 +530,27 @@ main() {
 
   step "Download arx" download_release
   step "Check the download" check_release
+  if ! proxy_is_current; then
+    step "Download the proxy, Traefik $traefik_version" download_proxy
+  fi
   step "Set up Docker Engine" set_up_docker
-  step "Create the user arx" create_user
-  step "Install the service" install_files
-  step "Start arx" start_service
+  step "Create the users arx and arx-proxy" create_users
+  step "Install the services" install_files
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    step "Open ports 80 and 443 in firewalld" open_firewalld
+  fi
+  if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status | grep -q "Status: active"; then
+    step "Open ports 80 and 443 in ufw" open_ufw
+  fi
+  step "Start arx" start_service arx restart
+  step "Start the proxy" start_proxy
+  https=""
+  if [ -n "$public_ip" ]; then
+    echo "    ${dim}The certificate is from Let's Encrypt. You accept its terms:"
+    echo "    https://letsencrypt.org/repository/${reset}"
+    try "Get the HTTPS certificate" wait_for_https
+    [ "$status" -ne 0 ] || https=1
+  fi
   admin_command=""
   create_admin
 
@@ -291,13 +560,8 @@ main() {
     echo
   else
     box "arx is ready"
-    echo "  Only this server can open the page. On your computer, run:"
-    echo
-    echo "    ${bold}ssh -L 8080:127.0.0.1:8080 ${SUDO_USER:-root}@$(server_address)${reset}"
-    echo
-    echo "  Then open ${bold}http://127.0.0.1:8080${reset}"
-    echo
   fi
+  show_page_address
   if [ -n "$admin_command" ]; then
     echo "  arx has no admin, so nobody can log in. Create it on this server:"
     echo

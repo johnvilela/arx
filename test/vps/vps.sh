@@ -29,7 +29,7 @@ create() {
     --memory=1g --memory-swap=1g --cpus=2 \
     --cap-add=SYS_ADMIN --cap-add=NET_ADMIN --cap-add=SYS_RESOURCE --cgroupns=private \
     --security-opt=seccomp=unconfined --security-opt=apparmor=unconfined --security-opt=systempaths=unconfined \
-    --tmpfs=/run --tmpfs=/tmp -v /var/lib/docker -v /var/lib/containerd \
+    -v "$PWD/.cache:/arx/traefik:ro" --tmpfs=/run --tmpfs=/tmp -v /var/lib/docker -v /var/lib/containerd \
     --stop-signal=SIGRTMIN+3 arx-vps
 }
 
@@ -47,6 +47,14 @@ start() {
   docker cp -q install.sh "$name:/arx/install.sh"
   docker cp -q dist/. "$name:/arx/dist"
   address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
+  # A real VPS keeps its address, but Docker can give a new one after a stop.
+  docker exec "$name" sh -c '
+    sed -i "/^ARX_PUBLIC_IP=/d" /etc/environment && echo "ARX_PUBLIC_IP=$1" >>/etc/environment
+    unit=/etc/systemd/system/arx.service
+    if [ -f "$unit" ] && ! grep -qx "Environment=ARX_PUBLIC_IP=$1" "$unit"; then
+      sed -i "s/^Environment=ARX_PUBLIC_IP=.*/Environment=ARX_PUBLIC_IP=$1/" "$unit"
+      systemctl daemon-reload && systemctl restart arx
+    fi' sh "$address"
   tries=0
   until server true 2>/dev/null; do
     tries=$((tries + 1))
@@ -67,7 +75,11 @@ case "${1:-}" in
   ssh)
     shift
     start >&2
-    [ $# -gt 0 ] || echo "When arx is installed, open http://127.0.0.1:$port while this session is open."
+    [ $# -gt 0 ] || cat <<EOF
+When arx is installed, open https://$address. The browser warns, because the
+certificate is from Pebble, a local copy of Let's Encrypt. While this session
+is open, http://127.0.0.1:$port works too.
+EOF
     server -L "$port:127.0.0.1:8080" "$@"
     ;;
   stop)

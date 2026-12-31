@@ -1,0 +1,12 @@
+# A local copy of Let's Encrypt, so that the tests never use the real one.
+[Unit]
+Description=ACME server of the tests
+Before=arx.service arx-proxy.service
+
+[Service]
+Environment=PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0
+ExecStart=/pebble/pebble -config /pebble/pebble.json
+ExecStartPost=/bin/sh /pebble/trust.sh
+
+[Install]
+WantedBy=multi-user.target
