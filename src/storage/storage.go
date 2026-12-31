@@ -113,7 +113,8 @@ func migrate(db *sql.DB) error {
 			_, err = conn.ExecContext(ctx, "COMMIT")
 		}
 		if err != nil {
-			conn.ExecContext(ctx, "ROLLBACK") // A failure in the middle keeps the old version.
+			// Open closes the database: that ends the transaction, and a
+			// failure in the middle keeps the old version.
 			return err
 		}
 	}
