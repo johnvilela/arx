@@ -3,6 +3,7 @@ package storage
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -228,5 +229,32 @@ func TestOpenLeavesNoOpenFileWhenAMigrationFails(t *testing.T) {
 		if target, _ := os.Readlink("/proc/self/fd/" + file.Name()); strings.HasPrefix(target, path) {
 			t.Errorf("open after the failure: %s", target)
 		}
+	}
+}
+
+// An early version of arx kept a personal token of GitHub. arx uses a GitHub
+// App now and no page removes that token: the upgrade does.
+func TestOpenRemovesTheOldGitHubToken(t *testing.T) {
+	all := migrations
+	defer func() { migrations = all }()
+	migrations = all[:slices.Index(all, oldToken)]
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO secrets (name, value) VALUES ('github', x'00'), ('github-key', x'01');
+		INSERT INTO settings (name, value) VALUES ('github', 'octocat'), ('github-app', '42'), ('domain', 'arx.example.com')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	migrations = all
+	if db, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var left string
+	if err := db.QueryRow("SELECT group_concat(name, ' ') FROM (SELECT name FROM secrets UNION ALL SELECT name FROM settings ORDER BY name)").Scan(&left); err != nil || left != "domain github-app github-key" {
+		t.Errorf("after the upgrade: %q, %v, want all but the token", left, err)
 	}
 }

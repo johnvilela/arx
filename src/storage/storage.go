@@ -75,6 +75,10 @@ const jobs = `
 	CREATE UNIQUE INDEX jobs_queued ON jobs(service_id, action) WHERE state = 'Queued'
 `
 
+// An early version kept a personal token of GitHub. arx uses a GitHub App
+// now, and no page removes that token.
+const oldToken = "DELETE FROM secrets WHERE name = 'github'; DELETE FROM settings WHERE name = 'github'"
+
 // Each start runs the migrations that the database does not have. Never
 // change a migration that is in a release: add a new one at the end.
 var migrations = []string{
@@ -89,6 +93,7 @@ var migrations = []string{
 	// A push to the repository on GitHub deploys the service. A service that
 	// is there before this setting stays as it is: the admin turns it on.
 	"ALTER TABLE services ADD COLUMN on_push INTEGER NOT NULL DEFAULT 0",
+	oldToken,
 }
 
 func migrate(db *sql.DB) error {
