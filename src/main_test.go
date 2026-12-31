@@ -317,7 +317,8 @@ func TestRunRefusesAServiceOnItsOwnPort(t *testing.T) {
 // At the end, arx stops the job and saves its end before it closes the
 // database.
 func TestRunStopsTheJobAtTheEnd(t *testing.T) {
-	db, path, job := queue(t, "while :; do sleep 0.01; done")
+	// A fake Docker with an end: nothing stops it when the test program dies.
+	db, path, job := queue(t, "sleep 60")
 	_, stop := start(t, map[string]string{"ARX_DB": path, "ARX_ADDR": "127.0.0.1:0"})
 	wait(t, db, job, "Running")
 	if err := stop(); err != nil {

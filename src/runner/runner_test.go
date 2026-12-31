@@ -8,10 +8,12 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -328,8 +330,29 @@ func TestRunFailsBeforeDocker(t *testing.T) {
 func waiting(t *testing.T) (open string) {
 	t.Helper()
 	open = filepath.Join(t.TempDir(), "open")
-	docker(t, `echo started; while [ ! -e `+open+` ]; do sleep 0.01; done; echo finished`)
+	docker(t, `echo started; while [ ! -e `+open+` ] && kill -0 $PPID 2>/dev/null; do sleep 0.01; done; echo finished`)
 	return open
+}
+
+// A test program that dies by the time limit of the tests stops nothing. A
+// fake Docker that waits must end without it, or it takes the processor of
+// the computer until somebody stops it.
+func TestWaitingDockerEndsWithoutItsTest(t *testing.T) {
+	waiting(t)
+	// The shell starts Docker, waits for its first line and goes away, like
+	// a test program that dies while Docker waits.
+	said := filepath.Join(t.TempDir(), "said")
+	out, err := exec.Command("sh", "-c", `docker > "$0" 2>&1 & echo $!; until [ -s "$0" ]; do sleep 0.01; done`, said).Output()
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || pid < 1 {
+		t.Fatalf("start: %q, %v", out, err)
+	}
+	for end := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("the fake Docker waits without its test")
+		}
+	}
 }
 
 // watch follows a job from another goroutine: the test reads the output
