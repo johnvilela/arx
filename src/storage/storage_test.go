@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestOpenSetsPragmas(t *testing.T) {
@@ -59,6 +61,44 @@ func TestOpenKeepsConnectionsUnderLoad(t *testing.T) {
 	if closed := db.Stats().MaxIdleClosed; closed != 0 {
 		t.Errorf("%d connections were closed and opened again, want 0", closed)
 	}
+}
+
+// A connection keeps memory, and arx is at rest most of the time.
+func TestOpenClosesTheConnectionsAtRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "arx.db")
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec("INSERT INTO settings (name, value) VALUES ('a', 'b')"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Minute) // The clock of the test: it does not wait.
+		synctest.Wait()
+		if open := db.Stats().OpenConnections; open != 0 {
+			t.Errorf("%d connections are open at rest, want 0", open)
+		}
+
+		// The next request opens a connection again, with the same rules.
+		var value, keys string
+		if err := db.QueryRow("SELECT value, (SELECT * FROM pragma_foreign_keys) FROM settings").Scan(&value, &keys); err != nil || value+keys != "b1" {
+			t.Errorf("value = %q, foreign_keys = %q, %v, want b and 1", value, keys, err)
+		}
+		if _, err := db.Exec("UPDATE settings SET value = 'c'"); err != nil {
+			t.Fatal(err)
+		}
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			info, err := os.Stat(path + suffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o600 {
+				t.Errorf("permissions of arx.db%s = %o, want 600", suffix, got)
+			}
+		}
+	})
 }
 
 func TestOpenKeepsFilesPrivate(t *testing.T) {
