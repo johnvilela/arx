@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"arx/src/catalog"
@@ -19,11 +20,11 @@ const githubToken = "github_pat_supersecret"
 
 // fakeGitHub puts a local server in the place of GitHub. It knows one token,
 // and counts the requests.
-func fakeGitHub(t *testing.T) *int {
+func fakeGitHub(t *testing.T) *atomic.Int32 {
 	t.Helper()
-	calls := new(int)
+	calls := new(atomic.Int32)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*calls++
+		calls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+githubToken {
 			w.WriteHeader(http.StatusUnauthorized)
 		}
@@ -73,15 +74,15 @@ func TestConnectAndDisconnectGitHub(t *testing.T) {
 			t.Fatalf("connect = %d to %q:\n%s", rec.Code, rec.Header().Get("Location"), rec.Body)
 		}
 		s.wantToken(t, githubToken)
-		before := *calls
+		before := calls.Load()
 		body = s.home()
 		wantText(t, body, `<span class="state good">Connected as octocat</span>`, "Disconnect", `name="token" value=""`)
 		if strings.Contains(body, "supersecret") || strings.Contains(body, `type="password"`) {
 			t.Errorf("the page shows the token or asks for another one:\n%s", body)
 		}
 		// No work at rest: the page asks nothing to GitHub.
-		if *calls != before {
-			t.Errorf("the page made %d requests to GitHub", *calls-before)
+		if calls.Load() != before {
+			t.Errorf("the page made %d requests to GitHub", calls.Load()-before)
 		}
 
 		if code, _ := s.send(githubRequest("")); code != http.StatusSeeOther {
@@ -91,7 +92,7 @@ func TestConnectAndDisconnectGitHub(t *testing.T) {
 		if body := s.home(); strings.Contains(body, "octocat") || !strings.Contains(body, `type="password"`) {
 			t.Errorf("the page shows the old connection:\n%s", body)
 		}
-		if *calls != before {
+		if calls.Load() != before {
 			t.Error("the removal asked GitHub")
 		}
 	}
@@ -100,24 +101,21 @@ func TestConnectAndDisconnectGitHub(t *testing.T) {
 func TestRefusedGitHubTokenIsNotSaved(t *testing.T) {
 	calls := fakeGitHub(t)
 	s := newSite(t, ip)
-	check := func(token, problem, saved, page string) {
-		t.Helper()
+	const form = `name="token" type="password"`
+	for _, token := range []string{"wrong", `wrong"><script>alert(1)</script>`} {
 		code, body := s.send(githubRequest(token))
 		if code != http.StatusUnprocessableEntity {
 			t.Errorf("%q = %d, want 422", token, code)
 		}
-		wantText(t, body, problem, `role="alert"`, `aria-invalid="true"`, page)
+		wantText(t, body, "GitHub refused the token", `role="alert"`, `aria-invalid="true"`, form)
 		if strings.Contains(body, "<script>") || strings.Contains(body, "wrong") || strings.Contains(body, "sensitive") {
 			t.Errorf("the page shows the token or the answer of GitHub:\n%s", body)
 		}
-		s.wantToken(t, saved)
-		wantText(t, s.home(), page)
+		s.wantToken(t, "")
+		wantText(t, s.home(), form)
 	}
-	const form, refused = `name="token" type="password"`, "GitHub refused the token"
-	check("wrong", refused, "", form)
-	check(`wrong"><script>alert(1)</script>`, refused, "", form)
-	if *calls != 2 {
-		t.Errorf("GitHub got %d requests, want 2", *calls)
+	if calls.Load() != 2 {
+		t.Errorf("GitHub got %d requests, want 2", calls.Load())
 	}
 
 	// A refused token does not replace a good one.
@@ -188,8 +186,8 @@ func TestGitHubFormIsProtected(t *testing.T) {
 			t.Errorf("with the cookie %q = %d, want a redirect to /login", cookie, rec.Code)
 		}
 	}
-	if *calls != 0 {
-		t.Errorf("GitHub got %d requests", *calls)
+	if calls.Load() != 0 {
+		t.Errorf("GitHub got %d requests", calls.Load())
 	}
 	s.wantToken(t, "")
 }
@@ -246,5 +244,18 @@ func TestGitHubChangeFinishesWithoutTheBrowser(t *testing.T) {
 	s.wantToken(t, "")
 	if body := s.home(); strings.Contains(body, "octocat") {
 		t.Errorf("the page shows the old connection:\n%s", body)
+	}
+}
+
+// The login comes from another server: the page must not trust it.
+func TestGitHubLoginIsEscaped(t *testing.T) {
+	s := newSite(t, ip)
+	if _, err := s.db.Exec("INSERT INTO settings (name, value) VALUES ('github', '<script>alert(1)</script>')"); err != nil {
+		t.Fatal(err)
+	}
+	body := s.home()
+	wantText(t, body, "Connected as &lt;script&gt;")
+	if strings.Contains(body, "<script>alert") {
+		t.Errorf("the page has the script of the login:\n%s", body)
 	}
 }

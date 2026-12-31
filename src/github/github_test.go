@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,9 +57,10 @@ func safe(t *testing.T, err error) {
 }
 
 func TestRedirectDoesNotGetTheToken(t *testing.T) {
-	var got []string
+	// The other server must get no request: a redirect can also repeat a body.
+	var reached atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.Header.Get("Authorization"))
+		reached.Store(true)
 		w.Write([]byte(`{"login":"octocat","id":42}`))
 	}))
 	defer other.Close()
@@ -71,8 +73,8 @@ func TestRedirectDoesNotGetTheToken(t *testing.T) {
 		id, err := CreateHook(t.Context(), token, "org", "repo", hookURL, "supersecret")
 		safe(t, err)
 		safe(t, DeleteHook(t.Context(), token, "org", "repo", 7))
-		if login != "" || id != 0 || got != nil {
-			t.Errorf("%d: followed the redirect: user %q, webhook %d, the other server got %q", status, login, id, got)
+		if login != "" || id != 0 || reached.Load() {
+			t.Errorf("%d: followed the redirect: user %q, webhook %d, request to the other server: %v", status, login, id, reached.Load())
 		}
 	}
 }

@@ -529,6 +529,13 @@ func TestSecretsNeverReplaceALostKey(t *testing.T) {
 	if err := SetSecret(ctx, db, "github", ""); err != nil {
 		t.Fatal(err)
 	}
+	// Now no secret needs the lost key: a new key loses nothing.
+	if err := SetSecret(ctx, db, "github", "another"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Secret(ctx, db, "github"); got != "another" || err != nil {
+		t.Fatalf("new key: %q, %v", got, err)
+	}
 }
 
 // The removal of the old value and the new value are one step.
