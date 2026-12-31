@@ -228,6 +228,36 @@ func TestState(t *testing.T) {
 	}
 }
 
+// Docker can have a part of a service that arx could not delete: no edit
+// makes it a service with a pending deployment again.
+func TestSaveServiceRefusesAServiceInDeletion(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetState(ctx, db, id, "Deleting"); err != nil {
+		t.Fatal(err)
+	}
+	s.ID, s.Name, s.Env = id, "Other", "KEY=changed"
+	_, err = SaveService(ctx, db, s)
+	const want = "Request refused. The service is in deletion. Delete the service again."
+	if err == nil || err.Error() != want || !errors.Is(err, ErrRefused) {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+	got, err := Get(ctx, db, id)
+	if err != nil || got.State != "Deleting" || got.Name != "Web" || !strings.Contains(got.Env, "KEY=supersecret") {
+		t.Errorf("service = %s %s, %v, want no change", got.Name, got.State, err)
+	}
+	// The other refusal stays as it is.
+	s.ID = id + 1
+	if _, err := SaveService(ctx, db, s); err == nil || err.Error() != "Request refused. Project or service not found." {
+		t.Errorf("unknown service: %v", err)
+	}
+}
+
 func TestStorageFailures(t *testing.T) {
 	db, _ := database(t)
 	ctx := t.Context()

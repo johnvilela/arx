@@ -160,7 +160,14 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	} else {
 		_, err = result(tx.QueryRowContext(ctx, `
 			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,cpus=?,memory=?,on_push=?,
-			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.ID, s.ProjectID))
+			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? AND state<>'Deleting' RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.ID, s.ProjectID))
+		// Docker can have a part of a service in deletion: an edit must not
+		// make it a service that waits for a deployment. The update refused
+		// it: this only finds the words.
+		var deleting bool
+		if err != nil && tx.QueryRowContext(ctx, "SELECT 1 FROM services WHERE id=? AND project_id=? AND state='Deleting'", s.ID, s.ProjectID).Scan(&deleting) == nil {
+			err = fmt.Errorf("%w. The service is in deletion. Delete the service again.", ErrRefused)
+		}
 	}
 	if err == nil && replace {
 		err = saveEnv(ctx, tx, s)

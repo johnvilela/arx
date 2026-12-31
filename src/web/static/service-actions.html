@@ -4,6 +4,10 @@
   <h2 id="actions">Deployment</h2>
   <p class="value">{{template "state" .Service.State}}</p>
   {{with .Service.Ports}}<p>On the server, the app listens on <code>127.0.0.1:{{hostPort .}}</code>.</p>{{end}}
+  {{if eq .Service.State "Deleting"}}
+  {{/* A service in deletion takes no job: only a deletion goes on. */}}
+  {{if not .Removing}}<p class="problem">arx could not finish the deletion. Delete the service again.</p>{{end}}
+  {{else}}
   <form class="row" method="post" action="/services/{{.Service.ID}}/jobs">
     <button class="primary" name="action" value="deploy">Deploy</button>
     {{if $deployed}}
@@ -23,6 +27,7 @@
   </form>
   {{end}}{{end}}
   <p>A job waits for the jobs before it, then runs in the background. Its page shows the output of Docker.</p>
+  {{end}}
   {{if $deployed}}<p>Start, stop and restart keep the containers and their settings. Only a deployment uses new settings.</p>{{end}}
 </section>
 {{end}}

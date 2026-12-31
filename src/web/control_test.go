@@ -2,9 +2,11 @@ package web
 
 import (
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"arx/src/catalog"
 	"arx/src/runner"
@@ -19,11 +21,12 @@ func (s *site) setState(t *testing.T, state string) {
 
 // A button is there only when its action makes sense for the state. After
 // an edit or a failed deployment, arx does not know if the containers run.
+// A service in deletion takes no job.
 func TestServicePageOffersTheActionsOfItsState(t *testing.T) {
 	s := shop(t)
 	button := regexp.MustCompile(`<button[^>]* value="([a-z]+)"`)
 	for state, want := range map[string]string{
-		"Draft": "deploy", "Deploying": "deploy", "Deleting": "deploy",
+		"Draft": "deploy", "Deploying": "deploy", "Deleting": "",
 		"Deployed": "deploy restart stop", "Stopped": "deploy start",
 		"Changed": "deploy start restart stop", "Failed": "deploy start restart stop",
 	} {
@@ -35,13 +38,75 @@ func TestServicePageOffersTheActionsOfItsState(t *testing.T) {
 		for _, match := range button.FindAllStringSubmatch(form, -1) {
 			got = append(got, match[1])
 		}
-		if !found || strings.Join(got, " ") != want {
+		if found != (want != "") || strings.Join(got, " ") != want {
 			t.Errorf("%s: the buttons are %q, want %q:\n%s", state, got, want, form)
 		}
 		// Docker has no logs of a draft.
-		if logs := strings.Contains(form, `<a href="/services/1/logs">Logs</a>`); logs != (state != "Draft") {
+		if logs := strings.Contains(body, `<a href="/services/1/logs">Logs</a>`); logs != (state != "Draft" && state != "Deleting") {
 			t.Errorf("%s: the link to the logs is there: %v:\n%s", state, logs, form)
 		}
+	}
+}
+
+// Docker can refuse the removal of a service. The service then stays in
+// deletion: its page says what to do, and only a new deletion goes on.
+func TestServicePageOfADeletionThatDidNotEnd(t *testing.T) {
+	s := shop(t)
+	s.setState(t, "Deployed")
+	remove := func() (int, string) {
+		return s.send(form("/services/1/delete", "action", "delete-service", "id", "1"))
+	}
+	const advice = "arx could not finish the deletion. Delete the service again."
+	if _, body := s.get("/services/1"); strings.Contains(body, advice) {
+		t.Fatalf("the page of a deployed service talks about a deletion:\n%s", body)
+	}
+	fakeDocker(t, "exit 1")
+	if code, _ := remove(); code != http.StatusBadGateway {
+		t.Fatalf("delete = %d, want 502", code)
+	}
+	_, body := s.get("/services/1")
+	wantText(t, body, ">Deleting</span>", `<p class="problem">`+advice+`</p>`, `name="action" value="delete-service"`)
+	if strings.Contains(body, `action="/services/1/jobs"`) {
+		t.Errorf("the page of a service in deletion has actions:\n%s", body)
+	}
+	// No edit and no job bring the service back: Docker can have a part of it.
+	code, body := s.send(form("/services/1", "action", "service", "id", "1", "project", "1", "name", "Web", "kind", "image", "source", "redis"))
+	wantText(t, body, "Request refused. The service is in deletion. Delete the service again.", `<a href="/services/1">Back to the service</a>`)
+	if code != http.StatusUnprocessableEntity {
+		t.Errorf("edit = %d, want 422", code)
+	}
+	if code, _ := s.send(form("/services/1/jobs", "action", "deploy")); code != http.StatusUnprocessableEntity {
+		t.Errorf("deploy = %d, want 422", code)
+	}
+	if _, body := s.get("/services/1"); !strings.Contains(body, ">Deleting</span>") || strings.Contains(body, "redis") {
+		t.Errorf("the service changed:\n%s", body)
+	}
+
+	// While a deletion runs, the page does not say that it failed.
+	open := waitingDocker(t)
+	done := make(chan int, 1)
+	go func() {
+		code, _ := remove()
+		done <- code
+	}()
+	for end := time.Now().Add(10 * time.Second); !s.jobs.Removing(1); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no deletion runs")
+		}
+	}
+	_, body = s.get("/services/1")
+	wantText(t, body, ">Deleting</span>")
+	if strings.Contains(body, advice) || strings.Contains(body, `action="/services/1/jobs"`) {
+		t.Errorf("the page of a deletion that runs has the advice or actions:\n%s", body)
+	}
+	if err := os.WriteFile(open, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != http.StatusSeeOther {
+		t.Errorf("second delete = %d, want 303", code)
+	}
+	if code, _ := s.get("/services/1"); code != http.StatusNotFound {
+		t.Errorf("the service is still there: %d", code)
 	}
 }
 

@@ -21,6 +21,9 @@ type servicePage struct {
 	Project catalog.Project
 	Service catalog.Service // Without the values of its variables.
 	Jobs    []runner.Job
+	// A deletion of the service runs now. Without one, a service in the
+	// state Deleting is what a deletion left when Docker refused.
+	Removing bool
 }
 
 func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
@@ -37,6 +40,7 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 			missing(w, r, err)
 			return
 		}
+		page.Removing = jobs.Removing(id)
 		pages.ExecuteTemplate(w, "service.html", page)
 	})
 	mux.HandleFunc("POST /services/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {

@@ -55,7 +55,7 @@ When arx cannot write to its database, for example on a full disk, the dashboard
 
 The history of a service keeps its last 20 jobs. Arx keeps the output of each job, at most 4 MiB, in a folder next to the database (default on the VPS is `/var/lib/arx/arx.db.logs`) that only arx can read. Arx does not write the values of the variables there, but the output shows what a build prints. The files are plain text: arx takes out the colors and the other control sequences, so a terminal that shows a file obeys nothing in it.
 
-Cancel the jobs of a service before deleting it: a service with a job that waits or runs stays. Deleting a service also removes its history. A webhook on GitHub or GitLab that calls the service stays there: remove it there. Remove all services before deleting a project.
+Cancel the jobs of a service before deleting it: a service with a job that waits or runs stays. Deleting a service also removes its history. When Docker refuses the deletion, the service stays in the state **Deleting**: it takes no job and no change of its settings. Check that Docker runs, then delete the service again. A webhook on GitHub or GitLab that calls the service stays there: remove it there. Remove all services before deleting a project.
 
 Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
 

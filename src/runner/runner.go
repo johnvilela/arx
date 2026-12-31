@@ -54,6 +54,8 @@ type Runner struct {
 	running int64         // The ID of the last job that the worker took, and the function that stops it.
 	cancel  context.CancelFunc
 	stopped bool // The worker ended: the followers must not wait.
+	// The calls of Remove that work on each service now.
+	removals map[int64]int
 }
 
 // New returns a runner that keeps the output of each job in the folder dir.
@@ -400,6 +402,7 @@ var ErrDocker = errors.New("Docker could not remove the containers. Check that D
 // Remove deletes a service with its containers, its jobs and their output.
 // Docker keeps the named volumes.
 func (r *Runner) Remove(ctx context.Context, serviceID int64) error {
+	defer r.removal(serviceID)()
 	const busy = "EXISTS (SELECT 1 FROM jobs WHERE service_id=services.id AND state IN ('Queued','Running'))"
 	// One statement each: a job that comes at the same time wins or loses as
 	// a whole. From the state Deleting on, Add refuses new jobs.
