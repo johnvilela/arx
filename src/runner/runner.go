@@ -80,8 +80,9 @@ func (r *Runner) path(job Job) string {
 
 // Run runs the jobs, one at a time, in the order of arrival, until ctx ends.
 func (r *Runner) Run(ctx context.Context) error {
-	// arx stopped in the middle of these.
-	if _, err := r.db.ExecContext(ctx, `UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running';
+	// arx stopped in the middle of these. The end of ctx is not a failure:
+	// the short work in the database always ends.
+	if _, err := r.db.ExecContext(context.WithoutCancel(ctx), `UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running';
 		UPDATE services SET state='Failed' WHERE state='Deploying'`); err != nil {
 		return err
 	}

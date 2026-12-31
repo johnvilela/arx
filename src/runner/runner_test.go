@@ -597,6 +597,26 @@ func TestRunFailsTheJobsOfTheLastRun(t *testing.T) {
 	}
 }
 
+// The end of arx is not a failure of the worker, also right after the start.
+func TestRunEndsWithoutAnErrorWhenArxStops(t *testing.T) {
+	r, web := start(t)
+	if _, err := r.Add(t.Context(), web, "deploy", "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec("UPDATE jobs SET state='Running'"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Run(ctx); err != nil {
+		t.Errorf("run = %v, want no error", err)
+	}
+	// The job of the last run does not wait for the next start.
+	if job, err := Get(t.Context(), r.db, 1); err != nil || job.State != "Failed" {
+		t.Errorf("job = %+v, %v, want a failed job", job, err)
+	}
+}
+
 func TestRunCutsALongOutput(t *testing.T) {
 	r, web := start(t)
 	docker(t, `head -c 3000000 /dev/zero | tr '\0' a; head -c 3000000 /dev/zero | tr '\0' b; echo; echo the end; exit 1`)
