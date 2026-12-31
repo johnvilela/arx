@@ -172,3 +172,30 @@ func TestOpenKeepsTheOldVersionWhenAMigrationFails(t *testing.T) {
 		t.Errorf("the failed migration left a part: %v", err)
 	}
 }
+
+// arx and 'arx admin' can open an old database at the same time.
+func TestOpenWaitsForAnotherMigration(t *testing.T) {
+	defer func(old []string) { migrations = old }(migrations)
+	// A second run of this one fails: the column is already there.
+	migrations = append(migrations[:len(migrations):len(migrations)], "ALTER TABLE settings ADD COLUMN extra TEXT")
+	path := filepath.Join(t.TempDir(), "arx.db")
+	errs := make(chan error, 8)
+	var start sync.WaitGroup
+	start.Add(1)
+	for range cap(errs) {
+		go func() {
+			start.Wait()
+			db, err := Open(path)
+			if err == nil {
+				err = db.Close()
+			}
+			errs <- err
+		}()
+	}
+	start.Done()
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+}

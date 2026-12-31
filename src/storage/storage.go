@@ -2,6 +2,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/url"
@@ -88,15 +89,28 @@ var migrations = []string{
 }
 
 func migrate(db *sql.DB) error {
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+	ctx := context.Background()
+	// One connection keeps the write lock from the read of the version to the
+	// end of the migration: another arx that opens the same database waits,
+	// then reads the new version.
+	conn, err := db.Conn(ctx)
+	if err != nil {
 		return err
 	}
-	for ; version < len(migrations); version++ {
-		// One transaction: a failure in the middle keeps the old version.
-		_, err := db.Exec("BEGIN IMMEDIATE;" + migrations[version] + ";PRAGMA user_version = " + strconv.Itoa(version+1) + ";COMMIT")
+	defer conn.Close()
+	for version := 0; version < len(migrations); {
+		_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+		if err == nil {
+			err = conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+		}
+		if err == nil && version < len(migrations) {
+			_, err = conn.ExecContext(ctx, migrations[version]+";PRAGMA user_version = "+strconv.Itoa(version+1))
+		}
+		if err == nil {
+			_, err = conn.ExecContext(ctx, "COMMIT")
+		}
 		if err != nil {
-			db.Close() // This ends the open transaction.
+			conn.ExecContext(ctx, "ROLLBACK") // A failure in the middle keeps the old version.
 			return err
 		}
 	}
