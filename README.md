@@ -41,7 +41,7 @@ sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin
 
 ## Projects and services
 
-Open **Projects**, create a project and choose **New service**. Save the settings, then choose the name of the service. Each service has its own page with its state, its history, its settings and its deletion. The status shows the last deployment result or a saved edit awaiting deployment (Changed), not a live container health check.
+Open **Projects**, create a project and choose **New service**. Save the settings, then choose the name of the service. Each service has its own page with its state, its history, its webhook, its settings and its deletion. The status shows the last deployment result or a saved edit awaiting deployment (Changed), not a live container health check.
 
 **Deploy** adds a job to a queue. Arx runs the jobs in the background, one at a time, in the order of arrival. A second click while a deployment waits adds no second job. The page of a job shows the output of Docker while the job runs, also without JavaScript. You can close the page: the job continues. **Cancel** stops a job that waits or runs. A job that runs when arx stops fails: deploy again.
 
@@ -69,6 +69,20 @@ The following settings apply to the only container or to `app` in a stack.
 - **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and network but leaves volumes in Docker. A new service gets its own volumes.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps.
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
+
+## Webhook
+
+A webhook deploys a service without a click, for example after a push. On the page of a service, choose **Make a webhook**. Arx shows the address and a secret one time: copy them. **New secret** replaces the secret, and **Remove** turns the webhook off. Arx encrypts the secret in SQLite with the same key file as the variables.
+
+Send a `POST` request to the address, with the secret in one of three ways:
+
+- **GitHub** signs the request (`X-Hub-Signature-256`). In the repository, open **Settings**, **Webhooks** and **Add webhook**. Enter the address as the payload URL, choose the content type `application/json`, enter the secret and keep the push event.
+- **GitLab** sends the secret (`X-Gitlab-Token`). In the project, open **Settings**, **Webhooks** and **Add new webhook**. Enter the address, enter the secret as the secret token and choose **Push events**.
+- **A script or a CI job** sends a bearer token: `curl -X POST -H "Authorization: Bearer SECRET" https://arx.example.com/hooks/123`.
+
+A push from GitHub or GitLab deploys only the branch of the service, or the default branch of the repository when the service has no branch. Arx does nothing for another branch, a tag, a deleted branch or another event. A request from a script always deploys. The history shows the commit of the push. Requests while a deployment waits add no second job.
+
+GitHub and GitLab need the public HTTPS address of arx. The secret is never a part of the address. A request without the correct secret, or with a body of more than 1 MiB, gets the same answer as an address that does not exist: 404.
 
 ## GitHub
 

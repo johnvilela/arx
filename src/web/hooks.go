@@ -101,7 +101,7 @@ func handleHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *http.
 		note = push.note()
 	}
 	job, err := jobs.Add(r.Context(), service, "deploy", "webhook", note)
-	if errors.Is(err, catalog.ErrInvalid) { // The service is in deletion.
+	if errors.Is(err, catalog.ErrInvalid) { // The service is in deletion, or gone.
 		http.NotFound(w, r)
 		return
 	}
