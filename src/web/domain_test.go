@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
 	"encoding/pem"
@@ -119,7 +121,14 @@ func newSite(t *testing.T, ip string) *site {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &site{db: db, proxy: dashboard, cookie: login(t, db), dir: dir}
+	// These tests start after login. Seed a real session without hashing
+	// the password twice per case. Login tests exercise the complete flow.
+	token := rand.Text()
+	hash := sha256.Sum256([]byte(token))
+	if _, err := db.Exec("INSERT INTO sessions(token,expires_at) VALUES (?,unixepoch()+3600)", hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	return &site{db: db, proxy: dashboard, cookie: &http.Cookie{Name: sessionCookie, Value: token}, dir: dir}
 }
 
 func (s *site) send(req *http.Request) (int, string) {

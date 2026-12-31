@@ -1,4 +1,4 @@
-.PHONY: setup dev prod release check vet cover vuln browser-test install-test vps vps-stop vps-reset vps-test
+.PHONY: setup dev prod release check check-fast vet cover vuln browser-test install-test vps vps-stop vps-reset vps-test
 
 # The version of the vulnerability scanner.
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
@@ -29,7 +29,10 @@ release:
 	cd dist && sha256sum arx-* > checksums.txt
 
 # Run it with 'make -j check' to run the parts at the same time.
-check: vet cover vuln browser-test install-test
+check: check-fast install-test
+
+# Fast feedback while editing. The full check also boots real Linux servers.
+check-fast: vet cover vuln browser-test
 
 vet:
 	go vet -tags browser,install,vps ./...

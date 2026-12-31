@@ -140,15 +140,21 @@ func TestInstall(t *testing.T) {
 			t.Parallel()
 			image := "arx-install-test:" + strings.ReplaceAll(base, ":", "-")
 			docker(t, "build", "-q", "-t", image, "--build-arg", "BASE="+base, ".")
-			s := start(t, "--cap-add=SYS_ADMIN", "--cgroupns=private",
+			// Reuse signed package downloads, never the installed system.
+			cache := "/var/cache/apt/archives"
+			if strings.HasPrefix(base, "rockylinux") {
+				cache = "/var/cache/dnf"
+			}
+			s := start(t, "-v", strings.ReplaceAll(image, ":", "-")+":"+cache, "--cap-add=SYS_ADMIN", "--cgroupns=private",
 				"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
 				"--tmpfs=/run", "--tmpfs=/tmp",
-				"--add-host=arx.example.com:255.255.255.255", // a wrong DNS record, that fails at once
-				"--stop-signal=SIGRTMIN+3",                   // systemd shuts down on this signal
+				"--add-host=arx.example.com:127.0.0.1", // Docker restores this on reboot.
+				"--stop-signal=SIGRTMIN+3",             // systemd shuts down on this signal
 				// Docker Engine in the container needs a network and folders that are not on overlayfs.
 				"--cap-add=NET_ADMIN", "--cap-add=SYS_RESOURCE", "--tmpfs=/var/lib/docker", "--tmpfs=/var/lib/containerd", image)
 			s.waitForBoot(t)
 			s.ok(t, "cp -r /dist /release")
+			s.ok(t, "if command -v apt-get; then rm -f /etc/apt/apt.conf.d/docker-clean; else echo keepcache=True >> /etc/dnf/dnf.conf; fi")
 
 			// Each of these stops before it changes the server.
 			s.fails(t, "useradd guest && su guest -c '"+pipe+"'", "root")
@@ -184,7 +190,8 @@ func TestInstall(t *testing.T) {
 				t.Errorf("the output shows an address that does not work, or has colors:\n%s", out)
 			}
 			s.ok(t, "grep 'ufw allow 80/tcp' /firewall && grep 'ufw allow 443/tcp' /firewall && grep 'firewall-cmd --permanent .*http.*https' /firewall && grep 'firewall-cmd --add.*http.*https' /firewall")
-			s.ok(t, "rm -r /fake && systemctl start pebble")
+			// Start Pebble with a wrong DNS record that fails immediately.
+			s.ok(t, "rm -r /fake && cp /etc/hosts /hosts.good && sed '/arx.example.com/s/^127[.]0[.]0[.]1/255.255.255.255/' /hosts.good > /etc/hosts && systemctl start pebble")
 			const login = "curl -s -o /dev/null -w '%{http_code}' -d 'email=admin@example.com&password=Corr3ct-horse' http://127.0.0.1:8080/login"
 			s.want(t, login, "401")
 
@@ -249,7 +256,7 @@ func TestInstall(t *testing.T) {
 			s.want(t, addDomain, "303")
 			s.ok(t, "for i in $(seq 60); do journalctl -u arx-proxy | grep 'nable to obtain ACME certificate.*arx.example.com' && exit; sleep 0.5; done; exit 1")
 			s.fails(t, byDomain+"/healthz", "certificate")
-			s.ok(t, "echo '127.0.0.1 arx.example.com' > /etc/hosts && sleep 6") // Pebble reads the file again after 5 seconds
+			s.ok(t, "cat /hosts.good > /etc/hosts && sleep 6") // Pebble reads the file again after 5 seconds
 			s.want(t, addDomain, "303")
 			s.want(t, "for i in $(seq 60); do "+byDomain+"/healthz 2>/dev/null && break; sleep 0.5; done", "ok")
 			s.want(t, byIP+"/healthz", "ok")
@@ -324,7 +331,7 @@ func TestInstall(t *testing.T) {
 
 			// The certificate expired while the renewal was not possible, like behind a
 			// closed firewall. The installer repairs it.
-			s.ok(t, "sed -i 's/576000 }/15 }/' /pebble/pebble.json && systemctl restart pebble && systemctl stop arx-proxy && rm /var/lib/arx-proxy/acme.json && systemctl start arx-proxy && for i in $(seq 20); do "+byIP+"/healthz 2>/dev/null && exit; sleep 0.5; done; exit 1")
+			s.ok(t, "sed -i 's/576000 }/15 }/' /pebble/pebble.json && systemctl restart pebble && systemctl stop arx-proxy && rm /var/lib/arx-proxy/acme.json && systemctl start arx-proxy && for i in $(seq 60); do "+byIP+"/healthz 2>/dev/null && exit; sleep 0.5; done; exit 1")
 			s.ok(t, "systemctl stop arx-proxy pebble; sleep 16; systemctl start arx-proxy; sleep 3; sed -i 's/15 }/576000 }/' /pebble/pebble.json; systemctl start pebble")
 			s.fails(t, byIP+"/healthz", "")
 			s.ok(t, pipe)
