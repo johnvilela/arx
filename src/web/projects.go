@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,8 +73,9 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 }
 
 // changeFailed tells why arx refused a change. The address of a request
-// about one service has its ID: the page then shows the way back to it. The
-// way never comes from a header or a field, which can name another site.
+// about one service or one job has its ID: the page then shows the way back
+// to it. The way never comes from a header or a field, which can name
+// another site.
 func changeFailed(w http.ResponseWriter, r *http.Request, err error) {
 	code := http.StatusUnprocessableEntity
 	switch {
@@ -86,14 +88,18 @@ func changeFailed(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(code)
-	// shortcut: {id} is read as the ID of a service, which it is on all the
-	// routes that call this. Take the ID as an argument when a route with
-	// another {id}, such as the one of a job, needs this page.
-	service, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	pages.ExecuteTemplate(w, "project-error", struct {
-		Reason  string
-		Service int64
-	}{err.Error(), service})
+	back := struct {
+		Reason       string
+		Service, Job int64
+	}{Reason: err.Error()}
+	// {id} is the ID of a job in the addresses of the jobs, else of a service.
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if strings.HasPrefix(r.URL.Path, "/jobs/") {
+		back.Job = id
+	} else {
+		back.Service = id
+	}
+	pages.ExecuteTemplate(w, "project-error", back)
 }
 
 // changeProject makes the change of a form. It returns the ID of the service

@@ -465,6 +465,45 @@ func TestCancelStopsAJob(t *testing.T) {
 	}
 }
 
+// The runner refuses the cancel of a stop that runs. The visitor gets the
+// reason and the way back to the job, not an error of the server.
+func TestCancelShowsTheRefusalOfTheRunner(t *testing.T) {
+	s := shop(t)
+	open := waitingDocker(t)
+	// The job gets another number than its service: the way back is to the job.
+	if _, err := s.db.Exec("UPDATE services SET state='Deployed'; INSERT INTO jobs(id,service_id,action,trigger,note,state,queued_at) VALUES (4,1,'deploy','manual','','Done',1)"); err != nil {
+		t.Fatal(err)
+	}
+	s.work(t)
+	code, page := s.redirect(form("/services/1/jobs", "action", "stop"))
+	if code != http.StatusSeeOther || page != "/jobs/5" {
+		t.Fatalf("stop = %d %s, want a redirect to /jobs/5", code, page)
+	}
+	s.visit(t, page)
+	// The way back comes from the address only: a field or a header can
+	// name another site.
+	cancel := form(page+"/cancel", "back", "//evil.example/jobs/5")
+	cancel.Header.Set("Referer", "https://evil.example/jobs/5")
+	code, body := s.send(cancel)
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("cancel of a stop that runs = %d, want 422:\n%s", code, body)
+	}
+	wantText(t, body, "Request refused. A start, a stop or a restart that runs cannot be canceled", `<a href="/jobs/5">Back to the job</a>`, `<a href="/projects">Back to projects</a>`)
+	if strings.Contains(body, "/services/") || strings.Contains(body, "evil") {
+		t.Errorf("the way back names a service with the number of the job, or another site:\n%s", body)
+	}
+	// The stop goes on to its end.
+	if err := os.WriteFile(open, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := s.get(page); !strings.Contains(body, `good">Done`) {
+		t.Errorf("the job did not end well:\n%s", body)
+	}
+	if service, err := catalog.Get(t.Context(), s.db, 1); err != nil || service.State != "Stopped" {
+		t.Errorf("state = %s, %v, want Stopped", service.State, err)
+	}
+}
+
 // No worker tells the page of a job that waits: the cancel must do it.
 func TestCancelEndsThePageOfAJobThatWaits(t *testing.T) {
 	s := shop(t)

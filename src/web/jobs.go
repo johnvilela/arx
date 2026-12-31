@@ -99,12 +99,15 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		if !ok {
 			return
 		}
-		if err := jobs.Cancel(r.Context(), id); err != nil {
+		switch err := jobs.Cancel(r.Context(), id); {
+		case errors.Is(err, catalog.ErrInvalid):
+			changeFailed(w, r, err) // The runner cancels no start, stop or restart that runs.
+		case err != nil:
 			internalError(w, err)
-			return
+		default:
+			// The page of the job shows the result, also when the job ended before.
+			http.Redirect(w, r, "/jobs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 		}
-		// The page of the job shows the result, also when the job ended before.
-		http.Redirect(w, r, "/jobs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 	})
 }
 

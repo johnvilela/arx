@@ -110,6 +110,7 @@
   <body><main>
     <h1>Change unsuccessful</h1>
     <p role="alert" class="problem">{{.Reason}}</p>
+    {{with .Job}}<p><a href="/jobs/{{.}}">Back to the job</a></p>{{end}}
     {{with .Service}}<p><a href="/services/{{.}}">Back to the service</a></p>{{end}}
     <p><a href="/projects">Back to projects</a></p>
   </main></body>
