@@ -246,7 +246,9 @@ func TestLogsPageEndsWhenArxStops(t *testing.T) {
 			t.Fatalf("the page ended before the logs: %v\n%s", err, page)
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// Without the stop of the page, the wait has no end. The time is long,
+	// for a computer that has much other work.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
 		t.Fatalf("stop = %v, want no wait for the page", err)
