@@ -13,12 +13,18 @@
       </div>
       {{with .Job.Note}}<p>{{.}}</p>{{end}}
       {{if not .Job.Ended}}
+      {{if cancelable .Job}}
       <form class="row live" method="post" action="/jobs/{{.Job.ID}}/cancel">
-        <span class="state wait" role="status">{{.Job.State}}. The output comes while the job runs.</span>
+        {{template "job-state" .Job}}
         <button class="danger">Cancel</button>
       </form>
+      {{else}}
+      <p class="live">{{template "job-state" .Job}}</p>
+      {{end}}
       {{end}}
       <div class="output" role="region" aria-label="Output" tabindex="0"><pre>{{end}}
+
+{{define "job-state"}}<span class="state wait" role="status">{{.State}}. The output comes while the job runs.</span>{{end}}
 
 {{define "job-end"}}</pre></div>
       <p class="result">Result: {{template "state" .State}}{{with .Took}} after {{.}}{{end}}</p>

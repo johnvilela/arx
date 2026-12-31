@@ -161,13 +161,19 @@ func TestLogsPageStopsDockerWhenTheVisitorTakesNoText(t *testing.T) {
 	}
 }
 
-// follow opens the page of the logs on a real server and returns the answer
-// and the page until the text. It looks at the status first: a page that
-// follows has no end, and a test that waits for one leaves its Docker behind
-// when its time is over.
+// follow opens the page of the logs on a real server, like open.
 func (s *site) follow(t *testing.T, server *httptest.Server, status int, until string) (*http.Response, string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/services/1/logs", nil)
+	return s.open(t, server, "/services/1/logs", status, until)
+}
+
+// open opens a page on a real server and returns the answer and the page
+// until the text. It looks at the status first: a page that follows has no
+// end, and a test that waits for one leaves its Docker behind when its time
+// is over.
+func (s *site) open(t *testing.T, server *httptest.Server, path string, status int, until string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

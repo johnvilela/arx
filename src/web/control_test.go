@@ -2,8 +2,10 @@ package web
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +161,42 @@ func TestControlAddsAJob(t *testing.T) {
 	// The history names the action.
 	_, body := s.get("/services/1")
 	wantText(t, body, "stop 1", "start 2", "restart 3")
+}
+
+// Docker ends a start, a stop or a restart that already runs: a cancel then
+// only makes the result wrong. The pages offer the cancel where it works.
+func TestPagesOfferACancelOnlyWhereItWorks(t *testing.T) {
+	s := shop(t)
+	s.setState(t, "Deployed")
+	server := httptest.NewServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
+	t.Cleanup(server.Close)
+	for _, action := range []string{"deploy", "start", "stop", "restart"} {
+		id, err := s.jobs.Add(t.Context(), 1, action, "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := strconv.FormatInt(id, 10)
+		for _, state := range []string{"Queued", "Running", "Done"} {
+			if _, err := s.db.Exec("UPDATE jobs SET state=? WHERE id=?", state, id); err != nil {
+				t.Fatal(err)
+			}
+			if state == "Done" {
+				break // The next job is the only one that did not end.
+			}
+			_, service := s.get("/services/1")
+			// The page of a job that did not end has no end: the visitor goes away.
+			res, top := s.open(t, server, "/jobs/"+job, 200, "<pre>")
+			res.Body.Close()
+			wantText(t, service, `<a href="/jobs/`+job+`">`+action+` `+job+`</a>`, state+`</span>`)
+			wantText(t, top, `role="status">`+state+`. The output comes while the job runs.</span>`)
+			want := state == "Queued" || action == "deploy"
+			for name, page := range map[string]string{"service": service, "job": top} {
+				if got := strings.Contains(page, `action="/jobs/`+job+`/cancel"`) && strings.Contains(page, ">Cancel</button>"); got != want {
+					t.Errorf("%s %s: the page of the %s has a cancel: %v, want %v:\n%s", action, state, name, got, want, page)
+				}
+			}
+		}
+	}
 }
 
 // A service with a job that waits or runs cannot be deleted: its page shows

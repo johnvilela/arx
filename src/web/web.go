@@ -31,6 +31,11 @@ var (
 		"version":    func() string { return version },
 		// The port of the server in a mapping such as 8081:80.
 		"hostPort": func(ports string) string { port, _, _ := strings.Cut(ports, ":"); return port },
+		// A cancel works for a job that waits and for a deployment that
+		// runs. Docker ends a start, a stop or a restart that already runs.
+		"cancelable": func(job runner.Job) bool {
+			return job.State == "Queued" || job.State == "Running" && job.Action == "deploy"
+		},
 	}).ParseFS(static, "static/*.html"))
 	loginPage = pages.Lookup("login.html")
 	homePage  = pages.Lookup("home.html")

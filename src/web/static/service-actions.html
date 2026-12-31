@@ -20,11 +20,15 @@
     {{if ne .Service.State "Draft"}}<a href="/services/{{.Service.ID}}/logs">Logs</a>{{end}}
   </form>
   {{range .Jobs}}{{if not .Ended}}
+  {{if cancelable .}}
   <form class="row" method="post" action="/jobs/{{.ID}}/cancel">
     <a href="/jobs/{{.ID}}">{{.Action}} {{.ID}}</a>
     {{template "state" .State}}
     <button class="danger">Cancel</button>
   </form>
+  {{else}}
+  <p class="row"><a href="/jobs/{{.ID}}">{{.Action}} {{.ID}}</a> {{template "state" .State}}</p>
+  {{end}}
   {{end}}{{end}}
   <p>A job waits for the jobs before it, then runs in the background. Its page shows the output of Docker.</p>
   {{end}}
