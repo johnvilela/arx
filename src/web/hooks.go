@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"arx/src/catalog"
 	"arx/src/runner"
@@ -60,16 +61,59 @@ func registerHooks(mux *http.ServeMux, db *sql.DB) {
 	})
 }
 
-// handleHook deploys a service for a request that has the secret of its
+// shortcut: a body has at most 1 MiB, raise the limit when GitHub or GitLab
+// send a bigger push.
+const hookSize = 1 << 20
+
+// A caller has this time to send its body.
+var hookWait = 5 * time.Second
+
+// hooks answers the webhooks. Their callers have no session, and everybody
+// can send a body: arx hears only as many callers at the same time as it has
+// slots, so their bodies cannot fill the memory.
+type hooks struct {
+	db    *sql.DB
+	jobs  *runner.Runner
+	slots chan struct{}
+}
+
+func newHooks(db *sql.DB, jobs *runner.Runner) *hooks {
+	// shortcut: 8 callers at the same time, and slow ones can take all slots
+	// for a short time. Count the callers of one address when that happens.
+	return &hooks{db: db, jobs: jobs, slots: make(chan struct{}, 8)}
+}
+
+// limit refuses a body that is too big, and a caller that comes while all
+// slots are in use, before a read. It knows nothing about the webhook then,
+// so these answers are the same for every address.
+func (h *hooks) limit(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > hookSize {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case h.slots <- struct{}{}:
+			defer func() { <-h.slots }()
+			next(w, r)
+		default:
+			// GitHub shows a delivery that failed: the admin sends it again.
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "arx is busy. Send the request again.", http.StatusServiceUnavailable)
+		}
+	}
+}
+
+// service deploys a service for a request that has the secret of its
 // webhook. It has no session: the address is public and the secret is not.
 // It never logs a part of the request.
-func handleHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *http.Request) {
+func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 	// An unknown address, a service without a webhook and a wrong secret get
 	// the same answer.
 	var service int64
 	var branch, secret string
 	if runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64); err == nil {
-		if service, branch, secret, err = catalog.Hook(r.Context(), db, runID); err != nil {
+		if service, branch, secret, err = catalog.Hook(r.Context(), h.db, runID); err != nil {
 			internalError(w, err)
 			return
 		}
@@ -92,7 +136,7 @@ func handleHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *http.
 		}
 		note = push.note()
 	}
-	job, err := jobs.Add(r.Context(), service, "deploy", "webhook", note)
+	job, err := h.jobs.Add(r.Context(), service, "deploy", "webhook", note)
 	if errors.Is(err, catalog.ErrInvalid) { // The service is in deletion, or gone.
 		http.NotFound(w, r)
 		return
@@ -105,13 +149,13 @@ func handleHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *http.
 	fmt.Fprintf(w, "Deployment in the queue: job %d.\n", job)
 }
 
-// handleAppHook deploys the services that build the repository of a push
-// event of the GitHub App, and that deploy on a push. It has no session:
-// GitHub signs each request with the secret of the App. It never logs a
-// part of the request.
-func handleAppHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *http.Request) {
+// app deploys the services that build the repository of a push event of
+// the GitHub App, and that deploy on a push. It has no session: GitHub signs
+// each request with the secret of the App. It never logs a part of the
+// request.
+func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 	// Without the App there is no secret.
-	secret, err := catalog.Secret(r.Context(), db, "github-hook")
+	secret, err := catalog.Secret(r.Context(), h.db, "github-hook")
 	if err != nil {
 		internalError(w, err)
 		return
@@ -126,7 +170,7 @@ func handleAppHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *ht
 	}
 	count := 0
 	if r.Header.Get("X-GitHub-Event") == "push" {
-		services, err := catalog.Pushed(r.Context(), db, push.Repository.FullName)
+		services, err := catalog.Pushed(r.Context(), h.db, push.Repository.FullName)
 		if err != nil {
 			internalError(w, err)
 			return
@@ -136,7 +180,7 @@ func handleAppHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *ht
 				continue
 			}
 			// A service in deletion gets no job, and the others get theirs.
-			if _, err := jobs.Add(r.Context(), service.ID, "deploy", "webhook", push.note()); err == nil {
+			if _, err := h.jobs.Add(r.Context(), service.ID, "deploy", "webhook", push.note()); err == nil {
 				count++
 			} else if !errors.Is(err, catalog.ErrInvalid) {
 				internalError(w, err)
@@ -157,9 +201,15 @@ func handleAppHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *ht
 // reads its body.
 func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool) ([]byte, bool) {
 	if secret != "" {
-		// shortcut: a body has at most 1 MiB, raise the limit when GitHub or
-		// GitLab send a bigger push.
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		// A slow caller does not keep its slot. After that time the server
+		// closes the connection: what comes later is no new request.
+		connection := http.NewResponseController(w)
+		connection.SetReadDeadline(time.Now().Add(hookWait))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, hookSize))
+		if err == nil {
+			// The time was for the body, not for the work of arx.
+			connection.SetReadDeadline(time.Time{})
+		}
 		if err == nil && authentic(r.Header, secret, body, tokens) {
 			return body, true
 		}

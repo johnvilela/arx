@@ -114,6 +114,8 @@ Send a `POST` request to the address, with the secret in one of three ways:
 
 GitHub and GitLab need the public HTTPS address of arx. A secret is never a part of an address. A request without the correct signature or secret, or with a body of more than 1 MiB, gets the same answer as an address that does not exist: 404.
 
+Arx hears at most 8 webhook requests at the same time, and each one has 5 seconds to send its body. So requests without a secret cannot fill the memory of the server. While arx is busy, it answers 503: send the request again.
+
 ## GitHub
 
 The home page has a part **GitHub** that connects arx to your account with a token.
