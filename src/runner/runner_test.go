@@ -381,6 +381,56 @@ func TestFollowGetsTheOutputWhileTheJobRuns(t *testing.T) {
 	}
 }
 
+// After a restart of the server, Docker starts the containers before arx. A
+// container on the port of arx then gets what the proxy sends to arx: the
+// password of the admin.
+func TestCheckPortRefusesThePortOfArx(t *testing.T) {
+	r := &Runner{Port: 8080}
+	for _, ports := range []string{"8080:80", "8080:8080", " 8080:80", "8080 :80", "08080:80", "+8080:80", "8080"} {
+		if err := r.CheckPort(ports); !errors.Is(err, catalog.ErrInvalid) || !strings.Contains(err.Error(), "The port 8080 is the port of arx itself") {
+			t.Errorf("CheckPort(%q) = %v, want a refusal with the reason", ports, err)
+		}
+	}
+	for _, ports := range []string{"", "8081:80", "18080:80", "808:80", "80800:80", "9090:8080", "-8080:80"} {
+		if err := r.CheckPort(ports); err != nil {
+			t.Errorf("CheckPort(%q) = %v, want nil", ports, err)
+		}
+	}
+	// Without a port, such as in a test, there is nothing to refuse.
+	if err := (&Runner{}).CheckPort("0:80"); err != nil {
+		t.Errorf("CheckPort without the port of arx = %v, want nil", err)
+	}
+}
+
+// The address of arx can change after the save of a service: the check
+// comes again before each job.
+func TestRunRefusesAServiceOnThePortOfArx(t *testing.T) {
+	for port, want := range map[int]string{9090: "Failed", 9091: "Done"} {
+		t.Run(want, func(t *testing.T) {
+			r, web := start(t)
+			if _, err := catalog.SaveService(t.Context(), r.db, catalog.Service{ID: web, ProjectID: 1, Name: "Web", Kind: "image", Source: "nginx", Ports: "9090:80"}); err != nil {
+				t.Fatal(err)
+			}
+			r.Port = port
+			docker(t, `echo "Docker ran"`)
+			run(t, r)
+			id, err := r.Add(t.Context(), web, "deploy", "manual", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			output, job := follow(t, r, id)
+			refused := strings.Contains(output, "The port 9090 is the port of arx itself")
+			if job.State != want || refused != (want == "Failed") || strings.Contains(output, "Docker ran") != (want == "Done") {
+				t.Errorf("job = %+v, want a job that %s, and Docker only for another port:\n%s", job, want, output)
+			}
+			// Docker has nothing of a refused service: it stays a draft.
+			if got := state(t, r, web); (got == "Draft") != (want == "Failed") {
+				t.Errorf("state = %s after a job that %s", got, want)
+			}
+		})
+	}
+}
+
 // The end of a deployment does not hide an edit that came in the middle.
 func TestRunKeepsAnEditDuringTheDeployment(t *testing.T) {
 	r, web := start(t)

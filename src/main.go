@@ -88,6 +88,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	jobs := runner.New(db, socket, path+".logs")
+	// No service can have the port where arx really listens.
+	jobs.Port = ln.Addr().(*net.TCPAddr).Port
 	worker := make(chan error, 1)
 	go func() {
 		defer cancel()

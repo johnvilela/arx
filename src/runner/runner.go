@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,10 @@ func scan(row interface{ Scan(...any) error }) (job Job, err error) {
 
 // Runner keeps the queue of the jobs.
 type Runner struct {
+	// Port is the port where arx itself listens, or 0 when there is no check
+	// of the ports. Set it before Run and never change it.
+	Port int
+
 	db          *sql.DB
 	socket, dir string
 	wake        chan struct{} // Add tells the worker that a job waits.
@@ -55,6 +60,18 @@ type Runner struct {
 // The socket is the one of Docker Engine.
 func New(db *sql.DB, socket, dir string) *Runner {
 	return &Runner{db: db, socket: socket, dir: dir, wake: make(chan struct{}, 1), changed: make(chan struct{}), cancel: func() {}}
+}
+
+// CheckPort refuses ports, the setting of a service, when it asks for the
+// port of arx. After a restart of the server, Docker starts the containers
+// before arx: the container would take the port, and the proxy would send it
+// the password of the admin.
+func (r *Runner) CheckPort(ports string) error {
+	host, _, _ := strings.Cut(ports, ":")
+	if port, err := strconv.Atoi(strings.TrimSpace(host)); err == nil && port == r.Port && port != 0 {
+		return fmt.Errorf("%w. The port %d is the port of arx itself. Choose another port for the service.", catalog.ErrInvalid, port)
+	}
+	return nil
 }
 
 // tell wakes the followers.
@@ -168,7 +185,16 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 		return err
 	}
 	defer file.Close()
-	err = actions[job.Action](ctx, r, job.ServiceID, &output{r, file, limit})
+	// Before every action, so that a new one cannot forget it: the address of
+	// arx can change after the save of the service.
+	var ports string
+	err = r.db.QueryRowContext(ctx, "SELECT ports FROM services WHERE id=?", job.ServiceID).Scan(&ports)
+	if err == nil {
+		err = r.CheckPort(ports)
+	}
+	if err == nil {
+		err = actions[job.Action](ctx, r, job.ServiceID, &output{r, file, limit})
+	}
 	if err != nil {
 		// The reason, also when Docker did not start. It has no secret.
 		fmt.Fprintf(file, "\n%v\n", err)

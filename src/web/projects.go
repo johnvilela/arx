@@ -89,6 +89,9 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 	case "delete-project":
 		err = catalog.DeleteProject(ctx, db, id)
 	case "service":
+		if err := jobs.CheckPort(field("ports")); err != nil {
+			return err
+		}
 		project, _ := strconv.ParseInt(field("project"), 10, 64)
 		_, err = catalog.SaveService(ctx, db, catalog.Service{
 			ID: id, ProjectID: project, Name: field("name"),

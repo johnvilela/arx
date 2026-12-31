@@ -182,6 +182,36 @@ func TestServiceBranch(t *testing.T) {
 	}
 }
 
+// After a restart of the server, a container on the port of arx listens
+// there before arx, and the proxy sends it the password of the admin.
+func TestServiceRefusesThePortOfArx(t *testing.T) {
+	s := newSite(t, ip)
+	s.jobs.Port = 8080
+	if _, err := s.db.Exec("INSERT INTO projects(name) VALUES ('Site')"); err != nil {
+		t.Fatal(err)
+	}
+	_, list := saveService(t, s, 303, "0", "ports", "8081:80")
+	wantText(t, list, "127.0.0.1:8081:80")
+	for _, ports := range []string{"8080:80", " 8080:80 ", "8080:8080", "08080:80", "+8080:80", "8080 :80"} {
+		answer, list := saveService(t, s, 422, "1", "ports", ports)
+		wantText(t, answer, "The port 8080 is the port of arx itself")
+		wantText(t, list, "127.0.0.1:8081:80")
+	}
+	// The setting takes no address, and no port of the proxy.
+	for _, ports := range []string{"0.0.0.0:8080:80", "127.0.0.1:8080:80", "[::]:8080:80", ":8080:80", "80:80", "443:443"} {
+		answer, list := saveService(t, s, 422, "1", "ports", ports)
+		wantText(t, answer, "Check variables, volumes, ports and limits")
+		wantText(t, list, "127.0.0.1:8081:80")
+	}
+	// The form on the page of the service has another address.
+	form := url.Values{"action": {"service"}, "id": {"1"}, "project": {"1"}, "name": {"Web"}, "kind": {"image"}, "source": {"nginx"}, "ports": {"8080:80"}}
+	req := httptest.NewRequest("POST", "/services/1", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if code, answer := s.send(req); code != 422 || !strings.Contains(answer, "The port 8080 is the port of arx itself") {
+		t.Errorf("the page of the service: %d, want 422 with the reason:\n%s", code, answer)
+	}
+}
+
 func TestServiceLimits(t *testing.T) {
 	s := newSite(t, ip)
 	if _, err := s.db.Exec("INSERT INTO projects(name) VALUES ('Site')"); err != nil {

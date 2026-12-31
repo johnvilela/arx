@@ -21,12 +21,14 @@ func TestValid(t *testing.T) {
 	}
 }
 
+// A stack cannot publish a port or use the network of the server in its own
+// file: only the port setting of arx publishes a port.
 func TestRejectUnsafeSource(t *testing.T) {
 	for kind, inputs := range map[string][]string{
 		"build":   {"./"},
 		"image":   {"", "--privileged", "image;id", "nginx\n", "evil.local:8000/a", "127.0.0.1/a", "localhost/a", "registry.example.org/a", "a:pass@ghcr.io/a", "ghcr.io/../file", "$USER"},
 		"git":     {"http://github.com/a/b", "https://github.com/a/../b", "https://evil@github.com/user/project", "https://github.com.evil/a/b", "https://gitlab.com/a/../", "https://github.com/a/b#x", "file:///tmp/git"},
-		"compose": {"", "services:", "services:\n  app:", stack + "\n    privileged: true", stack + "\n  app:\n    image: nginx", stack + "\n    env_file: /etc/passwd", stack + "\ninclude: /tmp/file", strings.Replace(stack, "nginx:alpine", "$HOME", 1), `{"services":{"app":{"image":"user:pass@host","image":"nginx"}}}`, "services:\n  ../:\n    image: nginx", "services:\n  web:\n    image: file:///tmp"},
+		"compose": {"", "services:", "services:\n  app:", stack + "\n    privileged: true", stack + "\n  app:\n    image: nginx", stack + "\n    env_file: /etc/passwd", stack + "\ninclude: /tmp/file", strings.Replace(stack, "nginx:alpine", "$HOME", 1), `{"services":{"app":{"image":"user:pass@host","image":"nginx"}}}`, "services:\n  ../:\n    image: nginx", "services:\n  web:\n    image: file:///tmp", stack + "\n    ports:\n      - 8080:80", stack + "\n    ports: [\"8080:80\"]", stack + "\n    network_mode: host"},
 	} {
 		for _, input := range inputs {
 			if Valid(kind, input) {
@@ -47,7 +49,8 @@ func TestSettings(t *testing.T) {
 	for i, bad := range [][]string{
 		{"A", "A=\nA=1", "A=1\n", "=x", "A=B\x00", "A=x\rtest", "${HOME}=1", "a=" + strings.Repeat("x", 65536)},
 		{"/:/host", "../:/lib", "data:/var/../lib", "data:/", "name:relative", "data:/var:ro", "data:/etc\ndata:/home", "d:/x\ne:/x"},
-		{"22:22", "8080", "8080:0", "08080:80", "8080:99999", "65536:80", "0.0.0.0:8080:80", "8080:80/udp"},
+		// The proxy has the ports 80 and 443. An address or a second mapping could reach the port of arx.
+		{"22:22", "8080", "8080:0", "08080:80", "8080:99999", "65536:80", "0.0.0.0:8080:80", "8080:80/udp", "80:80", "443:443", "1023:80", "+8080:80", " 8080:80", "8080 :80", "8080:80 ", "127.0.0.1:8080:80", "[::]:8080:80", ":8080:80", "8080:80\n8081:81", "8080-8081:80"},
 	} {
 		for _, value := range bad {
 			var setting [3]string

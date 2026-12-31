@@ -285,6 +285,34 @@ func TestRunRunsTheJobs(t *testing.T) {
 	}
 }
 
+// A service with the port where arx listens now: after a restart of the
+// server its container would have the port first, and get the password of
+// the admin from the proxy. The worker knows the port and refuses the job.
+func TestRunRefusesAServiceOnItsOwnPort(t *testing.T) {
+	db, path, job := queue(t, "echo ran")
+	// A port that is free now. Its listener closes before arx takes the port.
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(free.Addr().String())
+	free.Close()
+	if _, err := catalog.SaveService(t.Context(), db, catalog.Service{ID: 1, ProjectID: 1, Name: "Web", Kind: "image", Source: "nginx", Ports: port + ":80"}); err != nil {
+		t.Fatal(err)
+	}
+	_, stop := start(t, map[string]string{"ARX_DB": path, "ARX_ADDR": "127.0.0.1:" + port})
+	if got := wait(t, db, job, "Done", "Failed"); got.State != "Failed" {
+		t.Errorf("job = %+v, want a job that failed", got)
+	}
+	output, err := os.ReadFile(filepath.Join(path+".logs", "1", "1.log"))
+	if err != nil || !strings.Contains(string(output), "The port "+port+" is the port of arx itself") || strings.Contains(string(output), "ran") {
+		t.Errorf("output = %q, %v, want the reason and no Docker", output, err)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+}
+
 // At the end, arx stops the job and saves its end before it closes the
 // database.
 func TestRunStopsTheJobAtTheEnd(t *testing.T) {
