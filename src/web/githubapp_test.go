@@ -184,7 +184,8 @@ var appKey = sync.OnceValue(func() string {
 })
 
 // gitHubAPI is a fake of the API of GitHub. It changes the code "good-code"
-// to an App one time, as GitHub does, and keeps what arx sent.
+// to an App one time, as GitHub does, and keeps what arx sent. The code
+// "other-code" is for the App of another person.
 type gitHubAPI struct {
 	sync.Mutex
 	app        map[string]any // What GitHub answers for the code.
@@ -192,8 +193,9 @@ type gitHubAPI struct {
 	used       bool
 	status     int      // Of the answer to a new webhook address.
 	asked      []string // The method, the path and the body of each request.
-	// A conversion takes one value when it arrives, and it answers when it
-	// gets a second one or when the channel closes. Nil: it answers at once.
+	// The conversion of "good-code" takes one value when it arrives, and it
+	// answers when it gets a second one or when the channel closes. Nil: it
+	// answers at once.
 	hold chan struct{}
 }
 
@@ -208,7 +210,7 @@ func fakeAPI(t *testing.T) *gitHubAPI {
 		api.asked = append(api.asked, r.Method+" "+r.URL.Path+" "+string(body))
 		hold := api.hold
 		api.Unlock()
-		if hold != nil && strings.HasSuffix(r.URL.Path, "/conversions") {
+		if hold != nil && r.URL.Path == "/app-manifests/good-code/conversions" {
 			<-hold
 			<-hold
 		}
@@ -224,6 +226,9 @@ func fakeAPI(t *testing.T) *gitHubAPI {
 			api.used = api.conversion == http.StatusCreated
 			w.WriteHeader(api.conversion)
 			json.NewEncoder(w).Encode(api.app)
+		case "POST /app-manifests/other-code/conversions":
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]any{"id": 43, "slug": "other-app", "owner": map[string]string{"login": "mallory"}, "pem": appKey(), "webhook_secret": "the-secret-of-mallory"})
 		case "PATCH /app/hook/config":
 			w.WriteHeader(api.status)
 			io.WriteString(w, "{}")
@@ -1134,10 +1139,10 @@ func TestGitHubAppStateHasOneHourFromItsStart(t *testing.T) {
 	if later == state || time.Since(c.started) > time.Minute {
 		t.Errorf("after 61 minutes: state %q started %v, want a new one", later, c.started)
 	}
-	if _, _, ok := c.end("session", state); ok {
+	if _, _, ok := c.end("session", state, "code"); ok {
 		t.Error("the old state ended a connection")
 	}
-	if _, _, ok := c.end("session", later); !ok {
+	if _, _, ok := c.end("session", later, "code"); !ok {
 		t.Error("the new state did not end the connection")
 	}
 	// A state that ended a connection waits no more.
@@ -1178,6 +1183,43 @@ func TestGitHubAppConnectionWaitsAgainWhenGitHubGivesNoAnswer(t *testing.T) {
 	if rec := b.get(target, s.cookie); rec.Code != http.StatusForbidden {
 		t.Errorf("the state after the connection = %d, want 403", rec.Code)
 	}
+}
+
+// The attack on a state that waits again: the state is in the address of
+// the page, and in the history of the browser. A person who knows it sends
+// the browser of the admin to arx with the code of their own App. arx would
+// then ask that App for its tokens, and that person could sign pushes.
+func TestGitHubAppStateThatWaitsAgainTakesOnlyItsCode(t *testing.T) {
+	api := fakeAPI(t)
+	api.conversion = http.StatusInternalServerError
+	logged := capture(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	state := b.start(t, s.cookie)
+	if rec := b.get("/github/connect?code=good-code&state="+state, s.cookie); rec.Code != http.StatusBadGateway {
+		t.Fatalf("GitHub fails: status = %d, want 502", rec.Code)
+	}
+	asked := len(api.asked)
+	// The public page sends the browser on, and the browser adds the session.
+	wantText(t, b.get("/github/callback?code=other-code&state="+state).Body.String(), `url=/github/connect?code=other-code&amp;state=`+state)
+	rec := b.get("/github/connect?code=other-code&state="+state, s.cookie)
+	if rec.Code != http.StatusForbidden || len(api.asked) != asked {
+		t.Errorf("another code with the state that waits again = %d, want 403; arx asked GitHub %v", rec.Code, api.asked[asked:])
+	}
+	s.wantApp(t, "", "", "")
+	// The code opens the key for one hour: arx keeps it out of the page and
+	// the log.
+	if told := rec.Body.String() + logged.String(); strings.Contains(told, "good-code") || strings.Contains(told, "other-code") {
+		t.Errorf("a code is in the page or the log:\n%s\n%s", rec.Body, logged)
+	}
+	// The other code did not end the connection: the admin tries again.
+	api.Lock()
+	api.conversion = http.StatusCreated
+	api.Unlock()
+	if rec := b.get("/github/connect?code=good-code&state="+state, s.cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("the code of the connection again = %d, want 303:\n%s", rec.Code, rec.Body)
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
 }
 
 // A refusal of GitHub ends the connection: the code is not good.
@@ -1226,42 +1268,77 @@ func TestGitHubAppStateThatWaitsAgainKeepsItsLimits(t *testing.T) {
 	state := c.start("session", "acme")
 	almost := time.Now().Add(-59 * time.Minute)
 	c.started = almost
-	org, turn, ok := c.end("session", state)
+	org, turn, ok := c.end("session", state, "code")
 	if org != "acme" || !ok {
 		t.Fatalf("end = %q, %v", org, ok)
 	}
-	c.again(state, turn)
-	if _, _, ok := c.end("other", state); ok {
+	c.again(state, "code", turn)
+	if _, _, ok := c.end("other", state, "code"); ok {
 		t.Error("another session ended the connection that waits again")
 	}
 	if !c.started.Equal(almost) {
 		t.Errorf("the connection that waits again started at %v, want the first start %v", c.started, almost)
 	}
-	if org, same, ok := c.end("session", state); org != "acme" || same != turn || !ok {
+	if org, same, ok := c.end("session", state, "code"); org != "acme" || same != turn || !ok {
 		t.Errorf("the session of the connection: end = %q, %d, %v, want acme, %d, true", org, same, ok, turn)
 	}
-	c.again(state, turn)
+	c.again(state, "code", turn)
 	c.started = time.Now().Add(-61 * time.Minute)
-	if _, _, ok := c.end("session", state); ok {
+	if _, _, ok := c.end("session", state, "code"); ok {
 		t.Error("the connection that waits again ended after its hour")
 	}
 
 	// A newer connection stays, also when it ended.
 	c = new(connection)
 	state = c.start("session", "")
-	_, turn, _ = c.end("session", state)
+	_, turn, _ = c.end("session", state, "code")
 	newer := c.start("other", "")
-	c.again(state, turn)
-	if _, _, ok := c.end("session", state); ok {
+	c.again(state, "code", turn)
+	if _, _, ok := c.end("session", state, "code"); ok {
 		t.Error("the old state took the place of a newer connection")
 	}
-	if _, _, ok := c.end("other", newer); !ok {
+	if _, _, ok := c.end("other", newer, "code"); !ok {
 		t.Error("the newer connection is gone")
 	}
-	c.again(state, turn)
+	c.again(state, "code", turn)
 	for _, session := range []string{"session", "other"} {
-		if _, _, ok := c.end(session, state); ok {
+		if _, _, ok := c.end(session, state, "code"); ok {
 			t.Errorf("the old state waits again for %q after a newer connection ended", session)
 		}
+	}
+}
+
+// arx does not know the code that GitHub makes: the first use of a state
+// takes any code. A state that waits again takes only that code, and arx
+// keeps the code no longer than the state.
+func TestGitHubAppStateKeepsItsCodeOnlyWhileItWaitsAgain(t *testing.T) {
+	c := new(connection)
+	state := c.start("session", "")
+	_, turn, ok := c.end("session", state, "first-code")
+	if !ok || c.code != nil {
+		t.Fatalf("the first use: %v, arx keeps a code: %t", ok, c.code != nil)
+	}
+	c.again(state, "first-code", turn)
+	if bytes.Contains(c.code, []byte("first-code")) {
+		t.Error("arx keeps the code itself, not its digest")
+	}
+	// Another code changes nothing: the admin can still try again.
+	for _, code := range []string{"other-code", "", "first-cod", "first-code2"} {
+		if _, _, ok := c.end("session", state, code); ok {
+			t.Errorf("the state that waits again took the code %q", code)
+		}
+	}
+	if _, _, ok := c.end("other", state, "first-code"); ok {
+		t.Error("another session ended the connection with the code")
+	}
+	if _, _, ok := c.end("session", state, "first-code"); !ok || c.code != nil {
+		t.Errorf("the same code again: %v, arx still keeps a code: %t", ok, c.code != nil)
+	}
+	// The next connection has a code of its own.
+	c.again(state, "first-code", turn)
+	c.started = time.Now().Add(-61 * time.Minute)
+	next := c.start("session", "")
+	if _, _, ok := c.end("session", next, "second-code"); !ok {
+		t.Error("a new connection did not take its code: arx kept the old one")
 	}
 }
