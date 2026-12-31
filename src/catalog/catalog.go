@@ -177,12 +177,10 @@ func Get(ctx context.Context, db *sql.DB, id int64) (Service, error) {
 		return Service{}, fmt.Errorf("%w. Service not found.", ErrInvalid)
 	}
 	if err == nil && data != nil {
-		aead, keyErr := envCipher(ctx, db, false)
-		if keyErr != nil {
-			return Service{}, keyErr
-		}
 		var plain []byte
-		plain, err = aead.Open(nil, nil, data, serviceID(id))
+		if plain, err = open(ctx, db, "", id, data); err != nil {
+			return Service{}, err
+		}
 		s.Env = string(plain)
 	}
 	return s, err

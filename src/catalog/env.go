@@ -14,18 +14,38 @@ import (
 	"syscall"
 )
 
-// Bind the ciphertext to its service so swapping two rows fails authentication.
-func serviceID(id int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(id)) }
+// Bind the ciphertext to its row and its use, so a secret that is moved to
+// another row or column fails authentication. The variables have the use "".
+func bound(use string, id int64) []byte {
+	return append(binary.BigEndian.AppendUint64(nil, uint64(id)), use...)
+}
+
+// seal encrypts a secret before it goes to the database.
+func seal(ctx context.Context, q queryer, use string, id int64, plain []byte) ([]byte, error) {
+	aead, err := envCipher(ctx, q, true)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Seal(nil, nil, plain, bound(use, id)), nil
+}
+
+// open decrypts a secret for the same use and row that seal had.
+func open(ctx context.Context, q queryer, use string, id int64, data []byte) ([]byte, error) {
+	aead, err := envCipher(ctx, q, false)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Open(nil, nil, data, bound(use, id))
+}
 
 func saveEnv(ctx context.Context, tx *sql.Tx, s Service) error {
 	var names []string
 	var data []byte
 	if s.Env != "" {
-		aead, err := envCipher(ctx, tx, true)
-		if err != nil {
+		var err error
+		if data, err = seal(ctx, tx, "", s.ID, []byte(s.Env)); err != nil {
 			return err
 		}
-		data = aead.Seal(nil, nil, []byte(s.Env), serviceID(s.ID))
 		for _, pair := range strings.Split(s.Env, "\n") {
 			name, _, _ := strings.Cut(pair, "=")
 			names = append(names, name)

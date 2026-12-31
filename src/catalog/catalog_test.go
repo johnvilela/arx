@@ -434,3 +434,21 @@ func TestLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretBoundToItsUse(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	data, err := seal(ctx, db, "hook", 7, []byte("supersecret"))
+	if err != nil || strings.Contains(string(data), "supersecret") {
+		t.Fatalf("seal: %q, %v", data, err)
+	}
+	if plain, err := open(ctx, db, "hook", 7, data); err != nil || string(plain) != "supersecret" {
+		t.Fatalf("open: %q, %v", plain, err)
+	}
+	if _, err := open(ctx, db, "token", 7, data); err == nil {
+		t.Error("secret opened for another use")
+	}
+	if _, err := open(ctx, db, "hook", 8, data); err == nil {
+		t.Error("secret opened for another row")
+	}
+}
