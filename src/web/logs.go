@@ -17,8 +17,10 @@ type logsPage struct {
 // registerLogs adds the page with the logs of the containers of a service.
 // The followers end when the context stopping ends.
 func registerLogs(mux *http.ServeMux, db *sql.DB, socket string, stopping context.Context) {
-	// Each follower is a process of Docker.
-	followers := make(chan struct{}, 4)
+	// Each follower is two processes of Docker, about 64 MB together.
+	// shortcut: a process for each page. Read the logs from the socket of
+	// Docker when more pages must follow at the same time.
+	followers := make(chan struct{}, 2)
 	mux.HandleFunc("GET /services/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(w, r)
 		if !ok {
@@ -36,7 +38,7 @@ func registerLogs(mux *http.ServeMux, db *sql.DB, socket string, stopping contex
 		case followers <- struct{}{}:
 			defer func() { <-followers }()
 		default:
-			page.End = "Four pages already follow logs. Close one of them, then open this page again."
+			page.End = "Two pages already follow logs. Close one of them, then open this page again."
 			w.WriteHeader(http.StatusTooManyRequests)
 			pages.ExecuteTemplate(w, "logs-top", page)
 			return

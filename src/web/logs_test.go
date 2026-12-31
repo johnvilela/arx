@@ -161,8 +161,8 @@ func TestLogsPageStopsDockerWhenTheVisitorTakesNoText(t *testing.T) {
 	}
 }
 
-// Each follower is a process of Docker.
-func TestLogsPageHasFourFollowersAtMost(t *testing.T) {
+// Each follower costs the server two processes of Docker.
+func TestLogsPageHasTwoFollowersAtMost(t *testing.T) {
 	s := logsShop(t)
 	open := waitingDocker(t)
 	server := httptest.NewServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
@@ -196,14 +196,14 @@ func TestLogsPageHasFourFollowersAtMost(t *testing.T) {
 		return res, page
 	}
 	var followers []*http.Response
-	for range 4 {
+	for range 2 {
 		res, _ := get(200, "started\n")
 		followers = append(followers, res)
 	}
 	_, page := get(http.StatusTooManyRequests, "</html>")
-	wantText(t, page, "<title>Logs of Web · arx</title>", "Four pages already follow logs", `href="/services/1"`)
+	wantText(t, page, "<title>Logs of Web · arx</title>", "Two pages already follow logs. Close one of them, then open this page again.", `href="/services/1"`)
 	if strings.Contains(page, "<pre>") || strings.Contains(page, "started") {
-		t.Errorf("the fifth follower has logs:\n%s", page)
+		t.Errorf("the third follower has logs:\n%s", page)
 	}
 	// The followers end with Docker: the next visitors get the logs again.
 	if err := os.WriteFile(open, nil, 0o600); err != nil {
@@ -216,7 +216,7 @@ func TestLogsPageHasFourFollowersAtMost(t *testing.T) {
 		}
 		wantText(t, string(rest), "finished\n</pre>", "The containers stopped.", "</html>")
 	}
-	for range 5 {
+	for range 3 {
 		if _, page := get(200, "</html>"); !strings.Contains(page, "finished\n</pre>") {
 			t.Errorf("after the end of the followers, the page has no logs:\n%s", page)
 		}
