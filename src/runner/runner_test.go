@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -631,6 +632,46 @@ func TestRunCutsALongOutput(t *testing.T) {
 	want := strings.Repeat("a", 3000000) + strings.Repeat("b", 4<<20-3000000) + cut + "\nexit status 1\n"
 	if output != want {
 		t.Errorf("output has %d bytes and ends with %q, want %d bytes that end with %q", len(output), output[len(output)-80:], len(want), want[len(want)-80:])
+	}
+}
+
+// The author of a repository controls the output of a build. After the cut
+// the file does not grow: more output must not make work for the followers.
+func TestOutputWakesTheFollowersOnlyWhenTheFileGrows(t *testing.T) {
+	r, _ := start(t)
+	file, err := os.Create(filepath.Join(t.TempDir(), "1.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	out := &output{r, file, 10}
+	// wakes counts the writes that wake the followers.
+	wakes := func(parts ...string) (count int) {
+		for _, part := range parts {
+			r.mu.Lock()
+			changed := r.changed
+			r.mu.Unlock()
+			if n, err := io.WriteString(out, part); n != len(part) || err != nil {
+				t.Fatalf("write = %d, %v, want all %d bytes", n, err, len(part))
+			}
+			select {
+			case <-changed:
+				count++
+			default:
+			}
+		}
+		return count
+	}
+	// The second write passes the limit: the file gets its start and the cut.
+	if got := wakes("12345", "6789012345"); got != 2 {
+		t.Errorf("%d wake-ups for 2 writes that the file takes, want 2", got)
+	}
+	if got := wakes(slices.Repeat([]string{"more"}, 1000)...); got != 0 {
+		t.Errorf("%d wake-ups after the cut, want 0", got)
+	}
+	content, err := os.ReadFile(file.Name())
+	if want := "1234567890\nThe output is longer than 4 MiB: arx cut it here.\n"; err != nil || string(content) != want {
+		t.Errorf("file = %q, %v, want %q", content, err, want)
 	}
 }
 

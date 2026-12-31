@@ -180,17 +180,19 @@ type output struct {
 }
 
 func (o *output) Write(p []byte) (int, error) {
+	// Docker continues after the cut, but the file does not grow: output
+	// without end must not wake the followers.
+	if o.left < 0 {
+		return len(p), nil
+	}
 	defer o.r.tell()
 	if len(p) <= o.left {
 		o.left -= len(p)
 		return o.file.Write(p)
 	}
-	// Docker continues, only the file stops to grow.
-	if o.left >= 0 {
-		o.file.Write(p[:o.left])
-		o.file.WriteString("\nThe output is longer than 4 MiB: arx cut it here.\n")
-		o.left = -1
-	}
+	o.file.Write(p[:o.left])
+	o.file.WriteString("\nThe output is longer than 4 MiB: arx cut it here.\n")
+	o.left = -1
 	return len(p), nil
 }
 
