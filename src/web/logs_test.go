@@ -268,6 +268,23 @@ func TestLogsPageEndsAfterItsTime(t *testing.T) {
 	s.follow(t, server, 200, "started\n")
 }
 
+// A service that runs and prints nothing still gets its page at once: an
+// empty tab says nothing about what goes on.
+func TestLogsPageOfAQuietServiceComesAtOnce(t *testing.T) {
+	s := logsShop(t)
+	// Without the first part, the page comes only at the end of its time.
+	logsTime = 10 * time.Second
+	t.Cleanup(func() { logsTime = 30 * time.Minute })
+	fakeDocker(t, "exec sleep 60")
+	server := httptest.NewServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
+	t.Cleanup(server.Close)
+	_, top := s.follow(t, server, 200, "<pre>")
+	wantText(t, top, "<title>Logs of Web · arx</title>", "The last 200 lines of each container")
+	if strings.Contains(top, `class="result"`) {
+		t.Errorf("the top of the page came only with its end:\n%s", top)
+	}
+}
+
 // An open page of logs does not delay the stop of arx, and Docker stops too.
 func TestLogsPageEndsWhenArxStops(t *testing.T) {
 	s := logsShop(t)
