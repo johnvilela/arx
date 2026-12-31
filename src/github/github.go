@@ -34,19 +34,23 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// call sends the token only in a header and only to GitHub. It reads the
-// answer into result when the status is want. An error never has the token
-// or the body of the answer.
+// call sends the token only in a header and only to GitHub: no header when
+// there is no token. It reads the answer into result when the status is
+// want. An error never has the token, the address or the body of the answer.
 func call(ctx context.Context, token, method, path string, body []byte, result any, want int) error {
 	// The address is fixed and the path is checked: the request is always valid.
 	req, _ := http.NewRequestWithContext(ctx, method, API+path, bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		// The error of the client has the address, and an address can have a
+		// code that is a secret: keep only the cause.
+		return fmt.Errorf("GitHub did not answer: %w", errors.Unwrap(err))
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

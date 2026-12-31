@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -9,6 +10,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
 	"time"
 )
 
@@ -43,4 +46,48 @@ func jwt(appID int64, key string, now time.Time) (string, error) {
 		return "", errKey
 	}
 	return text + "." + encode(signature), nil
+}
+
+// App is what GitHub gives one time, when it makes the App from a manifest.
+type App struct {
+	ID    int64
+	Slug  string // the name of the App in an address of GitHub
+	Owner string // the login of the account that has the App
+	Key   string // the private key, in PEM
+	// HookSecret is empty when the App has no webhook: no signature is
+	// valid then.
+	HookSecret string
+}
+
+var (
+	// The code goes into a path.
+	manifestCode = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
+	// arx puts these names in a page and in an address.
+	slug  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}$`)
+	login = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$`)
+)
+
+// Convert changes the code that GitHub gives after it makes the App into the
+// App and its secrets. The code is good for one use.
+func Convert(ctx context.Context, code string) (App, error) {
+	if !manifestCode.MatchString(code) {
+		return App{}, errors.New("this is not a code of GitHub")
+	}
+	var answer struct {
+		ID         int64
+		Slug       string
+		Owner      struct{ Login string }
+		Key        string `json:"pem"`
+		HookSecret string `json:"webhook_secret"`
+	}
+	// arx has no secret of GitHub yet: the code is the proof.
+	if err := call(ctx, "", "POST", "/app-manifests/"+code+"/conversions", nil, &answer, http.StatusCreated); err != nil {
+		return App{}, err
+	}
+	// A key that cannot sign is of no use.
+	_, err := jwt(answer.ID, answer.Key, time.Now())
+	if err != nil || answer.ID <= 0 || !slug.MatchString(answer.Slug) || !login.MatchString(answer.Owner.Login) {
+		return App{}, errAnswer
+	}
+	return App{answer.ID, answer.Slug, answer.Owner.Login, answer.Key, answer.HookSecret}, nil
 }
