@@ -41,7 +41,13 @@ sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin
 
 ## Projects and services
 
-Open **Projects**, create a project and choose **New service**. Save the settings, then choose **Deploy**. Keep the page open during the build. Arx handles one change at a time. The status shows the last deployment result or a saved edit awaiting deployment (Changed), not a live container health check. Use **Service settings** to edit or delete a service. Remove all services before deleting a project.
+Open **Projects**, create a project and choose **New service**. Save the settings, then choose the name of the service. Each service has its own page with its state, its history, its settings and its deletion. The status shows the last deployment result or a saved edit awaiting deployment (Changed), not a live container health check.
+
+**Deploy** adds a job to a queue. Arx runs the jobs in the background, one at a time, in the order of arrival. A second click while a deployment waits adds no second job. The page of a job shows the output of Docker while the job runs, also without JavaScript. You can close the page: the job continues. **Cancel** stops a job that waits or runs. A job that runs when arx stops fails: deploy again.
+
+The history of a service keeps its last 20 jobs. Arx keeps the output of each job, at most 4 MiB, in a folder next to the database (default on the VPS is `/var/lib/arx/arx.db.logs`) that only arx can read. Arx does not write the values of the variables there, but the output shows what a build prints.
+
+Cancel the jobs of a service before deleting it: a service with a job that waits or runs stays. Deleting a service also removes its history. Remove all services before deleting a project.
 
 Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
 
