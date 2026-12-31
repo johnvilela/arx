@@ -175,10 +175,15 @@ func TestOpenKeepsTheOldVersionWhenAMigrationFails(t *testing.T) {
 
 // arx and 'arx admin' can open an old database at the same time.
 func TestOpenWaitsForAnotherMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
 	defer func(old []string) { migrations = old }(migrations)
 	// A second run of this one fails: the column is already there.
 	migrations = append(migrations[:len(migrations):len(migrations)], "ALTER TABLE settings ADD COLUMN extra TEXT")
-	path := filepath.Join(t.TempDir(), "arx.db")
 	errs := make(chan error, 8)
 	var start sync.WaitGroup
 	start.Add(1)
