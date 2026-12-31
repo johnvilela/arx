@@ -188,10 +188,13 @@ func TestOnlyTheAdminDeploysANewOrAStoppedService(t *testing.T) {
 	want("after a start that failed", true)
 	job(ids[0], "start", "Queued")
 	want("with a start that waits", false)
-	job(ids[0], "stop", "Failed")
+	// A canceled stop is one that the admin took back.
 	job(ids[0], "stop", "Canceled")
-	want("after a stop that failed", false)
-	job(ids[0], "stop", "Done")
+	want("after a stop that the admin canceled", false)
+	// A stop that failed counts as a stop: without an answer of Docker, the
+	// stop can still end.
+	job(ids[0], "stop", "Failed")
+	want("after a stop that failed", true)
 	job(ids[0], "restart", "Done")
 	want("after a restart", false)
 	job(ids[0], "stop", "Done")
@@ -205,11 +208,14 @@ func TestOnlyTheAdminDeploysANewOrAStoppedService(t *testing.T) {
 	// a push with the correction must deploy.
 	job(ids[0], "deploy", "Failed")
 	want("after a deployment that failed", false)
-	job(ids[0], "stop", "Failed")
 	job(ids[0], "stop", "Canceled")
-	want("after a failed deployment and a stop that failed", false)
+	want("after a failed deployment and a canceled stop", false)
+	job(ids[0], "stop", "Failed")
+	want("after a failed deployment and a stop that failed", true)
+	job(ids[0], "start", "Done")
+	want("after a new start", false)
 	job(ids[0], "stop", "Running")
-	want("after a failed deployment and a new stop", true)
+	want("with a new stop that runs", true)
 }
 
 // A secret that somebody moves in the database must not open: not for

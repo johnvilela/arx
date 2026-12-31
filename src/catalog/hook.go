@@ -28,16 +28,19 @@ const removeHook = "UPDATE services SET hook=NULL WHERE id=? RETURNING id"
 // behind a stop that waits, and a start or a deployment of the admin that
 // waits ends the stop. A deployment that failed counts too: a push with the
 // correction must deploy. A webhook cannot add the first deployment after a
-// stop: the admin asked for it, or for a start before it.
+// stop: the admin asked for it, or for a start before it. And a stop that
+// failed counts: when arx lost it or Docker gave no answer, Docker can still
+// end it, and the jobs do not tell which failure it was. The admin asked for
+// the service to be down: a push must not decide the opposite.
 // The other jobs do not count. A start or a restart that failed left the
-// service as the stop left it, and a stop that failed did not stop it. A
-// canceled job is one that the admin took back.
+// service as the stop left it. A canceled job is one that the admin took
+// back.
 // shortcut: the history keeps the last 20 jobs of a service: after a stop
 // and 20 newer jobs that do not count, the stop is gone and a push deploys
 // again. Keep the last done job in the history, or add a column, when
 // somebody reports it.
 const OnlyAdmin = `(services.state IN ('Draft','Stopped') OR (SELECT j.action FROM jobs j WHERE j.service_id=services.id
-	AND (j.state IN ('Queued','Running','Done') OR j.action='deploy' AND j.state='Failed')
+	AND (j.state IN ('Queued','Running','Done') OR j.action IN ('deploy','stop') AND j.state='Failed')
 	ORDER BY j.id DESC LIMIT 1) IS 'stop')`
 
 // NewHook gives the service a new webhook secret, in place of the old one,

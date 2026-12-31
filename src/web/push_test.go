@@ -427,10 +427,9 @@ func TestWebhooksDoNotStartWhatTheAdminStopped(t *testing.T) {
 		// The admin asked for a deployment: a push with the correction deploys.
 		job("deploy", "Failed")
 		runs("a service in the state " + state + " after a deployment of the admin that failed")
+		// A stop that failed counts as a stop: Docker can still end it.
 		job("stop", "Failed")
-		runs("a service in the state " + state + " after a failed deployment and a stop that failed")
-		job("stop", "Done")
-		stopped("a service in the state " + state + " after a second stop")
+		stopped("a service in the state " + state + " after a stop that failed")
 		job("start", "Done")
 		runs("a service in the state " + state + " after a start")
 	}
@@ -441,13 +440,9 @@ func TestWebhooksDoNotStartWhatTheAdminStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped("a stopped service after a change of its settings")
-	job("stop", "Failed")
-	stopped("a stopped service after a second stop that failed")
 	job("deploy", "Done")
 	runs("a service that the admin deployed again")
-	// A stop that failed, or that the admin canceled, did not stop the service.
-	job("stop", "Failed")
-	runs("a service after a stop that failed")
+	// A stop that the admin canceled does not count: the admin took it back.
 	id, err := s.jobs.Add(t.Context(), 1, "stop", "manual", "")
 	if err != nil {
 		t.Fatal(err)
@@ -457,10 +452,10 @@ func TestWebhooksDoNotStartWhatTheAdminStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs("a service after a stop that the admin canceled")
-	// And a start of the admin that waits ends the stop: the admin wants the
-	// service to run.
-	job("stop", "Done")
-	stopped("a service after the last stop")
+	// A stop that failed counts. And a start of the admin that waits ends
+	// the stop: the admin wants the service to run.
+	job("stop", "Failed")
+	stopped("a service after a stop that failed")
 	job("start", "Queued")
 	runs("a stopped service with a start that waits")
 }
