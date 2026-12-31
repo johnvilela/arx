@@ -208,3 +208,24 @@ func TestFailedNewHookKeepsTheOldOne(t *testing.T) {
 	}
 	wantHook(t, db, runIDs[0], ids[0], secret)
 }
+
+func TestDeployOnPush(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	s.Kind, s.Source = "git", "https://github.com/org/repo"
+	// A new service with the setting, then a change to off and to on again.
+	for _, on := range []bool{true, false, true} {
+		s.OnPush = on
+		id, err := SaveService(ctx, db, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.ID = id
+		got, err := Get(ctx, db, id)
+		list, listErr := Projects(ctx, db)
+		if err != nil || listErr != nil || got.OnPush != on || list[0].Services[0].OnPush != on {
+			t.Fatalf("deploy on push = %v, %v, list = %+v, %v, want %v", got.OnPush, err, list, listErr, on)
+		}
+	}
+}

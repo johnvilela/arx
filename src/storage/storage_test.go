@@ -134,6 +134,12 @@ func TestOpenUpgradesAnOldDatabase(t *testing.T) {
 	if err := db.QueryRow("SELECT hook IS NOT NULL FROM services WHERE name='Web'").Scan(&hook); err != nil || hook {
 		t.Errorf("webhook = %v, %v, want none", hook, err)
 	}
+	// A push never deploys a service that was there before the setting: the
+	// admin turns it on.
+	var onPush bool
+	if err := db.QueryRow("SELECT on_push FROM services WHERE name='Web'").Scan(&onPush); err != nil || onPush {
+		t.Errorf("deploy on push = %v, %v, want off", onPush, err)
+	}
 }
 
 func TestOpenRunsEachMigrationOneTime(t *testing.T) {

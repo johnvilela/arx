@@ -25,6 +25,7 @@ type Service struct {
 	ID, ProjectID, RunID                                                 int64
 	Name, Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory, State string
 	Hook                                                                 bool // The service has a webhook. Its secret is never here.
+	OnPush                                                               bool // A push to its repository on GitHub deploys it.
 }
 
 // Spec returns what Docker needs to run the service, under its Docker ID.
@@ -83,7 +84,7 @@ func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT p.id,p.name,coalesce(s.id,0),coalesce(s.name,''),coalesce(s.kind,''),
 		       coalesce(s.source,''),coalesce(s.branch,''),coalesce(s.env_names,''),coalesce(s.volumes,''),coalesce(s.ports,''),
-		       coalesce(s.cpus,''),coalesce(s.memory,''),coalesce(s.state,''),coalesce(s.run_id,0),s.hook IS NOT NULL
+		       coalesce(s.cpus,''),coalesce(s.memory,''),coalesce(s.state,''),coalesce(s.run_id,0),s.hook IS NOT NULL,coalesce(s.on_push,0)
 		FROM projects p LEFT JOIN services s ON p.id=s.project_id ORDER BY p.name,s.name`)
 	if err != nil {
 		return nil, err
@@ -93,7 +94,7 @@ func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 	for rows.Next() {
 		var p Project
 		var s Service
-		if err := rows.Scan(&p.ID, &p.Name, &s.ID, &s.Name, &s.Kind, &s.Source, &s.Branch, &s.Env, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.RunID, &s.Hook); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &s.ID, &s.Name, &s.Kind, &s.Source, &s.Branch, &s.Env, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.RunID, &s.Hook, &s.OnPush); err != nil {
 			return nil, err
 		}
 		if len(list) == 0 || list[len(list)-1].ID != p.ID {
@@ -143,12 +144,12 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	defer tx.Rollback()
 	if s.ID == 0 {
 		s.ID, err = result(tx.QueryRowContext(ctx, `
-			INSERT INTO services(project_id,name,kind,source,branch,volumes,ports,cpus,memory)
-			VALUES (?,?,?,?,?,?,?,?,?) RETURNING id`, s.ProjectID, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory))
+			INSERT INTO services(project_id,name,kind,source,branch,volumes,ports,cpus,memory,on_push)
+			VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id`, s.ProjectID, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush))
 	} else {
 		_, err = result(tx.QueryRowContext(ctx, `
-			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,cpus=?,memory=?,
-			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.ID, s.ProjectID))
+			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,cpus=?,memory=?,on_push=?,
+			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.ID, s.ProjectID))
 	}
 	if err == nil && replace {
 		err = saveEnv(ctx, tx, s)
@@ -168,8 +169,8 @@ func SetState(ctx context.Context, db *sql.DB, id int64, state string) error {
 func Get(ctx context.Context, db *sql.DB, id int64) (Service, error) {
 	s := Service{ID: id}
 	var data []byte
-	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state,hook IS NOT NULL FROM services WHERE id=?`, id).
-		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.Hook)
+	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state,hook IS NOT NULL,on_push FROM services WHERE id=?`, id).
+		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.Hook, &s.OnPush)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Service{}, fmt.Errorf("%w. Service not found.", ErrInvalid)
 	}

@@ -86,6 +86,9 @@ var migrations = []string{
 	jobs,
 	// The secret of the webhook of a service, which only the key file can open.
 	"ALTER TABLE services ADD COLUMN hook BLOB",
+	// A push to the repository on GitHub deploys the service. A service that
+	// is there before this setting stays as it is: the admin turns it on.
+	"ALTER TABLE services ADD COLUMN on_push INTEGER NOT NULL DEFAULT 0",
 }
 
 func migrate(db *sql.DB) error {
