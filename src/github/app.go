@@ -150,3 +150,18 @@ func RepoToken(ctx context.Context, appID int64, key, owner, repo string) (strin
 	}
 	return access.Token, nil
 }
+
+// SetHookURL changes the address where GitHub sends the events of the App.
+func SetHookURL(ctx context.Context, appID int64, key, url string) error {
+	// An event has the name of a private repository.
+	if !strings.HasPrefix(url, "https://") {
+		return errors.New("the address of the webhook needs HTTPS")
+	}
+	proof, err := jwt(appID, key, time.Now())
+	if err != nil {
+		return err
+	}
+	// These types always have a JSON form.
+	body, _ := json.Marshal(map[string]string{"url": url, "content_type": "json"})
+	return call(ctx, proof, "PATCH", "/app/hook/config", body, nil, http.StatusOK)
+}

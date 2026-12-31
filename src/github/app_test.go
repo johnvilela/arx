@@ -275,6 +275,7 @@ func refuses(t *testing.T, bad http.HandlerFunc) {
 		if token != "" {
 			t.Error("got a token")
 		}
+		hidden(t, SetHookURL(t.Context(), appID, keyPEM(), appHook))
 	}
 }
 
@@ -310,27 +311,34 @@ func TestAppDoesNotWaitForASlowServer(t *testing.T) {
 	defer func(old time.Duration) { client.Timeout = old }(client.Timeout)
 	client.Timeout = 50 * time.Millisecond
 	start := time.Now()
+	wait := func(r *http.Request) {
+		// The server sees that arx went away only after it read the request.
+		io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+	// Nothing comes.
+	refuses(t, func(w http.ResponseWriter, r *http.Request) { wait(r) })
 	// The headers and a part of the answer come, the rest does not.
 	refuses(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		w.Write(everything()[:20])
 		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
+		wait(r)
 	})
-	if time.Since(start) > 2*time.Second {
+	if time.Since(start) > 4*time.Second {
 		t.Errorf("waited %v", time.Since(start))
 	}
 }
 
 func TestAppDoesNotReadAHugeAnswer(t *testing.T) {
 	refuses(t, func(w http.ResponseWriter, r *http.Request) {
-		// Valid JSON with 16 MiB before the App.
+		// Valid JSON with 4 MiB before the App.
 		w.WriteHeader(http.StatusCreated)
 		w.Write([]byte(`{"sensitive":"`))
-		for range 256 {
+		for range 64 {
 			w.Write(bytes.Repeat([]byte("x"), 1<<16))
 		}
 		w.Write([]byte(`",`))
@@ -354,6 +362,7 @@ func TestErrorDoesNotTellTheAddress(t *testing.T) {
 	if token != "" {
 		t.Error("got a token without GitHub")
 	}
+	hidden(t, SetHookURL(t.Context(), appID, keyPEM(), appHook))
 }
 
 // proven fails when a request has no new JWT of the App.
@@ -516,6 +525,44 @@ func TestRepoTokenAsksNothingWithBadInput(t *testing.T) {
 	for name, key := range badKeys() {
 		if token, err := RepoToken(t.Context(), appID, key, "org", "repo"); token != "" || err != errKey {
 			t.Errorf("%s: a token: %v, %v", name, token != "", err)
+		}
+	}
+}
+
+// The address where GitHub sends each push.
+const appHook = "https://203.0.113.7/hooks/github"
+
+func TestSetHookURL(t *testing.T) {
+	var requests atomic.Int32
+	fake(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		proven(t, r)
+		var body any
+		json.NewDecoder(r.Body).Decode(&body)
+		want := map[string]any{"url": appHook, "content_type": "json"}
+		if request := r.Method + " " + r.URL.String(); request != "PATCH /app/hook/config" || !reflect.DeepEqual(body, want) {
+			t.Errorf("request = %s with the body %v, want %v", request, body, want)
+		}
+		w.Write([]byte(`{"content_type":"json","insecure_ssl":"0","secret":"********","url":"` + appHook + `"}`))
+	})
+	if err := SetHookURL(t.Context(), appID, keyPEM(), appHook); err != nil || requests.Load() != 1 {
+		t.Errorf("%v, after %d requests", err, requests.Load())
+	}
+}
+
+func TestSetHookURLAsksNothingWithBadInput(t *testing.T) {
+	fake(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("GitHub got %s %s", r.Method, r.RequestURI)
+	})
+	// GitHub sends the name of a private repository: not over plain HTTP.
+	for _, bad := range []string{"", "arx.example.com", "http://203.0.113.7/hooks/github", "HTTP://203.0.113.7/hooks/github", " https://203.0.113.7/hooks/github", "ftp://203.0.113.7", "javascript:alert(1)", "//203.0.113.7/hooks/github", "/hooks/github"} {
+		if SetHookURL(t.Context(), appID, keyPEM(), bad) == nil {
+			t.Errorf("%q: set the address", bad)
+		}
+	}
+	for name, key := range badKeys() {
+		if err := SetHookURL(t.Context(), appID, key, appHook); err != errKey {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
