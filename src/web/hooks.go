@@ -287,8 +287,8 @@ func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool
 		// closes the connection: what comes later is no new request.
 		connection := http.NewResponseController(w)
 		connection.SetReadDeadline(time.Now().Add(hookWait))
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, hookSize))
-		if err == nil {
+		var err error
+		if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, hookSize)); err == nil {
 			// The time was for the body, not for the work of arx.
 			connection.SetReadDeadline(time.Time{})
 			if signature, ok = authentic(r.Header, secret, body, tokens); ok {
