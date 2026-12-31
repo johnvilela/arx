@@ -130,7 +130,6 @@ func TestRefuseASourceThatReadsTheServer(t *testing.T) {
 		`ln -s ` + target + ` "$dest/dockerfile"`,
 		`ln -s ` + target + ` "$dest/.DockerIgnore"`,
 		`echo FROM scratch > "$dest/real"; ln -s real "$dest/Dockerfile"`,
-		`mkdir "$dest/Dockerfile"`,
 		`mkfifo "$dest/Dockerfile"`,
 	} {
 		record := fakeTools(t, attack, "")
@@ -146,6 +145,14 @@ func TestRefuseASourceThatReadsTheServer(t *testing.T) {
 	record := fakeTools(t, `echo FROM scratch > "$dest/Dockerfile"; ln -s `+target+` "$dest/README"; mkdir "$dest/sub"; ln -s `+target+` "$dest/sub/Dockerfile"`, "")
 	if err := Up(t.Context(), "/run/docker.sock", private(t), nil); err != nil || got(t, record, "docker") == "" {
 		t.Errorf("a link with another name: %v", err)
+	}
+	// A folder is not a link: Docker 29 with Buildx 0.39 reads nothing
+	// through a folder with one of these names, also not a link in it.
+	for _, folder := range []string{"dockerfiles", "Dockerfile.d", "dockerfile-templates", "Dockerfile.rego", ".dockerignore", "Dockerfile.dockerignore", "Dockerfile"} {
+		record := fakeTools(t, `mkdir "$dest/`+folder+`"; ln -s `+target+` "$dest/`+folder+`/Dockerfile"`, "")
+		if err := Up(t.Context(), "/run/docker.sock", private(t), nil); err != nil || got(t, record, "docker") == "" {
+			t.Errorf("a folder with the name %s: %v, Docker ran: %t", folder, err, got(t, record, "docker") != "")
+		}
 	}
 }
 

@@ -105,7 +105,7 @@ When the App is not installed on a repository, arx builds it as a public one. A 
 A private repository has three limits:
 
 - Arx does not get its submodules.
-- `Dockerfile`, `.dockerignore` and each file with a name that starts with `Dockerfile` must be files, not links: the Docker CLI can follow a link to a file of the server.
+- At the top of the repository, `Dockerfile`, `.dockerignore` and each name that starts with `Dockerfile` must not be a link: the Docker CLI can follow a link to a file of the server. A folder with such a name is no problem.
 - Arx follows no redirect of GitHub. After a new name of the repository, enter the new address in the service.
 
 ## Deploy on push

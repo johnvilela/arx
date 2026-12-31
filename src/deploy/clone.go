@@ -42,10 +42,11 @@ func clone(ctx context.Context, source, token, dir string, out io.Writer) error 
 	entries, readErr := os.ReadDir(dir)
 	// The Docker CLI reads the Dockerfile and the files with its name and
 	// more on the server, and .dockerignore. It can follow a link to a file
-	// of the server, such as the key of arx, and print a part of it.
+	// of the server, such as the key of arx, and print a part of it. It reads
+	// nothing through a folder.
 	for _, e := range entries {
 		name := strings.ToLower(e.Name())
-		if (strings.HasPrefix(name, "dockerfile") || name == ".dockerignore") && !e.Type().IsRegular() {
+		if (strings.HasPrefix(name, "dockerfile") || name == ".dockerignore") && !e.Type().IsRegular() && !e.IsDir() {
 			err = fmt.Errorf("%q in the repository is not a regular file: arx does not build it", e.Name())
 		}
 	}

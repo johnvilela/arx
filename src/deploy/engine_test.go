@@ -334,8 +334,42 @@ func main(){
 	if out, err := private(locked.URL+"/moved/app.git", "private", token); err == nil || leaked.Load() {
 		t.Errorf("redirect: %v, the open server got the token: %t:\n%s", err, leaked.Load(), out)
 	}
+	// A folder with the name of a file that the Docker CLI reads, and a link
+	// in it to a file of the server: Docker reads nothing through the folder.
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("the-key-of-arx\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	folders := func(branch string, names ...string) (string, error) {
+		t.Helper()
+		run("checkout", "-qb", branch, "private")
+		for _, name := range names {
+			if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, link := range []string{"Dockerfile", name, "policy.rego"} {
+				if err := os.Symlink(key, filepath.Join(dir, name, link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		run("add", ".")
+		run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", branch)
+		out, err := private(locked.URL+"/app.git", branch, token)
+		if strings.Contains(out+fmt.Sprint(err), "the-key-of-arx") {
+			t.Errorf("%s: Docker read a file of the server:\n%s\n%v", branch, out, err)
+		}
+		return out, err
+	}
+	if out, err := folders("folders", "dockerfiles", "Dockerfile.d", ".dockerignore", "Dockerfile.dockerignore"); err != nil {
+		t.Errorf("folders with the name of a Dockerfile: %v:\n%s", err, out)
+	}
+	// Docker refuses this one by itself.
+	if out, err := folders("policy-folder", "Dockerfile.rego"); err == nil {
+		t.Errorf("a folder in the place of the policy file: Docker built it:\n%s", out)
+	}
 	// A link in the repository to a file of the server.
-	run("checkout", "-qb", "attack")
+	run("checkout", "-qb", "attack", "private")
 	if err := os.Symlink("/etc/hostname", filepath.Join(dir, "Dockerfile.rego")); err != nil {
 		t.Fatal(err)
 	}
