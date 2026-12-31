@@ -907,6 +907,41 @@ func TestGitHubAppChangeFinishesWithoutTheBrowser(t *testing.T) {
 	s.wantApp(t, "", "", "")
 }
 
+// roundTrip makes a transport of a function.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// GitHub took the new address: arx keeps it, also when the browser goes away
+// at the moment of the answer of GitHub.
+func TestGitHubAppKeepsTheAddressThatGitHubTook(t *testing.T) {
+	api := fakeAPI(t)
+	api.status = http.StatusInternalServerError
+	capture(t)
+	s := newSite(t, ip)
+	// Without the check of the session: a closed browser ends that too.
+	arx := http.NewServeMux()
+	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket)
+	browser{arx, s}.connectApp(t, s.cookie)
+	s.wantApp(t, noHook, appKey(), "the-hook-secret")
+	api.status = http.StatusOK
+
+	here, leave := context.WithCancel(t.Context())
+	transport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		resp, err := transport.RoundTrip(r)
+		leave()
+		return resp, err
+	})
+	rec := httptest.NewRecorder()
+	arx.ServeHTTP(rec, httptest.NewRequest("POST", "/github/hook", nil).WithContext(here))
+	if rec.Code != http.StatusSeeOther || here.Err() == nil {
+		t.Errorf("status = %d, the browser left: %t, want 303 after it left:\n%s", rec.Code, here.Err() != nil, rec.Body)
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+}
+
 func TestGitHubAppFormsHideTheirErrors(t *testing.T) {
 	api := fakeAPI(t)
 	capture(t)
