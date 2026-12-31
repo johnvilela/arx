@@ -175,7 +175,7 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 // request.
 func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 	// Without the App there is no secret.
-	secret, err := catalog.Secret(r.Context(), h.db, "github-hook")
+	secret, err := catalog.AppHook(r.Context(), h.db)
 	if err != nil {
 		internalError(w, err)
 		return

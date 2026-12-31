@@ -45,7 +45,10 @@ func RemoveHook(ctx context.Context, db *sql.DB, serviceID int64) error {
 
 // Hook returns the service with this Docker ID, its branch and the secret
 // of its webhook, to check a request. The secret is empty when there is no
-// such service or it has no webhook. Never render or log the secret.
+// such service, when it has no webhook and when the key file cannot open
+// the secret: the caller of a webhook must not learn which one, and cannot
+// fill the log with it. The page of a job shows a problem of the key.
+// Never render or log the secret.
 func Hook(ctx context.Context, db *sql.DB, runID int64) (serviceID int64, branch, secret string, err error) {
 	var data []byte
 	err = db.QueryRowContext(ctx, "SELECT id,branch,hook FROM services WHERE run_id=? AND hook IS NOT NULL", runID).Scan(&serviceID, &branch, &data)
@@ -56,7 +59,26 @@ func Hook(ctx context.Context, db *sql.DB, runID int64) (serviceID int64, branch
 		return 0, "", "", err
 	}
 	plain, err := open(ctx, db, "hook", serviceID, data)
-	return serviceID, branch, string(plain), err
+	if err != nil {
+		return 0, "", "", nil
+	}
+	return serviceID, branch, string(plain), nil
+}
+
+// AppHook returns the webhook secret of the GitHub App, to check a request.
+// Like the secret of Hook, it is empty when there is no App and when the key
+// file cannot open it.
+func AppHook(ctx context.Context, db *sql.DB) (string, error) {
+	var data []byte
+	err := db.QueryRowContext(ctx, "SELECT value FROM secrets WHERE name='github-hook'").Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	plain, _ := open(ctx, db, "github-hook", 0, data)
+	return string(plain), nil
 }
 
 // Pushed returns the Git services that deploy on a push to this repository

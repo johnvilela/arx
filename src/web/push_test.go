@@ -282,6 +282,49 @@ func TestAppHookRefusesWithoutTheSignatureOfTheApp(t *testing.T) {
 	}
 }
 
+// Without the key file, arx cannot open the secret of a webhook. A caller
+// must not learn from this that the webhook is there, and cannot fill the log.
+func TestWebhooksWithoutTheKeyAnswerLikeNoWebhook(t *testing.T) {
+	s := connected(t)
+	path, secret := s.hookPath(t, 1), s.newHook(t, 1)
+	var key string
+	if err := s.db.QueryRow("SELECT file||'.key' FROM pragma_database_list WHERE name='main'").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	unknown := s.call("/hooks/1", "")
+	body := appPush("org/app", "refs/heads/main", "x")
+	for _, damage := range []struct {
+		name string
+		do   func() error
+	}{
+		{"a key that others can read", func() error { return os.Chmod(key, 0o644) }},
+		{"a lost key", func() error { return os.Remove(key) }},
+	} {
+		if err := damage.do(); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, damage.name+": a script", s.call(path, "", "Authorization", "Bearer "+secret), unknown)
+		refused(t, damage.name+": a push to the service", s.call(path, body, "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(secret, body)), unknown)
+		refused(t, damage.name+": a push to the App", s.event("push", body), unknown)
+		refused(t, damage.name+": a ping to the App", s.event("ping", "{}"), unknown)
+		// arx reads no body for a secret that it cannot check.
+		for _, target := range []string{path, "/hooks/github"} {
+			req := httptest.NewRequest("POST", target, unread{t})
+			req.Header.Set("Authorization", "Bearer "+secret)
+			rec := httptest.NewRecorder()
+			NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
+			refused(t, damage.name+": a body for "+target, rec, unknown)
+		}
+	}
+	s.wantJobs(t, 0)
+	if text := output.String(); text != "" {
+		t.Errorf("the log has a text for a request without the key:\n%s", text)
+	}
+}
+
 func TestAppHookAcceptsOnlyPostFromAServer(t *testing.T) {
 	s := connected(t)
 	body := appPush("org/app", "refs/heads/main", "x")

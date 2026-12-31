@@ -124,11 +124,10 @@ func TestHookBoundToItsServiceAndItsUse(t *testing.T) {
 	if _, err := NewHook(ctx, db, ids[0]); err != nil {
 		t.Fatal(err)
 	}
+	// The request finds no webhook then: its caller must not learn more.
 	refused := func(runID int64) {
 		t.Helper()
-		if _, _, secret, err := Hook(ctx, db, runID); err == nil || secret != "" {
-			t.Errorf("the webhook opened a secret that was moved: %v", err)
-		}
+		wantHook(t, db, runID, 0, "")
 	}
 	if _, err := db.Exec("UPDATE services SET hook=(SELECT hook FROM services WHERE id=?) WHERE id=?", ids[0], ids[1]); err != nil {
 		t.Fatal(err)
@@ -171,9 +170,9 @@ func TestHookNeverReplacesALostKey(t *testing.T) {
 	if _, err := os.Stat(key); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("replaced the lost key: %v", err)
 	}
-	if _, _, secret, err := Hook(ctx, db, runIDs[0]); secret != "" || !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("lost key: %v", err)
-	}
+	// A request finds no webhook then, like for a service without one: its
+	// caller must not learn that the key is lost, and cannot fill the log.
+	wantHook(t, db, runIDs[0], 0, "")
 	// The admin can still remove what arx cannot open, or replace it: then
 	// no secret needs the lost key.
 	if err := RemoveHook(ctx, db, ids[0]); err != nil {
@@ -185,6 +184,56 @@ func TestHookNeverReplacesALostKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantHook(t, db, runIDs[0], ids[0], secret)
+}
+
+// AppHook gives the webhook secret of the GitHub App to check a request.
+func TestAppHook(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	want := func(name, secret string) {
+		t.Helper()
+		if got, err := AppHook(ctx, db); err != nil || got != secret {
+			t.Errorf("%s: the secret is %q, %v, want %q", name, got, err, secret)
+		}
+	}
+	want("without the App", "")
+	if err := SetSecret(ctx, db, "github-hook", "the secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSecret(ctx, db, "github-key", "another secret"); err != nil {
+		t.Fatal(err)
+	}
+	want("with the App", "the secret")
+	// A secret that somebody moves in the database does not open.
+	if _, err := db.Exec("UPDATE secrets SET value=(SELECT value FROM secrets WHERE name='github-key') WHERE name='github-hook'"); err != nil {
+		t.Fatal(err)
+	}
+	want("with the secret of another setting", "")
+	if err := SetSecret(ctx, db, "github-hook", "the secret"); err != nil {
+		t.Fatal(err)
+	}
+	// Without the key, a request finds no secret, like without the App: its
+	// caller must not learn that the key is lost, and cannot fill the log.
+	key := path + ".key"
+	if err := os.Chmod(key, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want("with a key that others can read", "")
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	want("with a lost key", "")
+	if _, err := os.Stat(key); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replaced the lost key: %v", err)
+	}
+	if err := SetSecret(ctx, db, "github-hook", ""); err != nil {
+		t.Fatal(err)
+	}
+	want("after the removal of the App", "")
+	db.Close()
+	if secret, err := AppHook(ctx, db); err == nil || secret != "" {
+		t.Errorf("read from a closed database: %q, %v", secret, err)
+	}
 }
 
 // The removal of the old secret and the new secret are one step.
