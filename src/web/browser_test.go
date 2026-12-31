@@ -233,7 +233,7 @@ func TestServicePageInABrowser(t *testing.T) {
  open.push(dialog.checkVisibility());
  document.title=[...open,...`+widths+`].join();
  });`, func(http.ResponseWriter) bool { return false }, "/services/1")
-	wantText(t, page, "<title>false,true,false,true,true,true</title>", name, "Queued", ">Start<", ">Restart<", ">Stop<")
+	wantText(t, page, "<title>false,true,false,true,true,true</title>", name, "Queued", ">Start<", ">Restart<", ">Stop<", `action="/jobs/1/cancel"`)
 }
 
 func TestJobPageInABrowser(t *testing.T) {

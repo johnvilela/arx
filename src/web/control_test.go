@@ -76,3 +76,50 @@ func TestControlAddsAJob(t *testing.T) {
 	_, body := s.get("/services/1")
 	wantText(t, body, "stop 1", "start 2", "restart 3")
 }
+
+// A service with a job that waits or runs cannot be deleted: its page shows
+// such a job with the button that cancels it, without a search in the history.
+func TestServicePageShowsTheJobsThatDidNotEnd(t *testing.T) {
+	s := shop(t)
+	// actions returns the part of the page with the actions.
+	actions := func() string {
+		t.Helper()
+		_, body := s.get("/services/1")
+		_, part, found := strings.Cut(body, `aria-labelledby="actions"`)
+		part, _, _ = strings.Cut(part, "</section>")
+		if !found {
+			t.Fatalf("the page has no actions:\n%s", body)
+		}
+		return part
+	}
+	if part := actions(); strings.Contains(part, "/cancel") {
+		t.Errorf("without a job, the actions cancel one:\n%s", part)
+	}
+	s.setState(t, "Deployed")
+	for _, action := range []string{"deploy", "restart", "stop"} {
+		if _, err := s.jobs.Add(t.Context(), 1, action, "manual", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first job runs, the second one ended and the third one waits.
+	if _, err := s.db.Exec("UPDATE jobs SET state='Running' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.jobs.Cancel(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+	part := actions()
+	wantText(t, part, `<form class="row" method="post" action="/jobs/1/cancel">`, `<a href="/jobs/1">deploy 1</a>`, `wait">Running</span>`,
+		`<form class="row" method="post" action="/jobs/3/cancel">`, `<a href="/jobs/3">stop 3</a>`, `wait">Queued</span>`)
+	if strings.Contains(part, "/jobs/2") || strings.Count(part, ">Cancel</button>") != 2 {
+		t.Errorf("the actions show a job that ended, or not one button for each other job:\n%s", part)
+	}
+	// The button takes the job out of the queue, and the page of the service
+	// then has no button for it.
+	if code, place := s.redirect(form("/jobs/3/cancel")); code != http.StatusSeeOther || place != "/jobs/3" {
+		t.Fatalf("cancel = %d %s, want a redirect to the job", code, place)
+	}
+	if part := actions(); strings.Contains(part, "/jobs/3") || !strings.Contains(part, `action="/jobs/1/cancel"`) {
+		t.Errorf("after the cancel, the actions do not show only the job that runs:\n%s", part)
+	}
+}

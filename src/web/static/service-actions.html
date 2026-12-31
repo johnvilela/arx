@@ -15,6 +15,13 @@
     {{end}}
     {{if ne .Service.State "Draft"}}<a href="/services/{{.Service.ID}}/logs">Logs</a>{{end}}
   </form>
+  {{range .Jobs}}{{if not .Ended}}
+  <form class="row" method="post" action="/jobs/{{.ID}}/cancel">
+    <a href="/jobs/{{.ID}}">{{.Action}} {{.ID}}</a>
+    {{template "state" .State}}
+    <button class="danger">Cancel</button>
+  </form>
+  {{end}}{{end}}
   <p>A job waits for the jobs before it, then runs in the background. Its page shows the output of Docker.</p>
   {{if $deployed}}<p>Start, stop and restart keep the containers and their settings. Only a deployment uses new settings.</p>{{end}}
 </section>
