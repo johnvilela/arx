@@ -227,7 +227,7 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 type output struct {
 	r     *Runner
 	file  *os.File
-	left  int // The bytes that the file still takes.
+	left  int // The bytes of Docker that the file still takes.
 	plain Plain
 }
 
@@ -237,19 +237,26 @@ func (o *output) Write(p []byte) (int, error) {
 	if o.left < 0 {
 		return len(p), nil
 	}
-	defer o.r.tell()
-	// The admin reads the file in a terminal, which must obey nothing in it.
+	// The limit counts the bytes of Docker. Output that the cleaner takes
+	// out as a whole must come to the cut too: it is work without end.
 	size := len(p)
-	p = o.plain.Text(p)
-	if len(p) <= o.left {
-		o.left -= len(p)
-		_, err := o.file.Write(p)
-		return size, err
+	cut := size > o.left
+	if cut {
+		p = p[:o.left]
 	}
-	o.file.Write(p[:o.left])
-	o.file.WriteString("\nThe output is longer than 4 MiB: arx cut it here.\n")
-	o.left = -1
-	return size, nil
+	o.left -= len(p)
+	// The admin reads the file in a terminal, which must obey nothing in it.
+	text := o.plain.Text(p)
+	if cut {
+		text = append(text, "\nThe output is longer than 4 MiB: arx cut it here.\n"...)
+		o.left = -1
+	}
+	if len(text) == 0 {
+		return size, nil // The file does not grow: the followers have nothing to read.
+	}
+	defer o.r.tell()
+	_, err := o.file.Write(text)
+	return size, err
 }
 
 func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Writer) error {

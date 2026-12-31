@@ -775,7 +775,7 @@ func TestRunCutsALongOutput(t *testing.T) {
 	}
 }
 
-// The limit is the largest output that the file keeps whole.
+// The limit is the largest output of Docker that the file keeps whole.
 func TestRunKeepsAnOutputOfExactlyTheLimit(t *testing.T) {
 	r, web := start(t)
 	docker(t, `head -c 4194304 /dev/zero | tr '\0' a`)
@@ -790,39 +790,79 @@ func TestRunKeepsAnOutputOfExactlyTheLimit(t *testing.T) {
 // the file does not grow: more output must not make work for the followers.
 func TestOutputWakesTheFollowersOnlyWhenTheFileGrows(t *testing.T) {
 	r, _ := start(t)
-	file, err := os.Create(filepath.Join(t.TempDir(), "1.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	out := &output{r: r, file: file, left: 10}
-	// wakes counts the writes that wake the followers.
-	wakes := func(parts ...string) (count int) {
-		for _, part := range parts {
-			r.mu.Lock()
-			changed := r.changed
-			r.mu.Unlock()
-			if n, err := io.WriteString(out, part); n != len(part) || err != nil {
-				t.Fatalf("write = %d, %v, want all %d bytes", n, err, len(part))
-			}
-			select {
-			case <-changed:
-				count++
-			default:
-			}
+	const cut = "\nThe output is longer than 4 MiB: arx cut it here.\n"
+	// limited returns an output that takes 10 bytes of Docker, the function
+	// that counts the writes that wake the followers, and the one that
+	// reads the file.
+	limited := func() (out *output, wakes func(parts ...string) int, content func() string) {
+		file, err := os.Create(filepath.Join(t.TempDir(), "1.log"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return count
+		t.Cleanup(func() { file.Close() })
+		out = &output{r: r, file: file, left: 10}
+		wakes = func(parts ...string) (count int) {
+			t.Helper()
+			for _, part := range parts {
+				r.mu.Lock()
+				changed := r.changed
+				r.mu.Unlock()
+				if n, err := io.WriteString(out, part); n != len(part) || err != nil {
+					t.Fatalf("write = %d, %v, want all %d bytes", n, err, len(part))
+				}
+				select {
+				case <-changed:
+					count++
+				default:
+				}
+			}
+			return count
+		}
+		content = func() string {
+			t.Helper()
+			text, err := os.ReadFile(file.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(text)
+		}
+		return out, wakes, content
 	}
+
 	// The second write passes the limit: the file gets its start and the cut.
+	_, wakes, content := limited()
 	if got := wakes("12345", "6789012345"); got != 2 {
 		t.Errorf("%d wake-ups for 2 writes that the file takes, want 2", got)
 	}
 	if got := wakes(slices.Repeat([]string{"more"}, 1000)...); got != 0 {
 		t.Errorf("%d wake-ups after the cut, want 0", got)
 	}
-	content, err := os.ReadFile(file.Name())
-	if want := "1234567890\nThe output is longer than 4 MiB: arx cut it here.\n"; err != nil || string(content) != want {
-		t.Errorf("file = %q, %v, want %q", content, err, want)
+	if got, want := content(), "1234567890"+cut; got != want {
+		t.Errorf("file = %q, want %q", got, want)
+	}
+
+	// Output that a terminal obeys never comes to the file. The limit
+	// counts the bytes of Docker, so such output also comes to the cut,
+	// and the work ends there.
+	out, wakes, content := limited()
+	if got := wakes("\x1b", "\x1b[", "\xff\xff\x1b"); got != 0 || content() != "" {
+		t.Errorf("%d wake-ups for writes that give the file nothing, want 0, and the file = %q", got, content())
+	}
+	if got := wakes("\x1b]0;a title without an end"); got != 1 || content() != cut {
+		t.Errorf("%d wake-ups for the write that passes the limit, want 1, and the file = %q, want only the cut", got, content())
+	}
+	// The limit came in the middle of the title: no later sequence ends it.
+	if got := wakes(slices.Repeat([]string{"\x1b[31m"}, 1000)...); got != 0 || out.plain.sequence != 3 || content() != cut {
+		t.Errorf("%d wake-ups after the cut, want 0 and no work of the cleaner, and the file = %q", got, content())
+	}
+
+	// The limit is for the bytes of Docker, not for the text that stays.
+	_, wakes, content = limited()
+	if got := wakes("\x1b[31m12345"); got != 1 || content() != "12345" {
+		t.Errorf("%d wake-ups for 10 bytes of Docker, want 1, and the file = %q, want the whole text", got, content())
+	}
+	if got := wakes("6"); got != 1 || content() != "12345"+cut {
+		t.Errorf("%d wake-ups for one more byte, want 1, and the file = %q, want the cut", got, content())
 	}
 }
 
