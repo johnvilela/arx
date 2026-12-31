@@ -1,0 +1,11 @@
+{{define "service-actions"}}
+<section class="panel" aria-labelledby="actions">
+  <h2 id="actions">Deployment</h2>
+  <p class="value">{{template "state" .Service.State}}</p>
+  {{with .Service.Ports}}<p>The app listens on <code>127.0.0.1:{{.}}</code>.</p>{{end}}
+  <form class="row" method="post" action="/services/{{.Service.ID}}/jobs">
+    <button class="primary" name="action" value="deploy">Deploy</button>
+  </form>
+  <p>A deployment waits for the jobs before it, then runs in the background. Its page shows the output of Docker.</p>
+</section>
+{{end}}

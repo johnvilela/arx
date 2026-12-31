@@ -1,0 +1,29 @@
+{{define "job-top"}}<!doctype html>
+<html lang="en">
+  <head>
+    {{template "head"}}
+    <title>{{.Job.Action}} of {{.Service.Name}} · arx</title>
+  </head>
+  <body>
+    {{template "header"}}
+    <main class="job">
+      <div class="title">
+        <h1><span>~/{{.Project.Name}}/</span><a href="/services/{{.Service.ID}}">{{.Service.Name}}</a><span>/</span>{{.Job.Action}}</h1>
+        <span>Job {{.Job.ID}}, {{.Job.Trigger}}, {{.Job.When}}</span>
+      </div>
+      {{with .Job.Note}}<p>{{.}}</p>{{end}}
+      {{if not .Job.Ended}}
+      <form class="row live" method="post" action="/jobs/{{.Job.ID}}/cancel">
+        <span class="state wait" role="status">{{.Job.State}}. The output comes while the job runs.</span>
+        <button class="danger">Cancel</button>
+      </form>
+      {{end}}
+      <div class="output" role="region" aria-label="Output" tabindex="0"><pre>{{end}}
+
+{{define "job-end"}}</pre></div>
+      <p class="result">Result: {{template "state" .State}}{{with .Took}} after {{.}}{{end}}</p>
+      <a href="/services/{{.ServiceID}}">Back to the service</a>
+    </main>
+  </body>
+</html>
+{{end}}

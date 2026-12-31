@@ -68,7 +68,7 @@ func TestConnectAndDisconnectGitHub(t *testing.T) {
 		req := githubRequest(" " + githubToken + "\n")
 		req.AddCookie(s.cookie)
 		rec := httptest.NewRecorder()
-		NewServer(s.db, s.proxy, s.socket).Handler.ServeHTTP(rec, req)
+		NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
 		// The token is never in an address or in a page.
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || strings.Contains(rec.Body.String(), "supersecret") {
 			t.Fatalf("connect = %d to %q:\n%s", rec.Code, rec.Header().Get("Location"), rec.Body)

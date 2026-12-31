@@ -26,12 +26,14 @@ func TestProjects(t *testing.T) {
 		}
 	}
 	wantText(t, s.home(), `href="/projects"`)
-	page := func(want ...string) {
+	page := func(want ...string) string {
+		t.Helper()
 		code, body := s.send(httptest.NewRequest("GET", "/projects", nil))
 		if code != 200 || strings.Contains(body, "sensitive") {
 			t.Fatal("unsafe or missing page")
 		}
 		wantText(t, body, want...)
+		return body
 	}
 	post := func(status int, action, id string, extra ...string) {
 		t.Helper()
@@ -52,18 +54,28 @@ func TestProjects(t *testing.T) {
 	post(303, "project", "1", "name", "Shop")
 	page("Shop", "New service")
 	post(303, "service", "0", "project", "1", "name", "Web", "kind", "image", "source", "nginx", "env", "TOKEN=sensitive", "volumes", "data:/app", "ports", "8081:80")
-	page("Web", "TOKEN", "data:/app", "8081:80", "Draft", ">1 service<", "Deploying", "trusted sources", "127.0.0.1:8081:80")
+	// The list has a link to the page of the service, which has its settings.
+	list := page(`<a href="/services/1">Web</a>`, "nginx", "Draft", ">1 service<", "trusted sources", "127.0.0.1:8081:80")
+	for _, moved := range []string{"TOKEN", "data:/app", `value="deploy"`, "delete-service"} {
+		if strings.Contains(list, moved) {
+			t.Errorf("the list has %q of the service page", moved)
+		}
+	}
 	post(422, "delete-project", "1")
-	post(422, "deploy", "999")
+	// A deployment is a job now.
+	post(422, "deploy", "1")
 	post(422, "service", "1", "project", "1", "name", "Bad", "kind", "compose", "source", "privileged: true")
 	post(303, "service", "1", "project", "1", "name", "Cache", "kind", "image", "source", "redis")
-	page("Cache", "redis", "TOKEN")
+	page("Cache", "redis")
 	post(303, "service", "0", "project", "1", "name", "Draft", "kind", "git", "source", "https://github.com/org/repo")
 	post(303, "delete-service", "2")
-	post(502, "deploy", "1")
+	if _, err := s.db.Exec("UPDATE services SET state='Failed'"); err != nil {
+		t.Fatal(err)
+	}
 	page("Failed")
+	// Docker does not answer: the service stays, for the next try.
 	post(502, "delete-service", "1")
-	page("Cache")
+	page("Cache", "Deleting")
 	post(303, "project", "0", "name", "Empty")
 	post(303, "delete-project", "2")
 	post(413, "project", "0", "name", strings.Repeat("x", 70000))
@@ -87,13 +99,10 @@ func TestProjectErrors(t *testing.T) {
 	if _, err := s.db.Exec("INSERT INTO projects(name) VALUES ('Site'); INSERT INTO services(project_id,name,kind,source,ports,volumes) VALUES (1,'Web','image','nginx','','')"); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishDeploy(t.Context(), s.db, 1, nil); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := s.db.Exec("CREATE TRIGGER prevent_change BEFORE UPDATE ON services BEGIN SELECT RAISE(ABORT,'blocked'); END"); err != nil {
 		t.Fatal(err)
 	}
-	post("deploy", 500)
+	post("delete-service", 500)
 	if _, err := s.db.Exec("DROP TABLE services; DROP TABLE projects"); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +115,7 @@ func TestProjectErrors(t *testing.T) {
 func TestProjectChangesDoNotOverlap(t *testing.T) {
 	s := newSite(t, ip)
 	mux := http.NewServeMux()
-	registerProjects(mux, s.db, "")
+	registerProjects(mux, s.db, s.jobs)
 	save := func() int {
 		req := projectPost(url.Values{"action": {"project"}, "name": {"App"}, "id": {"0"}})
 		res := httptest.NewRecorder()

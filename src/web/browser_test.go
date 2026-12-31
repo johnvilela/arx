@@ -32,7 +32,7 @@ func browseAt(t *testing.T, s *site, script string, change func(http.ResponseWri
 	}
 
 	first := true
-	arx := NewServer(s.db, s.proxy, s.socket).Handler
+	arx := NewServer(s.db, s.proxy, s.socket, s.jobs).Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/test.js" {
 			w.Header().Set("Content-Type", "text/javascript")
@@ -208,4 +208,50 @@ func TestGitHubPage(t *testing.T) {
 			document.title = [...open, dialog.checkVisibility(), ...fits].join();
 		});`, func(http.ResponseWriter) bool { return false })
 	wantText(t, page, "<title>false,true,false,true,true,true</title>", `action="/github"`)
+}
+
+// widths gives true for each screen width where the page needs no horizontal
+// scroll bar.
+const widths = `[320,768,1280].map(width=>{document.body.style.width=width+"px";return document.body.scrollWidth<=width;})`
+
+func TestServicePageInABrowser(t *testing.T) {
+	s := shop(t)
+	name := strings.Repeat("x", 64)
+	if _, err := s.db.Exec("UPDATE services SET name=?", name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.jobs.Add(t.Context(), 1, "deploy", "webhook", strings.Repeat("y", 80)); err != nil {
+		t.Fatal(err)
+	}
+	page := browseAt(t, s, `
+ addEventListener("load",()=>{
+ const dialog=document.getElementById("remove"),open=[dialog.checkVisibility()];
+ document.querySelector("[popovertarget=remove]").click();
+ open.push(dialog.checkVisibility());
+ document.querySelector("[popovertargetaction=hide]").click();
+ open.push(dialog.checkVisibility());
+ document.title=[...open,...`+widths+`].join();
+ });`, func(http.ResponseWriter) bool { return false }, "/services/1")
+	wantText(t, page, "<title>false,true,false,true,true,true</title>", name, "Queued")
+}
+
+func TestJobPageInABrowser(t *testing.T) {
+	s := shop(t)
+	long := "a long line of a build without spaces" + strings.Repeat("/0123456789", 20)
+	fakeDocker(t, `i=0; while [ $i -lt 200 ]; do echo "$i `+long+`"; i=$((i+1)); done; echo "the last line"`)
+	s.work(t)
+	job := s.deploy(t)
+	s.get(job)
+	page := browseAt(t, s, `
+ addEventListener("load",()=>{
+ const box=document.querySelector(".output").getBoundingClientRect(),text=document.querySelector(".output pre").getBoundingClientRect();
+ // The start of the output is over the box, and the end is in view.
+ const end=text.top<box.top&&text.bottom<=box.bottom;
+ // A page that started before the end of the job has the form that cancels.
+ const cancel=document.querySelector(".job").appendChild(document.createElement("form"));
+ const before=cancel.checkVisibility();
+ cancel.className="live";
+ document.title=[end,before,cancel.checkVisibility(),...`+widths+`].join();
+ });`, func(http.ResponseWriter) bool { return false }, job)
+	wantText(t, page, "<title>true,true,false,true,true,true</title>", "the last line", "Done")
 }

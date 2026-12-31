@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"arx/src/auth"
+	"arx/src/runner"
 	"arx/src/storage"
 )
 
@@ -30,7 +31,7 @@ const (
 
 func send(db *sql.DB, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	NewServer(db, nil, "missing.sock").Handler.ServeHTTP(rec, req)
+	NewServer(db, nil, "missing.sock", runner.New(db, "missing.sock", "missing")).Handler.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -250,7 +251,8 @@ func TestSecurityHeadersAreInEveryResponse(t *testing.T) {
 }
 
 func TestServerLimitsSlowClients(t *testing.T) {
-	srv := NewServer(openDB(t), nil, "missing.sock")
+	db := openDB(t)
+	srv := NewServer(db, nil, "missing.sock", runner.New(db, "missing.sock", "missing"))
 	if srv.ReadHeaderTimeout == 0 || srv.ReadTimeout == 0 || srv.WriteTimeout == 0 || srv.IdleTimeout == 0 {
 		t.Error("every timeout of the server must be set")
 	}

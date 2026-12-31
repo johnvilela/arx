@@ -5,3 +5,12 @@
     <link rel="preload" href="/vt323.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/style.css?v={{version}}">
     <script src="/app.js?v={{version}}" defer></script>{{end}}
+
+{{define "header"}}<header>
+      <img src="/logo.svg?v={{version}}" alt="arx" width="68" height="20">
+      <span class="caption">Server console</span>
+      <a href="/projects">Projects</a>
+      <form method="post" action="/logout"><button>Log out</button></form>
+    </header>{{end}}
+
+{{define "state"}}<span class="state {{if eq . "Deployed" "Done"}}good{{else if eq . "Failed"}}bad{{else if not (eq . "Draft" "Stopped" "Canceled")}}wait{{end}}">{{.}}</span>{{end}}

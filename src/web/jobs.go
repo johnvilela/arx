@@ -1,0 +1,173 @@
+package web
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"html/template"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"arx/src/catalog"
+	"arx/src/runner"
+)
+
+// servicePage is what the page of a service shows.
+type servicePage struct {
+	Project catalog.Project
+	Service catalog.Service // Without the values of its variables.
+	Jobs    []runner.Job
+}
+
+func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
+	mux.HandleFunc("GET /services/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		page, err := findService(r.Context(), db, id)
+		if err == nil {
+			page.Jobs, err = runner.Jobs(r.Context(), db, id)
+		}
+		if err != nil {
+			missing(w, r, err)
+			return
+		}
+		pages.ExecuteTemplate(w, "service.html", page)
+	})
+	mux.HandleFunc("POST /services/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r)
+		if !ok || !parseForm(w, r) {
+			return
+		}
+		job, err := jobs.Add(r.Context(), id, r.PostForm.Get("action"), "manual", "")
+		if err != nil {
+			changeFailed(w, err)
+			return
+		}
+		http.Redirect(w, r, "/jobs/"+strconv.FormatInt(job, 10), http.StatusSeeOther)
+	})
+	mux.HandleFunc("GET /jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		job, err := runner.Get(r.Context(), db, id)
+		var page struct {
+			servicePage
+			Job runner.Job
+		}
+		if err == nil {
+			page.Job = job
+			page.servicePage, err = findService(r.Context(), db, job.ServiceID)
+		}
+		if err != nil {
+			missing(w, r, err)
+			return
+		}
+		// A job can run for longer than the time of the other answers. Each
+		// part goes to the browser when it comes: this needs no script.
+		answer := http.NewResponseController(w)
+		answer.SetWriteDeadline(time.Time{})
+		pages.ExecuteTemplate(w, "job-top", page)
+		answer.Flush()
+		job, err = jobs.Follow(r.Context(), id, &pageText{w: w, flush: answer.Flush})
+		if err != nil {
+			return // The visitor went away, or the next request shows the problem.
+		}
+		pages.ExecuteTemplate(w, "job-end", job)
+	})
+	mux.HandleFunc("POST /jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		if err := jobs.Cancel(r.Context(), id); err != nil {
+			internalError(w, err)
+			return
+		}
+		// The page of the job shows the result, also when the job ended before.
+		http.Redirect(w, r, "/jobs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+	})
+}
+
+// pageText writes the output of Docker as the text of a page: without the
+// control characters and the escape sequences of a terminal, which can
+// cross two writes, and with the HTML escaped.
+type pageText struct {
+	w        io.Writer
+	flush    func() error
+	sequence int // 0 in the text, 1 after ESC, 2 after ESC [, 3 after ESC ].
+}
+
+func (t *pageText) Write(p []byte) (int, error) {
+	text := make([]byte, 0, len(p))
+	for _, b := range p {
+		switch {
+		case b == 0x1b:
+			t.sequence = 1
+		case b < ' ' || b == 0x7f: // A control character ends a sequence.
+			t.sequence = 0
+			if b == '\n' || b == '\t' {
+				text = append(text, b)
+			}
+		case t.sequence == 1: // A byte up to / continues, another one ends.
+			switch {
+			case b == '[':
+				t.sequence = 2
+			case b == ']':
+				t.sequence = 3
+			case b > '/':
+				t.sequence = 0
+			}
+		case t.sequence == 2: // After the parameters, a byte from @ on ends.
+			if b >= '@' {
+				t.sequence = 0
+			}
+		case t.sequence == 3: // A title or a link ends with a control character.
+		default:
+			text = append(text, b)
+		}
+	}
+	template.HTMLEscape(t.w, text)
+	t.flush()
+	return len(p), nil
+}
+
+// pathID returns the ID in the path. When it returns false, the visitor
+// already has the answer.
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		http.NotFound(w, r)
+	}
+	return id, err == nil && id > 0
+}
+
+// missing answers a request for a row that is not there, or that the
+// database could not give.
+func missing(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	internalError(w, err)
+}
+
+// findService returns a service with its project, or sql.ErrNoRows.
+// shortcut: it reads the list of all projects, add a query when a server has
+// hundreds of services.
+func findService(ctx context.Context, db *sql.DB, id int64) (servicePage, error) {
+	projects, err := catalog.Projects(ctx, db)
+	for _, project := range projects {
+		for _, service := range project.Services {
+			if service.ID == id {
+				return servicePage{Project: project, Service: service}, nil
+			}
+		}
+	}
+	return servicePage{}, cmp.Or(err, sql.ErrNoRows)
+}

@@ -89,7 +89,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 		}
 		close(worker)
 	}()
-	err = serve(ctx, web.NewServer(db, dashboard, socket), ln)
+	err = serve(ctx, web.NewServer(db, dashboard, socket, jobs), ln)
 	// The worker saves the end of its job before the database closes.
 	cancel()
 	return errors.Join(err, <-worker)

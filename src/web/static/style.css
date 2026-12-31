@@ -577,10 +577,6 @@ p + .danger {
   font-weight: normal;
 }
 
-.launch {
-  margin-left: auto;
-}
-
 .project details,
 .editor > div {
   min-width: 0;
@@ -619,7 +615,8 @@ select {
   resize: vertical;
 }
 
-.editor pre {
+.editor pre,
+.output pre {
   margin: 0;
   white-space: pre-wrap;
   font: inherit;
@@ -659,17 +656,60 @@ select {
   header button {
     padding-inline: 0.5rem;
   }
-
-  .launch {
-    width: 100%;
-  }
 }
 
-.launch:not([data-busy]) [role=status],
-.launch[data-busy] button {
+/* The page of a service */
+.service > .panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+/* Its history */
+.jobs {
+  padding: 0;
+  list-style: none;
+}
+
+.jobs li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.5rem;
+  padding: 0.5rem 0;
+}
+
+.jobs li + li {
+  border-top: 1px dashed var(--line);
+}
+
+.jobs a,
+.jobs .state {
+  flex: 0 0 7rem;
+}
+
+.jobs span:last-child {
+  margin-left: auto;
+}
+
+/* The output of a job. A column in reverse keeps the view at the end while
+   new lines arrive, without a script. */
+.output {
+  display: flex;
+  flex-direction: column-reverse;
+  min-height: 4rem;
+  max-height: 70vh;
+  max-height: 70svh;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  overflow: auto;
+}
+
+.output pre {
+  overflow-wrap: anywhere;
+}
+
+/* The result takes the place of the button that cancels. */
+.job:has(.result) .live {
   display: none;
-}
-
-.launch [role=status] {
-  color: var(--wait);
 }

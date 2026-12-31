@@ -46,31 +46,12 @@
           {{end}}
         </div>
         {{range .Services}}
-        <article>
-          <div class="row">
-            <h3>{{.Name}}</h3>
-            <span>{{if eq .Kind "compose"}}Compose{{else}}{{.Source}}{{end}}{{with .Branch}}, branch {{.}}{{end}}</span>
-            {{with .CPUs}}<span>max {{.}} CPU</span>{{end}}{{with .Memory}}<span>max {{.}} MB</span>{{end}}
-            {{with .Ports}}<code>127.0.0.1:{{.}}</code>{{end}}
-            <span class="state {{if eq .State "Deployed"}}good{{else if eq .State "Failed"}}bad{{else if ne .State "Draft"}}wait{{end}}">{{.State}}</span>
-            <form method="post" class="launch">
-              <input type="hidden" name="id" value="{{.ID}}">
-              <button name="action" value="deploy" class="primary">Deploy</button>
-              <span role="status">Deploying… Keep this page open.</span>
-            </form>
-          </div>
-          <details>
-            <summary>Service settings</summary>
-            {{template "service" .}}
-            <details>
-              <summary>Delete service</summary>
-              <form method="post">
-                <p>This removes the containers and settings. Docker keeps the named volumes.</p>
-                <input type="hidden" name="id" value="{{.ID}}">
-                <button class="danger" name="action" value="delete-service">Delete {{.Name}}</button>
-              </form>
-            </details>
-          </details>
+        <article class="row">
+          <h3><a href="/services/{{.ID}}">{{.Name}}</a></h3>
+          <span>{{if eq .Kind "compose"}}Compose{{else}}{{.Source}}{{end}}{{with .Branch}}, branch {{.}}{{end}}</span>
+          {{with .CPUs}}<span>max {{.}} CPU</span>{{end}}{{with .Memory}}<span>max {{.}} MB</span>{{end}}
+          {{with .Ports}}<code>127.0.0.1:{{.}}</code>{{end}}
+          {{template "state" .State}}
         </article>
         {{end}}
         <details>

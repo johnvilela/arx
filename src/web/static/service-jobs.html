@@ -1,0 +1,19 @@
+{{define "service-jobs"}}
+<section class="panel" aria-labelledby="history">
+  <h2 id="history">History</h2>
+  {{if .Jobs}}
+  <ul class="jobs" role="list">
+    {{range .Jobs}}
+    <li>
+      <a href="/jobs/{{.ID}}">{{.Action}} {{.ID}}</a>
+      {{template "state" .State}}
+      <span>{{.Trigger}}{{with .Note}}: {{.}}{{end}}</span>
+      <span>{{.When}}{{with .Took}}, {{.}}{{end}}</span>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p>No jobs yet.</p>
+  {{end}}
+</section>
+{{end}}

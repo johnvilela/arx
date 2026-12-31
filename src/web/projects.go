@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -10,12 +9,10 @@ import (
 	"time"
 
 	"arx/src/catalog"
-	"arx/src/deploy"
+	"arx/src/runner"
 )
 
-var dockerFailed = errors.New("Docker could not finish the operation. Check the source, Docker plugins and port availability before retrying.")
-
-func registerProjects(mux *http.ServeMux, db *sql.DB, socket string) {
+func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 	mux.HandleFunc("GET /projects", func(w http.ResponseWriter, r *http.Request) {
 		projects, err := catalog.Projects(r.Context(), db)
 		if err != nil {
@@ -24,10 +21,10 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, socket string) {
 		}
 		pages.ExecuteTemplate(w, "projects.html", projects)
 	})
-	// One administrator and one Docker host. Never race an edit or deletion
-	// against a deployment or queue a duplicate click behind a long build.
+	// One administrator and one Docker host. Never race an edit against a
+	// deletion.
 	var changes sync.Mutex
-	mux.HandleFunc("POST /projects", func(w http.ResponseWriter, r *http.Request) {
+	change := func(w http.ResponseWriter, r *http.Request) {
 		if !parseForm(w, r) {
 			return
 		}
@@ -36,27 +33,40 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, socket string) {
 			return
 		}
 		defer changes.Unlock()
-		err := changeProject(w, r, db, socket)
-		switch {
-		case err == nil:
-			http.Redirect(w, r, "/projects", http.StatusSeeOther)
-		case errors.Is(err, catalog.ErrInvalid):
-			projectProblem(w, http.StatusUnprocessableEntity, err)
-		case errors.Is(err, dockerFailed):
-			projectProblem(w, http.StatusBadGateway, dockerFailed)
-		default:
-			internalError(w, errors.New("could not update the project database"))
+		if err := changeProject(w, r, db, jobs); err != nil {
+			changeFailed(w, err)
+			return
+		}
+		// Back to the page of the form.
+		http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
+	}
+	mux.HandleFunc("POST /projects", change)
+	// The form of the settings has no address: on the page of a service, the
+	// browser sends it there.
+	mux.HandleFunc("POST /services/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := pathID(w, r); ok {
+			change(w, r)
 		}
 	})
 }
 
-func projectProblem(w http.ResponseWriter, code int, err error) {
+// changeFailed tells why arx refused a change.
+func changeFailed(w http.ResponseWriter, err error) {
+	code := http.StatusUnprocessableEntity
+	switch {
+	case errors.Is(err, catalog.ErrInvalid):
+	case errors.Is(err, runner.ErrDocker):
+		code = http.StatusBadGateway
+	default:
+		internalError(w, errors.New("could not update the project database"))
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(code)
 	pages.ExecuteTemplate(w, "project-error", err.Error())
 }
 
-func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, socket string) error {
+func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *runner.Runner) error {
 	ctx := r.Context()
 	field := r.PostForm.Get
 	id, err := strconv.ParseInt(field("id"), 10, 64)
@@ -77,40 +87,12 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, socket st
 			Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
 			CPUs: field("cpus"), Memory: field("memory"),
 		})
-	case "deploy", "delete-service":
-		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(11 * time.Minute))
-		if action == "delete-service" {
-			runID, err := catalog.CleanupID(ctx, db, id)
-			if err != nil {
-				return err
-			}
-			if runID != 0 && deploy.Down(ctx, socket, runID) != nil {
-				return dockerFailed
-			}
-			return catalog.DeleteService(ctx, db, id)
-		}
-		s, err := catalog.Get(ctx, db, id)
-		if err != nil {
-			return err
-		}
-		// Record the attempt before Docker can create resources. Even if arx
-		// stops mid-build, removal must still clean up this Compose project.
-		if err = catalog.SetState(ctx, db, id, "Deploying"); err != nil {
-			return err
-		}
-		err = deploy.Up(ctx, socket, s.Spec(), nil)
-		return finishDeploy(context.WithoutCancel(ctx), db, id, err)
+	case "delete-service":
+		// Docker can need more time than other answers have.
+		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
+		err = jobs.Remove(ctx, id)
 	default:
 		return catalog.ErrInvalid
 	}
 	return err
-}
-
-func finishDeploy(ctx context.Context, db *sql.DB, id int64, result error) error {
-	state := "Deployed"
-	if result != nil {
-		state = "Failed"
-		result = dockerFailed
-	}
-	return errors.Join(result, catalog.SetState(ctx, db, id, state))
 }

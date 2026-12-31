@@ -1,0 +1,432 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"arx/src/catalog"
+	"arx/src/runner"
+)
+
+// shop is a site with the project Shop and its service Web, which has a
+// variable with the value "sensitive".
+func shop(t *testing.T) *site {
+	t.Helper()
+	s := newSite(t, ip)
+	project, err := catalog.SaveProject(t.Context(), s.db, catalog.Project{Name: "Shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.SaveService(t.Context(), s.db, catalog.Service{
+		ProjectID: project, Name: "Web", Kind: "image", Source: "nginx", Env: "TOKEN=sensitive", Volumes: "data:/app", Ports: "8081:80",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// fakeDocker puts a fake Docker CLI first in PATH: a shell script.
+func fakeDocker(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+}
+
+// work starts the worker of the jobs until the end of the test.
+func (s *site) work(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.jobs.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
+func (s *site) get(path string) (int, string) {
+	return s.send(httptest.NewRequest("GET", path, nil))
+}
+
+func TestServicePage(t *testing.T) {
+	s := shop(t)
+	code, body := s.get("/services/1")
+	if code != 200 || strings.Contains(body, "sensitive") {
+		t.Fatalf("status = %d, want 200 without the value of a variable:\n%s", code, body)
+	}
+	wantText(t, body, "<title>Web · arx</title>", "Shop", "Draft", "nginx", "127.0.0.1:8081:80",
+		`action="/services/1/jobs"`, `name="action" value="deploy"`, "No jobs yet",
+		"Saved keys: TOKEN", "data:/app", `value="8081:80"`, `name="action" value="service"`,
+		`action="/projects"`, `name="action" value="delete-service"`)
+	for _, path := range []string{"/services/2", "/services/0", "/services/-1", "/services/abc", "/services/1x", "/services/1/x", "/services/"} {
+		if code, body := s.get(path); code != http.StatusNotFound || strings.Contains(body, "Web") {
+			t.Errorf("GET %s = %d, want 404", path, code)
+		}
+	}
+}
+
+func TestServicePageShowsTheHistory(t *testing.T) {
+	s := shop(t)
+	ctx := t.Context()
+	first, err := s.jobs.Add(ctx, 1, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE jobs SET state='Done',queued_at=1798690500,started_at=1798690510,finished_at=1798690575"); err != nil {
+		t.Fatal(err)
+	}
+	// The note comes from another site.
+	second, err := s.jobs.Add(ctx, 1, "deploy", "webhook", `abc1234 <script>alert(1)</script>`)
+	if err != nil || second != first+1 {
+		t.Fatal(second, err)
+	}
+	_, body := s.get("/services/1")
+	wantText(t, body, `href="/jobs/1"`, `href="/jobs/2"`, "deploy 1", `good">Done`, "manual", "2026-12-31 04:15 UTC, 1m5s",
+		"deploy 2", `wait">Queued`, "webhook: abc1234 &lt;script&gt;")
+	if strings.Contains(body, "<script>alert") || strings.Contains(body, "No jobs yet") {
+		t.Errorf("the page has the script of the note, or no history:\n%s", body)
+	}
+	// The newest job is the first.
+	if strings.Index(body, "deploy 2") > strings.Index(body, "deploy 1") {
+		t.Error("the oldest job is the first")
+	}
+	if _, err := s.db.Exec("DROP TABLE jobs"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := s.get("/services/1"); code != http.StatusInternalServerError {
+		t.Errorf("without the jobs = %d, want 500", code)
+	}
+}
+
+// redirect sends a request and returns the status and the place of the answer.
+func (s *site) redirect(req *http.Request) (int, string) {
+	req.AddCookie(s.cookie)
+	rec := httptest.NewRecorder()
+	NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
+	return rec.Code, rec.Header().Get("Location")
+}
+
+func form(path string, fields ...string) *http.Request {
+	values := url.Values{}
+	for i := 0; i < len(fields); i += 2 {
+		values.Set(fields[i], fields[i+1])
+	}
+	req := httptest.NewRequest("POST", path, strings.NewReader(values.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return req
+}
+
+func TestDeployAddsAJob(t *testing.T) {
+	s := shop(t)
+	// A second click gives the same job.
+	for range 2 {
+		if code, place := s.redirect(form("/services/1/jobs", "action", "deploy")); code != http.StatusSeeOther || place != "/jobs/1" {
+			t.Fatalf("deploy = %d %s, want a redirect to /jobs/1", code, place)
+		}
+	}
+	jobs, err := runner.Jobs(t.Context(), s.db, 1)
+	if err != nil || len(jobs) != 1 || jobs[0].Action != "deploy" || jobs[0].Trigger != "manual" || jobs[0].State != "Queued" {
+		t.Errorf("jobs = %+v, %v, want one deployment that waits", jobs, err)
+	}
+	for _, tc := range []struct {
+		path, action string
+		status       int
+	}{
+		{"/services/1/jobs", "", 422},
+		{"/services/1/jobs", "down", 422},
+		{"/services/1/jobs", "deploy --force", 422},
+		{"/services/2/jobs", "deploy", 422},
+		{"/services/0/jobs", "deploy", 404},
+		{"/services/abc/jobs", "deploy", 404},
+		{"/services/1;2/jobs", "deploy", 404},
+	} {
+		if code, body := s.send(form(tc.path, "action", tc.action)); code != tc.status || strings.Contains(body, "--force") {
+			t.Errorf("POST %s with %q = %d, want %d without the refused text", tc.path, tc.action, code, tc.status)
+		}
+	}
+	big := form("/services/1/jobs", "action", strings.Repeat("x", 70000))
+	if code, _ := s.send(big); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("big form = %d, want 413", code)
+	}
+	if jobs, err := runner.Jobs(t.Context(), s.db, 1); err != nil || len(jobs) != 1 {
+		t.Errorf("jobs = %+v, %v, want only the first", jobs, err)
+	}
+	if _, err := s.db.Exec("DROP TABLE jobs"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := s.send(form("/services/1/jobs", "action", "deploy")); code != http.StatusInternalServerError || strings.Contains(body, "jobs") {
+		t.Errorf("without the jobs = %d %q, want 500 without details", code, body)
+	}
+}
+
+// The routes of the services and of the jobs need a session, and a form
+// from another site does nothing.
+func TestJobsNeedASession(t *testing.T) {
+	s := shop(t)
+	if _, err := s.jobs.Add(t.Context(), 1, "deploy", "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"GET /services/1", "POST /services/1", "POST /services/1/jobs", "GET /jobs/1", "POST /jobs/1/cancel"} {
+		method, path, _ := strings.Cut(target, " ")
+		rec := request(s.db, method, path)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" || strings.Contains(rec.Body.String(), "Web") {
+			t.Errorf("%s without a session = %d, want a redirect to /login", target, rec.Code)
+		}
+		if method == "POST" {
+			req := form(path, "action", "deploy")
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			if code, _ := s.send(req); code != http.StatusForbidden {
+				t.Errorf("%s from another site = %d, want 403", target, code)
+			}
+		}
+	}
+	if job, err := runner.Get(t.Context(), s.db, 1); err != nil || job.State != "Queued" {
+		t.Errorf("job = %+v, %v, want the job that still waits", job, err)
+	}
+}
+
+// deploy adds a deployment of the service Web and returns the path of its page.
+func (s *site) deploy(t *testing.T) string {
+	t.Helper()
+	code, place := s.redirect(form("/services/1/jobs", "action", "deploy"))
+	if code != http.StatusSeeOther || !strings.HasPrefix(place, "/jobs/") {
+		t.Fatalf("deploy = %d %s, want a redirect to the job", code, place)
+	}
+	return place
+}
+
+// The output of Docker comes from the Dockerfile and the app of somebody
+// else: it must stay text.
+func TestJobPageShowsTheOutputAsText(t *testing.T) {
+	s := shop(t)
+	fakeDocker(t, `printf '<script>alert(1)</script>\n'
+		printf '</pre><img src=x onerror=alert(2)> a & b "c"\n'
+		printf 'one\ttwo\n'
+		printf 'nul\000bell\007back\010del\177end\n'
+		printf '\r\033[Kclean line\n'
+		printf '\033[1;31mred\033[0m and \033[38;5;200mpink\033[m\n'
+		printf 'title\033]0;x\007 and other\033c sequences\033(B\n'
+		printf 'cut \033[3'; sleep 0.05; printf '1mlater\033'; sleep 0.05; printf '[0m.\n'`)
+	s.work(t)
+	code, body := s.get(s.deploy(t))
+	if code != 200 || strings.Contains(body, "sensitive") {
+		t.Fatalf("status = %d, want 200 without the value of a variable:\n%s", code, body)
+	}
+	wantText(t, body, "<title>deploy of Web · arx</title>", "Shop", "Job 1", "manual", " UTC",
+		"<pre>&lt;script&gt;alert(1)&lt;/script&gt;\n",
+		"&lt;/pre&gt;&lt;img src=x onerror=alert(2)&gt; a &amp; b &#34;c&#34;\n",
+		"one\ttwo\n", "nulbellbackdelend\n", "\nclean line\n", "\nred and pink\n", "\ntitle and other sequences\n", "\ncut later.\n</pre>",
+		`good">Done`, `href="/services/1"`)
+	if !strings.HasSuffix(strings.TrimSpace(body), "</html>") {
+		t.Errorf("the page has no end:\n%s", body)
+	}
+	for _, bad := range []string{"<script>alert", "<img src=x", "\x1b", "\x00", "\a", "\b", "\x7f", "\r", "[K", "[1;31m", "[0m", "[m", "31m", "0;x"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the page has %q:\n%q", bad, body)
+		}
+	}
+	// A job that ended has nothing to cancel.
+	wantText(t, body, `action="/jobs/1/cancel"`)
+	if _, again := s.get("/jobs/1"); strings.Contains(again, "/cancel") || !strings.Contains(again, "clean line") {
+		t.Errorf("the page of the job that ended has a button to cancel, or no output:\n%s", again)
+	}
+	for _, path := range []string{"/jobs/2", "/jobs/0", "/jobs/-1", "/jobs/abc", "/jobs/1x", "/jobs/1/x", "/jobs/"} {
+		if code, body := s.get(path); code != http.StatusNotFound || strings.Contains(body, "Web") {
+			t.Errorf("GET %s = %d, want 404", path, code)
+		}
+	}
+	if _, err := s.db.Exec("DROP TABLE jobs"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := s.get("/jobs/1"); code != http.StatusInternalServerError || strings.Contains(body, "jobs") {
+		t.Errorf("without the jobs = %d %q, want 500 without details", code, body)
+	}
+}
+
+// waitingDocker is a fake Docker that says "started" and then waits for the
+// file that it returns.
+func waitingDocker(t *testing.T) string {
+	t.Helper()
+	open := filepath.Join(t.TempDir(), "open")
+	fakeDocker(t, `echo started; while [ ! -e `+open+` ]; do sleep 0.01; done; echo finished`)
+	return open
+}
+
+// visit opens the page of a job like a browser, on a server where the time
+// for an answer is over before the answer starts. It reads the page until
+// the first output of Docker.
+func (s *site) visit(t *testing.T, path string) (*httptest.Server, *http.Response, string) {
+	t.Helper()
+	server := httptest.NewUnstartedServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
+	server.Config.WriteTimeout = time.Nanosecond
+	server.Start()
+	t.Cleanup(server.Close)
+	req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(s.cookie)
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	top := ""
+	for buffer := make([]byte, 4096); !strings.Contains(top, "started\n"); {
+		n, err := res.Body.Read(buffer)
+		top += string(buffer[:n])
+		if err != nil {
+			t.Fatalf("the page ended before the output: %v\n%s", err, top)
+		}
+	}
+	return server, res, top
+}
+
+func TestJobPageShowsTheOutputWhileTheJobRuns(t *testing.T) {
+	s := shop(t)
+	open := waitingDocker(t)
+	s.work(t)
+	_, res, top := s.visit(t, s.deploy(t))
+	// The job still runs: the visitor sees the output and can cancel.
+	if job, err := runner.Get(t.Context(), s.db, 1); err != nil || job.State != "Running" {
+		t.Fatalf("job = %+v, %v, want a running job", job, err)
+	}
+	wantText(t, top, `<form class="row live" method="post" action="/jobs/1/cancel">`, "<pre>started\n")
+	if strings.Contains(top, "Result") {
+		t.Errorf("the page has a result before the end:\n%s", top)
+	}
+	if err := os.WriteFile(open, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, string(rest), "finished\n</pre>", `good">Done`, "</html>")
+}
+
+func TestJobPageStopsWhenTheVisitorGoesAway(t *testing.T) {
+	s := shop(t)
+	waitingDocker(t)
+	s.work(t)
+	server, res, _ := s.visit(t, s.deploy(t))
+	res.Body.Close()
+	// The server closes only after the end of all its answers.
+	closed := make(chan struct{})
+	go func() {
+		server.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the page continues without a visitor")
+	}
+	if job, err := runner.Get(t.Context(), s.db, 1); err != nil || job.State != "Running" {
+		t.Errorf("job = %+v, %v, want the job that runs without a visitor", job, err)
+	}
+}
+
+func TestCancelStopsAJob(t *testing.T) {
+	s := shop(t)
+	waitingDocker(t)
+	s.work(t)
+	page := s.deploy(t)
+	s.visit(t, page)
+	if code, place := s.redirect(form(page + "/cancel")); code != http.StatusSeeOther || place != page {
+		t.Fatalf("cancel = %d %s, want a redirect to %s", code, place, page)
+	}
+	// The page ends with the job.
+	_, body := s.get(page)
+	wantText(t, body, "<pre>started\n", `">Canceled`)
+	// A job that ended stays as it is, and a job that does not exist is not found.
+	if code, place := s.redirect(form(page + "/cancel")); code != http.StatusSeeOther || place != page {
+		t.Errorf("second cancel = %d %s, want a redirect to %s", code, place, page)
+	}
+	if job, err := runner.Get(t.Context(), s.db, 1); err != nil || job.State != "Canceled" {
+		t.Errorf("job = %+v, %v, want a canceled job", job, err)
+	}
+	if code, place := s.redirect(form("/jobs/9/cancel")); code != http.StatusSeeOther || place != "/jobs/9" {
+		t.Errorf("cancel of an unknown job = %d %s, want a redirect to the page that is not found", code, place)
+	}
+	for _, path := range []string{"/jobs/0/cancel", "/jobs/abc/cancel", "/jobs/-1/cancel", "/jobs/1x/cancel"} {
+		if code, _ := s.send(form(path)); code != http.StatusNotFound {
+			t.Errorf("POST %s = %d, want 404", path, code)
+		}
+	}
+	if _, err := s.db.Exec("DROP TABLE jobs"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := s.send(form("/jobs/9/cancel")); code != http.StatusInternalServerError || strings.Contains(body, "jobs") {
+		t.Errorf("without the jobs = %d %q, want 500 without details", code, body)
+	}
+}
+
+// The form of the settings has no address: the browser sends it to the page
+// that shows it.
+func TestServicePageSavesTheSettings(t *testing.T) {
+	s := shop(t)
+	save := form("/services/1", "action", "service", "id", "1", "project", "1", "name", "Cache", "kind", "image", "source", "redis")
+	if code, place := s.redirect(save); code != http.StatusSeeOther || place != "/services/1" {
+		t.Fatalf("save = %d %s, want a redirect to the page of the service", code, place)
+	}
+	_, body := s.get("/services/1")
+	wantText(t, body, "<title>Cache · arx</title>", "redis", "Saved keys: TOKEN")
+	if code, body := s.send(form("/services/1", "action", "service", "id", "1", "project", "1", "name", "Cache", "kind", "image", "source", "--privileged")); code != http.StatusUnprocessableEntity {
+		t.Errorf("bad source = %d, want 422:\n%s", code, body)
+	}
+	// The answer never sends the browser to another site.
+	for _, path := range []string{"/services/abc", "/services/0", "/services//evil.example", "/services/%2F%2Fevil.example"} {
+		if code, place := s.redirect(form(path, "action", "service", "id", "1", "project", "1", "name", "Moved", "kind", "image", "source", "redis")); code == http.StatusSeeOther || strings.HasPrefix(place, "//") {
+			t.Errorf("POST %s = %d %s, want no change and no other site", path, code, place)
+		}
+	}
+	if _, body := s.get("/services/1"); strings.Contains(body, "Moved") {
+		t.Error("a request to a path that is not a service changed the service")
+	}
+}
+
+func TestDeleteServiceWaitsForItsJobs(t *testing.T) {
+	s := shop(t)
+	fakeDocker(t, "echo ran")
+	page := s.deploy(t)
+	remove := func() (int, string) { return s.send(form("/projects", "action", "delete-service", "id", "1")) }
+	code, body := remove()
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("delete with a job that waits = %d, want 422", code)
+	}
+	wantText(t, body, "Cancel its jobs first")
+	if code, _ := s.get("/services/1"); code != 200 {
+		t.Fatalf("the service is gone: %d", code)
+	}
+	// After the job, the service goes with its history and the output.
+	s.work(t)
+	s.get(page)
+	logs, err := filepath.Glob(filepath.Join(s.logs, "*", "*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("output files = %v, %v, want one", logs, err)
+	}
+	if code, _ := remove(); code != http.StatusSeeOther {
+		t.Fatalf("delete = %d, want 303", code)
+	}
+	for _, path := range []string{"/services/1", page} {
+		if code, _ := s.get(path); code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, code)
+		}
+	}
+	if _, err := os.Stat(logs[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the output is still there: %v", err)
+	}
+}

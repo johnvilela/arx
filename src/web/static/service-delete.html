@@ -1,0 +1,16 @@
+{{define "service-delete"}}
+<section class="panel" aria-labelledby="delete">
+  <h2 id="delete">Delete</h2>
+  <p>This removes the containers, the settings and the history. Docker keeps the named volumes.</p>
+  <button type="button" class="danger" popovertarget="remove">Delete the service</button>
+  <div id="remove" class="panel" role="dialog" aria-labelledby="sure" popover>
+    <h2 id="sure">Delete the service</h2>
+    <p>arx will remove <strong>{{.Service.Name}}</strong>. Cancel its jobs first: a service with a job that waits or runs stays.</p>
+    <form class="row" method="post" action="/projects">
+      <input type="hidden" name="id" value="{{.Service.ID}}">
+      <button class="danger" name="action" value="delete-service">Delete</button>
+      <button type="button" popovertarget="remove" popovertargetaction="hide" autofocus>Cancel</button>
+    </form>
+  </div>
+</section>
+{{end}}

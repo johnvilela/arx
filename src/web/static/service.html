@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    {{template "head"}}
+    <title>{{.Service.Name}} · arx</title>
+  </head>
+  <body>
+    {{template "header"}}
+    <main class="projects service">
+      <div class="title">
+        <h1><span>~/{{.Project.Name}}/</span>{{.Service.Name}}</h1>
+      </div>
+      {{template "service-actions" .}}
+      {{template "service-jobs" .}}
+      {{template "service-settings" .}}
+      {{template "service-delete" .}}
+    </main>
+  </body>
+</html>

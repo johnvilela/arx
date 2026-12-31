@@ -17,6 +17,7 @@ import (
 	"arx/src/auth"
 	"arx/src/catalog"
 	"arx/src/proxy"
+	"arx/src/runner"
 )
 
 //go:embed static
@@ -49,13 +50,14 @@ const sessionCookie = "arx_session"
 
 // NewServer returns the HTTP server of arx, without an address. The
 // dashboard is nil when arx runs without a proxy. The socket is the one of
-// Docker Engine.
-func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string) *http.Server {
+// Docker Engine. The jobs run the changes that the admin asks for.
+func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runner.Runner) *http.Server {
 	sessions := auth.New(db)
 
 	// The routes for the admin.
 	private := http.NewServeMux()
-	registerProjects(private, db, socket)
+	registerProjects(private, db, jobs)
+	registerJobs(private, db, jobs)
 	private.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		showHome(db, dashboard, socket, w, r, http.StatusOK, homeData{})
 	})

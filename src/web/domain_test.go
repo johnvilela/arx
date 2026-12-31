@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"arx/src/proxy"
+	"arx/src/runner"
 )
 
 const (
@@ -109,8 +110,10 @@ func answerDNS(conn net.PacketConn) {
 type site struct {
 	db     *sql.DB
 	proxy  *proxy.Dashboard
+	jobs   *runner.Runner
 	cookie *http.Cookie
-	dir    string
+	dir    string // The folder of the routes.
+	logs   string // The folder of the output of the jobs.
 	socket string
 }
 
@@ -128,13 +131,15 @@ func newSite(t *testing.T, ip string) *site {
 	if _, err := db.Exec("INSERT INTO sessions(token,expires_at) VALUES (?,unixepoch()+3600)", hash[:]); err != nil {
 		t.Fatal(err)
 	}
-	return &site{db: db, proxy: dashboard, cookie: &http.Cookie{Name: sessionCookie, Value: token}, dir: dir}
+	logs := filepath.Join(t.TempDir(), "logs")
+	jobs := runner.New(db, "/missing/docker.sock", logs)
+	return &site{db: db, proxy: dashboard, jobs: jobs, cookie: &http.Cookie{Name: sessionCookie, Value: token}, dir: dir, logs: logs}
 }
 
 func (s *site) send(req *http.Request) (int, string) {
 	req.AddCookie(s.cookie)
 	rec := httptest.NewRecorder()
-	NewServer(s.db, s.proxy, s.socket).Handler.ServeHTTP(rec, req)
+	NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
 }
 
