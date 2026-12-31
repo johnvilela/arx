@@ -39,6 +39,8 @@ func reason(t *testing.T, err error, want string) {
 }
 
 const (
+	projectName = "Another project has that name. Use another name."
+	serviceName = "Another service of the project has that name. Use another name."
 	sameAddress = "Two services of a project cannot have names that give the same address. Rename one of them. A renamed service keeps its old address until its next deployment."
 )
 
@@ -101,8 +103,41 @@ func TestRefusalsDoNotBlameTheSettings(t *testing.T) {
 		}
 	}
 	// A name that is in use is about the settings.
-	if _, err := SaveProject(ctx, db, Project{Name: "first"}); !errors.Is(err, ErrInvalid) || errors.Is(err, ErrRefused) || !strings.HasPrefix(err.Error(), "Invalid settings. ") {
-		t.Errorf("error = %v, want invalid settings", err)
+	_, err := SaveProject(ctx, db, Project{Name: "first"})
+	reason(t, err, projectName)
+}
+
+// Each refusal says only what is taken.
+func TestSaveSaysWhatIsTaken(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	if _, err := SaveService(ctx, db, s); err != nil {
+		t.Fatal(err)
+	}
+	other, err := SaveProject(ctx, db, Project{Name: "Second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = SaveProject(ctx, db, Project{ID: other, Name: "FIRST"})
+	reason(t, err, projectName)
+	_, err = SaveService(ctx, db, s)
+	reason(t, err, serviceName)
+	s.Name, s.Ports = "Api", "8090:80"
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ID, s.Name = id, "web"
+	_, err = SaveService(ctx, db, s)
+	reason(t, err, serviceName)
+	// arx knows nothing of another rule: it blames no setting.
+	if _, err := db.Exec("CREATE UNIQUE INDEX one_port ON services(ports)"); err != nil {
+		t.Fatal(err)
+	}
+	s.ID, s.Name = 0, "Worker"
+	if _, err := SaveService(ctx, db, s); err == nil || errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown rule: %v, want an error that is not about the settings", err)
 	}
 }
 
@@ -123,9 +158,8 @@ func TestServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SaveService(ctx, db, s); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "already in use") {
-		t.Fatalf("duplicate: %v", err)
-	}
+	_, err = SaveService(ctx, db, s)
+	reason(t, err, serviceName)
 	s.ID = id
 	s.State = "Draft"
 	got, err := Get(ctx, db, id)

@@ -53,6 +53,12 @@ func invalidName() error {
 	return fmt.Errorf("%w. Use 1–64 letters, digits, spaces, dots, hyphens or underscores. Start with a letter or digit.", ErrInvalid)
 }
 
+// SQLite names the columns of the unique rule that refused a row.
+var taken = map[string]string{
+	"projects.name": "Another project has that name. Use another name.",
+	"services.name": "Another service of the project has that name. Use another name.",
+}
+
 func result(row *sql.Row) (int64, error) {
 	var id int64
 	err := row.Scan(&id)
@@ -62,7 +68,11 @@ func result(row *sql.Row) (int64, error) {
 	if e, ok := errors.AsType[*sqlite.Error](err); ok {
 		switch e.Code() {
 		case sqlite3.SQLITE_CONSTRAINT_UNIQUE:
-			return 0, fmt.Errorf("%w. That name is already in use.", ErrInvalid)
+			for columns, reason := range taken {
+				if strings.Contains(e.Error(), columns) {
+					return 0, fmt.Errorf("%w. %s", ErrInvalid, reason)
+				}
+			}
 		case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
 			return 0, missingProject
 		}
