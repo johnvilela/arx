@@ -1342,3 +1342,83 @@ func TestGitHubAppStateKeepsItsCodeOnlyWhileItWaitsAgain(t *testing.T) {
 		t.Error("a new connection did not take its code: arx kept the old one")
 	}
 }
+
+// otherApp is what arx keeps of the App of the code "other-code".
+const otherApp = "github-app=43 github-hook-url=https://" + ip + "/hooks/github github-org= github-owner=mallory github-slug=other-app"
+
+// While the first connection waits for GitHub, arx has no App yet: the page
+// gives a new state, and the admin makes a second App with it. arx takes one
+// App at a time. Without that, the two connections keep parts of two Apps,
+// and arx then forgets both.
+func TestGitHubAppsConnectOneAtATime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		conversion    int // The answer of GitHub to the first connection.
+		first, second int
+		settings, key string
+	}{
+		"the first one works": {http.StatusCreated, http.StatusSeeOther, http.StatusConflict, storedApp, "the-hook-secret"},
+		"the first one fails": {http.StatusInternalServerError, http.StatusBadGateway, http.StatusSeeOther, otherApp, "the-secret-of-mallory"},
+	} {
+		api := fakeAPI(t)
+		api.conversion, api.hold = tc.conversion, make(chan struct{})
+		capture(t)
+		s := newSite(t, ip)
+		b := s.browser()
+		target := "/github/connect?code=good-code&state=" + b.start(t, s.cookie)
+		first, second := make(chan int), make(chan int)
+		go func() { first <- b.get(target, s.cookie).Code }()
+		api.hold <- struct{}{} // The first connection waits for GitHub now.
+		state := b.start(t, s.cookie)
+		go func() { second <- b.get("/github/connect?code=other-code&state="+state, s.cookie).Code }()
+		// The second connection used its state: the page has a new one.
+		for b.start(t, s.cookie) == state {
+			time.Sleep(time.Millisecond)
+		}
+		close(api.hold)
+		if first, second := <-first, <-second; first != tc.first || second != tc.second {
+			t.Errorf("%s: the connections = %d and %d, want %d and %d", name, first, second, tc.first, tc.second)
+		}
+		// The App that arx kept first is whole.
+		s.wantApp(t, tc.settings, appKey(), tc.key)
+		if asked := strings.Join(api.asked, "\n"); strings.Contains(asked, "other-code") != (tc.second == http.StatusSeeOther) {
+			t.Errorf("%s: arx asked GitHub:\n%s", name, asked)
+		}
+	}
+}
+
+// GitHub can take 10 seconds. A connection that waits for another one ends
+// when its browser leaves: it asks GitHub nothing, and its state waits
+// again.
+func TestGitHubAppConnectionThatWaitsEndsWithItsBrowser(t *testing.T) {
+	api := fakeAPI(t)
+	api.hold = make(chan struct{})
+	s := newSite(t, ip)
+	// Without the check of the session: a closed browser ends that too.
+	arx := http.NewServeMux()
+	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket)
+	b := browser{arx, s}
+	target := "/github/connect?code=good-code&state=" + b.start(t, s.cookie)
+	first := make(chan int)
+	go func() { first <- b.get(target, s.cookie).Code }()
+	api.hold <- struct{}{} // The first connection waits for GitHub now.
+	other := "/github/connect?code=other-code&state=" + b.start(t, s.cookie)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequest("GET", other, nil).WithContext(gone)
+	req.AddCookie(s.cookie)
+	arx.ServeHTTP(httptest.NewRecorder(), req) // It comes back: it does not wait for the first one.
+	s.wantApp(t, "", "", "")
+	close(api.hold)
+	if code := <-first; code != http.StatusSeeOther {
+		t.Errorf("the first connection = %d, want 303", code)
+	}
+	// The admin opens the address again: the state is good, and arx has the
+	// first App.
+	if rec := b.get(other, s.cookie); rec.Code != http.StatusConflict {
+		t.Errorf("the connection that left, again = %d, want 409:\n%s", rec.Code, rec.Body)
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+	if asked := strings.Join(api.asked, "\n"); strings.Contains(asked, "other-code") {
+		t.Errorf("arx asked GitHub for the second App:\n%s", asked)
+	}
+}

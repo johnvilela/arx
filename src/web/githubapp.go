@@ -186,6 +186,11 @@ func publicHosts(ctx context.Context, dashboard *proxy.Dashboard) (hosts []strin
 // registerGitHub adds the pages that connect arx to a GitHub App.
 func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy.Dashboard, socket string) {
 	pending := new(connection)
+	// One connection at a time takes its App, from the check for an App to
+	// the end of the storage: two at the same time each keep a part of their
+	// App, and arx then forgets both. It is a channel and not a mutex: a
+	// request that waits can end. One arx has the database: see storage.Lock.
+	taking := make(chan struct{}, 1)
 	// GitHub sends the browser back here from another site, so the browser
 	// does not send the session cookie. This page is public: it keeps nothing
 	// and asks nothing. It sends the browser on from arx itself: the cookie
@@ -211,6 +216,19 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			pages.ExecuteTemplate(w, "github.html", gitHubPage{Trouble: "arx did not start this connection in this session of your browser, or it is older than one hour."})
 			return
 		}
+		select {
+		case taking <- struct{}{}:
+		default:
+			// Another connection asks GitHub, for 10 seconds at most. This one
+			// ends when its browser leaves, and its state waits again.
+			select {
+			case taking <- struct{}{}:
+			case <-r.Context().Done():
+				pending.again(state, code, turn)
+				return
+			}
+		}
+		defer func() { <-taking }()
 		// The admin can close the browser now: GitHub made the App, and it
 		// gives the key one time.
 		ctx := context.WithoutCancel(r.Context())
