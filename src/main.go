@@ -43,16 +43,32 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	if len(args) > 0 && !isAdmin {
 		return errors.New("usage: arx [admin [--if-missing]]")
 	}
-	// The proxy sends the password of the admin to the address in the routes.
-	// They are there only while arx serves: when it does not, another program
-	// can take the port. Without the folder there is no proxy, for example in
-	// development.
+	path := cmp.Or(getenv("ARX_DB"), "arx.db")
 	routes := getenv("ARX_ROUTES")
-	if routes != "" && !isAdmin {
-		defer func() { err = errors.Join(err, proxy.Remove(routes)) }()
+	if !isAdmin {
+		// Only one server uses a database: a second one would fail the jobs
+		// that the first runs, and take the jobs of its queue. It ends here,
+		// before it changes a thing of the first. `arx admin` takes no lock:
+		// it works while the server runs.
+		lock, lockErr := storage.Lock(path)
+		if errors.Is(lockErr, storage.ErrLocked) {
+			return fmt.Errorf("another arx server already uses this database: %w", lockErr)
+		}
+		// The lock ends last: the next server writes its routes after this
+		// one removed them. Without a lock, Close does nothing.
+		defer lock.Close()
+		// The proxy sends the password of the admin to the address in the
+		// routes. They are there only while arx serves: when it does not,
+		// another program can take the port. Without the folder there is no
+		// proxy, for example in development.
+		if routes != "" {
+			defer func() { err = errors.Join(err, proxy.Remove(routes)) }()
+		}
+		if lockErr != nil {
+			return fmt.Errorf("lock the database: %w", lockErr)
+		}
 	}
 
-	path := cmp.Or(getenv("ARX_DB"), "arx.db")
 	db, err := storage.Open(path)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)

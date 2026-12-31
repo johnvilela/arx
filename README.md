@@ -175,7 +175,7 @@ Push a tag, for example `v0.1.0`, to publish a release.
 | Variable   | Default          | Use                      |
 | ---------- | ---------------- | ------------------------ |
 | `ARX_ADDR` | `127.0.0.1:8080` | Address of the web page  |
-| `ARX_DB`   | `arx.db`         | Path of the database file |
+| `ARX_DB`   | `arx.db`         | Path of the database file. Only one arx server can use a database: its lock is the file with `.lock` at the end, and a second server does not start |
 | `ARX_DOCKER_SOCKET` | `/var/run/docker.sock` | Socket of Docker Engine |
 | `ARX_ROUTES` | | Folder of the routes for Traefik. Without it, the page has no domain section |
 | `ARX_PUBLIC_IP` | | Public IPv4 address of the server, for `https://IP` |

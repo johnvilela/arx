@@ -9,3 +9,4 @@
 /.cache/
 *.db.key
 *.db.logs/
+*.db.lock

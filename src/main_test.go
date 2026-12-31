@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -110,7 +111,7 @@ func TestRunListensOnLocalhostByDefault(t *testing.T) {
 func TestRunFailsOnBadSettings(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing", "file")
 	for name, values := range map[string]map[string]string{
-		"open the database":        {"ARX_DB": missing},
+		"lock the database":        {"ARX_DB": missing},
 		"connect to Docker Engine": {"ARX_DOCKER_SOCKET": missing},
 		"listen":                   {"ARX_ADDR": "not an address"},
 		"tell systemd":             {"NOTIFY_SOCKET": missing},
@@ -189,10 +190,15 @@ func TestRunRemovesTheRoutesWhenItDoesNotServe(t *testing.T) {
 	}
 	defer other.Close()
 	missing := filepath.Join(t.TempDir(), "missing", "file")
+	text := filepath.Join(t.TempDir(), "arx.db")
+	if err := os.WriteFile(text, []byte("this file is plain text and not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, values := range map[string]map[string]string{
 		"address already in use":   {"ARX_ADDR": other.Addr().String()},
 		"connect to Docker Engine": {"ARX_DOCKER_SOCKET": missing},
-		"open the database":        {"ARX_DB": missing},
+		"lock the database":        {"ARX_DB": missing},
+		"open the database":        {"ARX_DB": text},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -377,6 +383,106 @@ func TestRunStaysWhenTheWorkerFails(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", res.StatusCode)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+}
+
+// A second server on the database of the first would fail the job that the
+// first runs and take the jobs of its queue. With the address of the first
+// it cannot listen, and it would remove the routes of the first at its end.
+// It must end before it changes a thing.
+func TestRunRefusesASecondServerOnTheDatabase(t *testing.T) {
+	db, path, job := queue(t, "while kill -0 $PPID 2>/dev/null; do sleep 0.01; done")
+	file := filepath.Join(t.TempDir(), "dashboard.yml")
+	server := func(addr string) (string, func() error) {
+		return start(t, map[string]string{
+			"ARX_DB": path, "ARX_ADDR": addr, "ARX_ROUTES": filepath.Dir(file), "ARX_PUBLIC_IP": "203.0.113.7",
+		})
+	}
+	line, stop := server("127.0.0.1:0")
+	wait(t, db, job, "Running")
+	routes, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, _, _ := strings.Cut(strings.TrimPrefix(line, "arx is listening on "), " ")
+	for name, addr := range map[string]string{
+		"the same address": strings.TrimPrefix(url, "http://"),
+		"another address":  "127.0.0.1:0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, stop := server(addr)
+			if err := stop(); err == nil || !strings.Contains(err.Error(), "another arx server already uses this database") {
+				t.Errorf("the second server = %v, want the reason", err)
+			}
+			if got, err := os.ReadFile(file); string(got) != string(routes) {
+				t.Errorf("the routes of the first = %q, %v, want %q", got, err, routes)
+			}
+			if got, err := runner.Get(t.Context(), db, job); err != nil || got.State != "Running" {
+				t.Errorf("the job of the first = %+v, %v, want a job that runs", got, err)
+			}
+		})
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+}
+
+// The server of systemd is another process. The test program is that server
+// when ARX_TEST_SERVER is set.
+func TestRunKeepsTheLockUntilTheEndOfTheProcess(t *testing.T) {
+	if os.Getenv("ARX_TEST_SERVER") != "" {
+		os.Args = os.Args[:1]
+		main()
+		return
+	}
+	path := filepath.Join(t.TempDir(), "arx.db")
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The time limit ends a server that the test program left behind. It
+	// gets no variable of the PC: no ARX_ROUTES of a real proxy.
+	first := exec.Command(program, "-test.run=^"+t.Name()+"$", "-test.timeout=5m")
+	first.Env = []string{"ARX_TEST_SERVER=1", "ARX_DB=" + path, "ARX_ADDR=127.0.0.1:0", "ARX_DOCKER_SOCKET=" + fakeDocker(t)}
+	first.Stderr = os.Stderr
+	out, err := first.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	kill := func() {
+		first.Process.Kill()
+		first.Wait()
+	}
+	t.Cleanup(kill)
+	if line, err := bufio.NewReader(out).ReadString('\n'); !strings.Contains(line, "arx is listening") {
+		t.Fatalf("the first server = %q, %v, want a server that listens", line, err)
+	}
+
+	settings := map[string]string{"ARX_DB": path, "ARX_ADDR": "127.0.0.1:0"}
+	_, stop := start(t, settings)
+	if err := stop(); err == nil || !strings.Contains(err.Error(), "another arx server already uses this database") {
+		t.Errorf("a second server = %v, want the reason", err)
+	}
+	// install.sh starts the server before `arx admin`: the command takes no
+	// lock.
+	if err := run(t.Context(), []string{"admin"}, env(settings), pipeOf(t, answers), io.Discard); err != nil {
+		t.Errorf("admin while the server runs = %v, want nil", err)
+	}
+	// A kill gives the server no time to clean up. The kernel frees the
+	// lock: the file stays and stops nobody.
+	kill()
+	if info, err := os.Stat(path + ".lock"); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the file of the lock after the kill: %v, %v, want a file with the permissions 600", info, err)
+	}
+	line, stop := start(t, settings)
+	if !strings.Contains(line, "arx is listening") {
+		t.Errorf("a server after the kill of the first = %q, want a server that listens", line)
 	}
 	if err := stop(); err != nil {
 		t.Errorf("run after cancel = %v, want nil", err)
