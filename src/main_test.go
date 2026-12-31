@@ -266,6 +266,7 @@ func queue(t *testing.T, script string) (*sql.DB, string, int64) {
 	}
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\n"+`if [ "$3" = network ]; then exit 0; fi
+if [ "$3" = container ]; then echo running 0 2025-01-01T00:00:00Z none; exit 0; fi
 `+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}

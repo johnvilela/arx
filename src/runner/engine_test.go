@@ -38,7 +38,7 @@ func TestEngine(t *testing.T) {
 	for name, content := range map[string]string{
 		"main.go": `package main
 import ("os";"time";"os/signal";"syscall")
-func main(){done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);select{case <-done:case <-time.After(time.Hour):}}`,
+func main(){if os.Getenv("CRASH")=="yes"{os.Exit(3)};done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);select{case <-done:case <-time.After(time.Hour):}}`,
 		"Dockerfile": "FROM scratch\nCOPY app /app\nENTRYPOINT [\"/app\"]\n",
 	} {
 		if err := os.WriteFile(filepath.Join(source, name), []byte(content), 0o600); err != nil {
@@ -222,5 +222,15 @@ func main(){done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);sel
 	}
 	if output != saved(job) {
 		t.Error("the follower and the file have another output")
+	}
+
+	// An immediate exit with restart enabled can satisfy Compose --wait.
+	if _, err := catalog.SaveService(ctx, r.db, catalog.Service{ID: web, ProjectID: 1, Name: "Web", Kind: "image", Source: tag, Env: "CRASH=yes"}); err != nil {
+		t.Fatal(err)
+	}
+	pull <- struct{}{}
+	output, job = follow(t, r, deployJob())
+	if job.State != "Failed" || state(t, r, web) != "Failed" || !strings.Contains(output, "restart") {
+		t.Errorf("a crash loop must fail the deployment: %s\n%s", job.State, output)
 	}
 }

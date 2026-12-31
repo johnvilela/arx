@@ -23,7 +23,7 @@ type Project struct {
 }
 
 type Service struct {
-	Domain                                                               string
+	Domain, HealthPath                                                   string
 	references                                                           bool
 	ID, ProjectID, RunID                                                 int64
 	Name, Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory, State string
@@ -34,7 +34,7 @@ type Service struct {
 
 // Spec returns what Docker needs to run the service, under its Docker ID.
 func (s Service) Spec() deploy.Spec {
-	return deploy.Spec{ID: s.RunID, Kind: s.Kind, Source: s.Source, Branch: s.Branch, Env: s.Env, Volumes: s.Volumes, Ports: s.Ports, CPUs: s.CPUs, Memory: s.Memory}
+	return deploy.Spec{HealthPath: s.HealthPath, ID: s.RunID, Kind: s.Kind, Source: s.Source, Branch: s.Branch, Env: s.Env, Volumes: s.Volumes, Ports: s.Ports, CPUs: s.CPUs, Memory: s.Memory}
 }
 
 // Errors wrapping ErrInvalid are safe to display without revealing user input.
@@ -124,7 +124,7 @@ func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT p.id,p.name,coalesce(s.id,0),coalesce(s.name,''),coalesce(s.kind,''),
 		       coalesce(s.source,''),coalesce(s.branch,''),coalesce(s.env_names,''),coalesce(s.volumes,''),coalesce(s.ports,''),
-		       coalesce(s.cpus,''),coalesce(s.memory,''),coalesce(s.state,''),coalesce(s.run_id,0),s.hook IS NOT NULL,coalesce(s.on_push,0),coalesce(s.domain,''),coalesce(s.published,0)
+		       coalesce(s.cpus,''),coalesce(s.memory,''),coalesce(s.state,''),coalesce(s.run_id,0),s.hook IS NOT NULL,coalesce(s.on_push,0),coalesce(s.domain,''),coalesce(s.health_path,''),coalesce(s.published,0)
 		FROM projects p LEFT JOIN services s ON p.id=s.project_id ORDER BY p.name,s.name`)
 	if err != nil {
 		return nil, err
@@ -134,7 +134,7 @@ func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 	for rows.Next() {
 		var p Project
 		var s Service
-		if err := rows.Scan(&p.ID, &p.Name, &s.ID, &s.Name, &s.Kind, &s.Source, &s.Branch, &s.Env, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.RunID, &s.Hook, &s.OnPush, &s.Domain, &s.Published); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &s.ID, &s.Name, &s.Kind, &s.Source, &s.Branch, &s.Env, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.RunID, &s.Hook, &s.OnPush, &s.Domain, &s.HealthPath, &s.Published); err != nil {
 			return nil, err
 		}
 		if len(list) == 0 || list[len(list)-1].ID != p.ID {
@@ -173,6 +173,9 @@ func SaveService(ctx context.Context, db *sql.DB, s Service, checks ...func(*sql
 	if s.Domain != "" && (proxy.CheckDomain(s.Domain) != nil || s.Ports == "") {
 		return 0, fmt.Errorf("%w. Use a valid domain and a local TCP port.", ErrInvalid)
 	}
+	if !deploy.ValidHealth(s.HealthPath, s.Ports) {
+		return 0, fmt.Errorf("%w. Use a local TCP port and a health check path such as /ready.", ErrInvalid)
+	}
 	s.CPUs = strings.TrimSpace(s.CPUs)
 	s.Memory = strings.TrimSpace(s.Memory)
 	replace := s.Env != ""
@@ -192,12 +195,12 @@ func SaveService(ctx context.Context, db *sql.DB, s Service, checks ...func(*sql
 	defer tx.Rollback()
 	if s.ID == 0 {
 		s.ID, err = result(tx.QueryRowContext(ctx, `
-			INSERT INTO services(project_id,name,kind,source,branch,volumes,ports,cpus,memory,on_push,domain)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, s.ProjectID, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.Domain))
+			INSERT INTO services(project_id,name,kind,source,branch,volumes,ports,cpus,memory,on_push,domain,health_path)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, s.ProjectID, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.Domain, s.HealthPath))
 	} else {
 		_, err = result(tx.QueryRowContext(ctx, `
-			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,cpus=?,memory=?,on_push=?,domain=?,published=published AND domain=? AND ports=?,
-			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? AND state<>'Deleting' RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.Domain, s.Domain, s.Ports, s.ID, s.ProjectID))
+			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,cpus=?,memory=?,on_push=?,domain=?,health_path=?,published=published AND domain=? AND ports=?,
+			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? AND state<>'Deleting' RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.Domain, s.HealthPath, s.Domain, s.Ports, s.ID, s.ProjectID))
 		// Docker can have a part of a service in deletion: an edit must not
 		// make it a service that waits for a deployment. The update refused
 		// it: this only finds the words.
@@ -241,8 +244,8 @@ func SetState(ctx context.Context, db *sql.DB, id int64, state string) error {
 func Get(ctx context.Context, db queryer, id int64) (Service, error) {
 	s := Service{ID: id}
 	var data []byte
-	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state,hook IS NOT NULL,on_push,domain,published FROM services WHERE id=?`, id).
-		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.Hook, &s.OnPush, &s.Domain, &s.Published)
+	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state,hook IS NOT NULL,on_push,domain,health_path,published FROM services WHERE id=?`, id).
+		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.Hook, &s.OnPush, &s.Domain, &s.HealthPath, &s.Published)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Service{}, fmt.Errorf("%w. Service not found.", ErrRefused)
 	}

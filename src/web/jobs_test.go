@@ -43,6 +43,7 @@ func fakeDocker(t *testing.T, script string) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n"+`if [ "$3" = network ]; then exit 0; fi
+if [ "$3" = container ]; then echo running 0 2025-01-01T00:00:00Z none; exit 0; fi
 `+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}

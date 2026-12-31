@@ -151,6 +151,7 @@ var migrations = []string{
  ALTER TABLE services ADD COLUMN published INTEGER NOT NULL DEFAULT 0;
  CREATE UNIQUE INDEX service_domain ON services(domain) WHERE domain<>''`,
 	origins,
+	"ALTER TABLE services ADD COLUMN health_path TEXT NOT NULL DEFAULT ''",
 }
 
 func migrate(db *sql.DB) error {

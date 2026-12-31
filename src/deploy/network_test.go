@@ -79,7 +79,8 @@ func TestDeploymentRemovesTheOldNetworkOfTheStack(t *testing.T) {
 	dir := t.TempDir()
 	// Docker refuses to remove a network that it does not have.
 	dockerScript(t, `echo "$@" >> `+dir+`/args
-if [ "$3 $4" = "network rm" ]; then exit 1; fi`)
+if [ "$3 $4" = "network rm" ]; then exit 1; fi
+if [ "$3" = container ]; then shift 6; for name; do echo running 0 2025-01-01T00:00:00Z none; done; fi`)
 	const remove = "network rm arx-s12_default\n"
 	s := Spec{ID: 12, Network: 9, Slug: "web", Kind: "image", Source: "nginx"}
 	if err := Up(t.Context(), "/run/docker.sock", s, io.Discard); err != nil {

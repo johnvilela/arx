@@ -102,6 +102,8 @@
     <p>Optional host:container. Host ports start at 1024 and listen on localhost.</p>
     <label>Public HTTPS domain<input name="domain" placeholder="app.example.com" value="{{.Domain}}" autocapitalize="none" spellcheck="false"></label>
     <p>Optional. Point DNS to this server and set the local TCP port above. Deploy to enable HTTPS. A save with another port or another domain takes the domain offline until the next deployment.</p>
+    <label>Health check path<input name="health_path" value="{{.HealthPath}}" maxlength="256" placeholder="/ready" spellcheck="false"></label>
+    <p>Optional. During deployment, arx waits up to 30 seconds for HTTP 2xx on the local TCP port.</p>
     <label>CPU limit<input name="cpus" value="{{.CPUs}}" inputmode="decimal" placeholder="0.5"></label>
     <label>Memory limit in MB<input name="memory" value="{{.Memory}}" inputmode="numeric" placeholder="256"></label>
     <p>Optional. Cores such as 0.5 or 2, and 6 MB or more. Blank means no limit.</p>

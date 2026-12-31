@@ -45,7 +45,7 @@ Open **Projects**, create a project and choose **New service**. Save the setting
 
 **Deploy** adds a job to a queue. Arx runs the jobs in the background, one at a time, in the order of arrival. A second click while a deployment waits adds no second job. The page of a job shows the output of Docker while the job runs, also without JavaScript. You can close the page: the job continues. **Cancel** stops a job that waits, or a deployment that runs. The button is on the page of the job, and on the page of the service. A start, a stop or a restart that already runs has no button: Docker ends it. A job that runs when arx stops fails, and the last line of its output says so: deploy again. A job that waits runs when arx starts again.
 
-A deployment has 10 minutes for the download, the build and the start: arx stops a longer one, and the output says so. After the build, the containers have 90 seconds to start.
+A deployment has 10 minutes for the download, the build and the start: arx stops a longer one, and the output says so. After the build, the containers have 90 seconds to start. Arx then checks that they stay up: see [Health checks](#health-checks).
 
 **Stop**, **Start** and **Restart** are jobs of the same queue. They use the containers of the last deployment, with the settings of that deployment: only **Deploy** uses new settings. A service has these buttons after its first deployment. A stop sets the state Stopped, and a start or a restart sets Deployed. A service that is Changed or Failed keeps this state until the next deployment. Each of them has 1 minute: arx then waits no longer, the job fails and the output says so. Docker can still end what it began, so the state of the service is then Failed. It is Failed too when arx stops in the middle of one of them. Deploy again: this repairs the state.
 
@@ -76,7 +76,7 @@ The following settings apply to the only container or to `app` in a stack.
 - **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. A value can use the address or a variable of another service of the project: see [References in variables](#references-in-variables). Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Back up the database and its separate `ARX_DB` key file (default on the VPS is `/var/lib/arx/arx.db.key`) securely. Keep the key private with mode 0600.
 - **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and its stack network but leaves volumes in Docker. A new service gets its own volumes.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. To open the app to visitors, add a public domain: see [Public domains](#public-domains). Without one, use an SSH tunnel. Each service needs its own host port. After a change of the port, the old port stays with the service until its next deployment that ends well: its containers have the old port until then. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
-- **Public domain** is optional, and needs a port: see [Public domains](#public-domains).
+- **Public domain** and **Health check path** are optional, and both need a port: see [Public domains](#public-domains) and [Health checks](#health-checks).
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
 
 ## Project networks
@@ -131,6 +131,16 @@ The app gets plain HTTP from the proxy on its port, and the proxy tells it the a
 An app on a domain next to the domain of the dashboard, such as `app.example.com` and `arx.example.com`, cannot read the session of the admin, but it can end it. Arx answers a page of another site only when a person opens the dashboard in a tab, such as with a link: a page of the app cannot load the dashboard in the background. For a strong separation, open the dashboard by its IP address, or give it a domain of its own.
 
 The routes of the services stay in the proxy while arx is down or starts again, so the apps stay public. Arx changes the routes only when it runs with the proxy (`ARX_ROUTES`), as the installer sets it up.
+
+## Health checks
+
+Each deployment ends with a check of the containers that Docker started:
+
+- No container can restart in its first 5 seconds. An app that stops at once fails the deployment, and the output names the container.
+- A container whose image has a `HEALTHCHECK` must be healthy.
+- With a **Health check path**, such as `/ready`, arx asks the app at this path on the port of the service, one time each second for at most 30 seconds. An answer from 200 to 299 passes. Arx follows no redirect and reads no body. The path starts with `/` and has no query.
+
+A deployment that fails this check has the state Failed. Arx checks only at the deployment: it asks nothing while the server is at rest.
 
 ## Monitoring
 

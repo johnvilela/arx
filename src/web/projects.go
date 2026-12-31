@@ -155,7 +155,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 		// The routes of the proxy change in the transaction of the save.
 		saved, err = jobs.Proxy.Save(ctx, func(routes func(*sql.Tx) error) (int64, error) {
 			return catalog.SaveService(ctx, db, catalog.Service{
-				Domain: domain, ID: id, ProjectID: project, Name: field("name"),
+				HealthPath: field("health_path"), Domain: domain, ID: id, ProjectID: project, Name: field("name"),
 				Kind: field("kind"), Source: field("source"), Branch: field("branch"),
 				Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
 				CPUs: field("cpus"), Memory: field("memory"),

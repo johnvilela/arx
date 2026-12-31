@@ -20,6 +20,7 @@ import (
 // Spec identifies one Arx service. Its immutable database ID determines
 // project and volume names, so renaming the service preserves its data.
 type Spec struct {
+	HealthPath                                              string
 	Network                                                 int64
 	Slug                                                    string
 	ID                                                      int64
@@ -30,6 +31,7 @@ type Spec struct {
 }
 
 type project struct {
+	probe    string
 	main     string
 	network  int64
 	Networks map[string]external  `json:"networks,omitempty"`
@@ -55,7 +57,7 @@ type container struct {
 
 // Never interpolate environment values or share them with sidecars.
 func (s Spec) project() (project, error) {
-	if !Valid(s.Kind, s.Source) || !ValidBranch(s.Branch) || !ValidSettings(s.Env, s.Volumes, s.Ports) || !ValidLimits(s.CPUs, s.Memory) {
+	if !Valid(s.Kind, s.Source) || !ValidBranch(s.Branch) || !ValidSettings(s.Env, s.Volumes, s.Ports) || !ValidLimits(s.CPUs, s.Memory) || !ValidHealth(s.HealthPath, s.Ports) {
 		return project{}, errors.New("invalid deployment settings")
 	}
 	app := "app"
@@ -114,6 +116,10 @@ func (s Spec) project() (project, error) {
 			}
 		}
 		p.Services[id] = c
+	}
+	if s.HealthPath != "" {
+		host, _, _ := strings.Cut(s.Ports, ":")
+		p.probe = "http://127.0.0.1:" + host + s.HealthPath
 	}
 	err := p.connect(s, app)
 	return p, err
@@ -184,7 +190,7 @@ func (p project) run(ctx context.Context, socket string, id int64, token, dir st
 		// refuses when the network is not there or still has a container.
 		dockerCommand(ctx, socket, "/", "network", "rm", "arx-s"+strconv.FormatInt(id, 10)+"_default").Run()
 	}
-	return nil
+	return p.check(ctx, socket, id)
 }
 
 // Down removes containers and their private network, preserving named volumes.

@@ -328,7 +328,7 @@ func TestStorageFailures(t *testing.T) {
 	if _, err := db.Exec("DROP TABLE projects; CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES ('bad','site')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("CREATE TABLE services(id,run_id,project_id,name,kind,source,branch,env_names,volumes,ports,cpus,memory,state,hook,on_push,domain,published)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE services(id,run_id,project_id,name,kind,source,branch,env_names,volumes,ports,cpus,memory,state,hook,on_push,domain,health_path,published)"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Projects(ctx, db); err == nil {

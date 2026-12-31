@@ -18,6 +18,7 @@ import (
 func fakeDocker(t *testing.T, script string) {
 	t.Helper()
 	dockerScript(t, `if [ "$3" = network ]; then exit 0; fi
+if [ "$3" = container ]; then echo running 0 2025-01-01T00:00:00Z none; exit 0; fi
 `+script)
 }
 
