@@ -1,12 +1,18 @@
 package runner
 
-import "unicode/utf8"
+import (
+	"unicode"
+	"unicode/utf8"
+)
 
 // Plain takes out of the output of Docker what a terminal obeys: the control
 // characters, but not the new line and the tab, the escape sequences, and the
-// bytes that are not UTF-8. A build prints what the repository of somebody
-// else wants, and the admin reads it on a page and in a terminal. A sequence
-// or a character can cross two calls. The zero value starts in the text.
+// bytes that are not UTF-8. It also takes out the characters that change the
+// direction of the text, and makes each line separator a new line: the text
+// then reads the same in a terminal, in a browser and in every other program.
+// A build prints what the repository of somebody else wants, and the admin
+// reads it on a page and in a terminal. A sequence or a character can cross
+// two calls. The zero value starts in the text.
 type Plain struct {
 	sequence int    // 0 in the text, 1 after ESC, 2 after ESC [, 3 after ESC ].
 	cut      []byte // The start of a character that the last call did not end.
@@ -48,6 +54,9 @@ func (c *Plain) Text(p []byte) []byte {
 				c.sequence = 0
 			}
 		case c.sequence == 3: // A title or a link ends with a control character.
+		case unicode.Is(unicode.Bidi_Control, r): // It shows the rest of its line in another order.
+		case r == '\u2028' || r == '\u2029': // Only some programs break the line here: all must show the same lines.
+			text = append(text, '\n')
 		default:
 			text = append(text, p[:size]...)
 		}

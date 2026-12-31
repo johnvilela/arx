@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -33,6 +34,14 @@ func TestPlainTakesOutWhatATerminalObeys(t *testing.T) {
 		{"a control character in parts", []string{"a\xc2", "\x9b2Jb\n"}, "a2Jb\n"},
 		{"a part of a character at the end", []string{"a\xe6\x97"}, "a"},
 		{"the sign for a lost character", []string{"a\ufffdb"}, "a\ufffdb"},
+		// A direction control shows the rest of its line in another order.
+		{"direction controls", []string{"a\u202ab\u202bc\u202cd\u202de\u202ef\u2066g\u2067h\u2068i\u2069j\u200ek\u200fl\u061cm\n"}, "abcdefghijklm\n"},
+		{"a hidden end of a name", []string{"open \u202egpj.exe\u202c now\n"}, "open gpj.exe now\n"},
+		{"a direction control in parts", []string{"a\xe2\x80", "\xaeb\n"}, "ab\n"},
+		{"text from right to left", []string{"שלום and مرحبا\n"}, "שלום and مرحبا\n"},
+		// Some programs break the line at a separator: all must show the same lines.
+		{"line separators", []string{"one\u2028two\u2029three\n"}, "one\ntwo\nthree\n"},
+		{"a line separator in a title", []string{"\x1b]0;evil\u2028title\x07ok\n"}, "ok\n"},
 		{"nothing", []string{"", "a", ""}, "a"},
 	} {
 		var plain Plain
@@ -44,7 +53,7 @@ func TestPlainTakesOutWhatATerminalObeys(t *testing.T) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 		if !utf8.ValidString(got) || strings.ContainsFunc(got, func(r rune) bool {
-			return r < ' ' && r != '\n' && r != '\t' || r >= 0x7f && r <= 0x9f
+			return r < ' ' && r != '\n' && r != '\t' || r >= 0x7f && r <= 0x9f || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029'
 		}) {
 			t.Errorf("%s: %q has something that a terminal obeys", tc.name, got)
 		}

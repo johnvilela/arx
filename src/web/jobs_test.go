@@ -317,7 +317,7 @@ func TestJobPageCleansAnOutputFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(s.logs, "1"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	raw := "\x1b[1;31mred\x1b[0m \x1b]0;x\a<b>\r\b\u009b2Jend\xff\n"
+	raw := "\x1b[1;31mred\x1b[0m \x1b]0;x\a<b>\r\b\u009b2J\u202eend\xff\n"
 	if err := os.WriteFile(filepath.Join(s.logs, "1", "1.log"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
