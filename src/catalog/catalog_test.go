@@ -1,0 +1,377 @@
+package catalog
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"arx/src/storage"
+)
+
+func database(t *testing.T) (*sql.DB, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db, path
+}
+
+func invalid(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("got %v, want a validation error", err)
+	}
+}
+
+func TestProjects(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	projects, err := Projects(ctx, db)
+	if err != nil || len(projects) != 0 {
+		t.Fatalf("empty list = %v, %v", projects, err)
+	}
+	id, err := SaveProject(ctx, db, Project{Name: " Site "})
+	if err != nil || id < 1 {
+		t.Fatalf("create = %d, %v", id, err)
+	}
+	for _, p := range []Project{{Name: "site"}, {Name: " "}, {Name: "a;b"}, {ID: id + 1, Name: "missing"}} {
+		_, err := SaveProject(ctx, db, p)
+		invalid(t, err)
+	}
+	if got, err := SaveProject(ctx, db, Project{ID: id, Name: "Main site"}); got != id || err != nil {
+		t.Fatalf("rename = %d, %v", got, err)
+	}
+	projects, err = Projects(ctx, db)
+	if err != nil || len(projects) != 1 || projects[0].Name != "Main site" || projects[0].ID != id || len(projects[0].Services) != 0 {
+		t.Fatalf("projects = %v, %v", projects, err)
+	}
+	if err := DeleteProject(ctx, db, id); err != nil {
+		t.Fatal(err)
+	}
+	invalid(t, DeleteProject(ctx, db, id))
+	db.Close()
+	if _, err := Projects(ctx, db); err == nil {
+		t.Fatal("listed closed database")
+	}
+	if _, err := SaveProject(ctx, db, Project{Name: "Main"}); err == nil || errors.Is(err, ErrInvalid) {
+		t.Fatalf("closed = %v", err)
+	}
+}
+
+func service(t *testing.T, db *sql.DB) Service {
+	t.Helper()
+	id, err := SaveProject(t.Context(), db, Project{Name: "First"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Service{ProjectID: id, Name: "Web", Kind: "image", Source: "nginx:alpine", Env: "KEY=supersecret\nTOKEN=abc=xyz", Volumes: "data:/data", Ports: "8080:80"}
+}
+
+func TestServices(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveService(ctx, db, s); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("duplicate: %v", err)
+	}
+	s.ID = id
+	s.State = "Draft"
+	got, err := Get(ctx, db, id)
+	runID := got.RunID
+	got.RunID = 0
+	if err != nil || got != s || runID <= 0 {
+		t.Fatalf("get = %+v, %v", got, err)
+	}
+	var blob []byte
+	if err := db.QueryRow("SELECT env FROM services WHERE id=?", id).Scan(&blob); err != nil || strings.Contains(string(blob), "supersecret") {
+		t.Fatalf("env not encrypted: %v", err)
+	}
+	if info, err := os.Stat(path + ".key"); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("missing private key file", err)
+	}
+	if err := DeleteProject(ctx, db, s.ProjectID); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "Remove its services first") {
+		t.Fatalf("nonempty: %v", err)
+	}
+	other, err := SaveProject(ctx, db, Project{Name: "Second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ProjectID = other
+	_, err = SaveService(ctx, db, s)
+	invalid(t, err)
+	s.ProjectID = got.ProjectID
+	s.Name = "renamed"
+	s.Env = ""
+	if _, err := SaveService(ctx, db, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Get(ctx, db, id)
+	if err != nil || got.RunID != runID || got.Name != "renamed" || got.Env != "KEY=supersecret\nTOKEN=abc=xyz" {
+		t.Fatalf("preserve = %+v, %v", got, err)
+	}
+	projects, err := Projects(ctx, db)
+	if err != nil || len(projects) != 2 || len(projects[0].Services) != 1 || len(projects[1].Services) != 0 {
+		t.Fatalf("list = %+v, %v", projects, err)
+	}
+	s.Env = "KEY, TOKEN"
+	if projects[0].Services[0] != s {
+		t.Fatalf("listed service = %+v", projects[0].Services[0])
+	}
+	for _, env := range []string{"ABC=test\r\nDEF=2\r\n", "-"} {
+		s.Env = env
+		if _, err := SaveService(ctx, db, s); err != nil {
+			t.Fatal(err)
+		}
+		got, err = Get(ctx, db, id)
+		if err != nil || got.Env != map[string]string{"-": "", "ABC=test\r\nDEF=2\r\n": "ABC=test\nDEF=2"}[env] {
+			t.Fatalf("updated env = %q, %v", got.Env, err)
+		}
+	}
+	if err := DeleteService(ctx, db, id); err != nil {
+		t.Fatal(err)
+	}
+	invalid(t, DeleteService(ctx, db, id))
+	_, err = Get(ctx, db, id)
+	invalid(t, err)
+	s.ID = 0
+	s.Env = ""
+	if next, err := SaveService(ctx, db, s); next <= id || err != nil {
+		t.Fatalf("reused id %d: %v", next, err)
+	}
+}
+
+func TestInvalidService(t *testing.T) {
+	db, _ := database(t)
+	base := service(t, db)
+	for _, f := range []func(*Service){
+		func(s *Service) { s.Name = "bad!" },
+		func(s *Service) { s.ProjectID = 999 },
+		func(s *Service) { s.Source = "--privileged" },
+		func(s *Service) { s.Env = "KEY=supersecret\nKEY=again" },
+		func(s *Service) { s.Volumes = "/:/host" },
+		func(s *Service) { s.Ports = "22:22" },
+	} {
+		s := base
+		f(&s)
+		_, err := SaveService(t.Context(), db, s)
+		invalid(t, err)
+		if strings.Contains(err.Error(), "supersecret") {
+			t.Fatal("secret in error")
+		}
+	}
+}
+
+func TestState(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ID = id
+	invalid(t, SetState(ctx, db, id+1, "Running"))
+	if err := SetState(ctx, db, id, "Running"); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"Running", "Changed"} {
+		got, err := Get(ctx, db, id)
+		if err != nil || got.State != state {
+			t.Fatalf("got %s, want %s, %v", got.State, state, err)
+		}
+		if _, err := SaveService(ctx, db, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStorageFailures(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	if _, err := db.Exec("DROP TABLE services"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := envCipher(ctx, db, true); err == nil {
+		t.Fatal("initialized a key without its table")
+	}
+	if _, err := db.Exec("DROP TABLE projects; CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES ('bad','site')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE services(id,project_id,name,kind,source,env_names,volumes,ports,state)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Projects(ctx, db); err == nil {
+		t.Fatal("accepted a corrupt row")
+	}
+	db.Close()
+	if _, err := SaveService(ctx, db, s); err == nil {
+		t.Fatal("saved to closed database")
+	}
+	if _, err := envCipher(ctx, db, false); err == nil {
+		t.Fatal("loaded key from closed database")
+	}
+}
+
+func TestKeyFailuresRollBack(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	key := path + ".key"
+	if err := os.Symlink(path+".missing", key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveService(ctx, db, s); err == nil {
+		t.Fatal("overwrote key symlink")
+	}
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ID = id
+	s.Name = "other"
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveService(ctx, db, s); err == nil {
+		t.Fatal("replaced lost key")
+	}
+	if _, err := Get(ctx, db, id); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost key: %v", err)
+	}
+	if err := os.WriteFile(key, []byte("bad key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Get(ctx, db, id); err == nil {
+		t.Fatal("accepted malformed key")
+	}
+	list, err := Projects(ctx, db)
+	if err != nil || list[0].Services[0].Name != "Web" {
+		t.Fatalf("partial save: %v %v", list, err)
+	}
+}
+
+func TestEnvBoundToService(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	first, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Name = "second"
+	second, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE services SET env=(SELECT env FROM services WHERE id=?) WHERE id=?", first, second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Get(ctx, db, second); err == nil || got.Env != "" {
+		t.Fatal("secret could be moved to another service")
+	}
+}
+
+func TestRejectExposedOrRedirectedKey(t *testing.T) {
+	db, path := database(t)
+	s := service(t, db)
+	ctx := t.Context()
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := path + ".key"
+	if err := os.Chmod(key, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Get(ctx, db, id); err == nil {
+		t.Error("used world-readable key")
+	}
+	if err := os.Chmod(key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(key, key+".backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(key+".backup", key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Get(ctx, db, id); err == nil {
+		t.Error("followed key symlink")
+	}
+}
+
+func TestKeyCreationNeedsDatabaseDirectory(t *testing.T) {
+	db, path := database(t)
+	dir := filepath.Dir(path)
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := envCipher(t.Context(), db, true); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing directory: %v", err)
+	}
+}
+
+func TestCleanupIDWithoutSecrets(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := Get(ctx, db, id)
+	if err != nil || stored.RunID <= 0 {
+		t.Fatal("missing run id", err)
+	}
+	if err := os.Remove(path + ".key"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = CleanupID(ctx, db, id+1)
+	invalid(t, err)
+	if got, err := CleanupID(ctx, db, id); err != nil || got != 0 {
+		t.Fatalf("draft: %v, %v", got, err)
+	}
+	if err := SetState(ctx, db, id, "Failed"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := CleanupID(ctx, db, id); err != nil || got != stored.RunID {
+		t.Fatalf("failed deployment: %v, %v", got, err)
+	}
+}
+
+func TestSeparateDockerResourcesAcrossDatabases(t *testing.T) {
+	ctx := t.Context()
+	create := func() Service {
+		db, _ := database(t)
+		s := service(t, db)
+		s.RunID = 1 // form input must never select an existing Docker resource
+		id, err := SaveService(ctx, db, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := Get(ctx, db, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	a, b := create(), create()
+	if a.ID != b.ID || a.RunID == b.RunID || a.RunID == 1 || b.RunID == 1 {
+		t.Fatalf("same row ids need separate generated Docker ids: %d, %d", a.RunID, b.RunID)
+	}
+}

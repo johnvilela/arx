@@ -30,6 +30,25 @@ const schema = `
 		name TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	) STRICT, WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS projects (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL COLLATE NOCASE UNIQUE
+	) STRICT;
+	-- Docker resources can outlive the database or share a host with another installation.
+	CREATE TABLE IF NOT EXISTS services (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		run_id INTEGER NOT NULL UNIQUE DEFAULT (abs(random())) CHECK (run_id > 0),
+		project_id INTEGER NOT NULL REFERENCES projects(id),
+		name TEXT NOT NULL COLLATE NOCASE,
+		kind TEXT NOT NULL,
+		source TEXT NOT NULL,
+		env BLOB,
+		env_names TEXT NOT NULL DEFAULT '',
+		volumes TEXT NOT NULL,
+		ports TEXT NOT NULL,
+		state TEXT NOT NULL DEFAULT 'Draft',
+		UNIQUE(project_id, name)
+	) STRICT;
 	-- A new password must end the sessions of the old one in the same step.
 	CREATE TRIGGER IF NOT EXISTS admin_changed AFTER UPDATE ON admin BEGIN
 		DELETE FROM sessions;
