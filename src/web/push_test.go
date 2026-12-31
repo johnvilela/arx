@@ -419,6 +419,18 @@ func TestWebhooksDoNotStartWhatTheAdminStopped(t *testing.T) {
 		stopped("a service in the state " + state + " after a stop")
 		job("start", "Failed")
 		stopped("a service in the state " + state + " after a start that failed")
+		job("restart", "Failed")
+		stopped("a service in the state " + state + " after a restart that failed")
+		// The admin took the deployment back.
+		job("deploy", "Canceled")
+		stopped("a service in the state " + state + " after a deployment that the admin canceled")
+		// The admin asked for a deployment: a push with the correction deploys.
+		job("deploy", "Failed")
+		runs("a service in the state " + state + " after a deployment of the admin that failed")
+		job("stop", "Failed")
+		runs("a service in the state " + state + " after a failed deployment and a stop that failed")
+		job("stop", "Done")
+		stopped("a service in the state " + state + " after a second stop")
 		job("start", "Done")
 		runs("a service in the state " + state + " after a start")
 	}

@@ -13,17 +13,24 @@ import (
 const removeHook = "UPDATE services SET hook=NULL WHERE id=? RETURNING id"
 
 // hookState is the state of a service for a webhook: Stopped also when the
-// newest job of the service that waits, runs or is done is a stop. The state
-// alone does not always tell that the admin stopped the service: a change of
-// the settings takes the place of Stopped, and a service with a change or a
-// failure keeps its state after a stop.
-// A stop that waits or runs counts too: a push must not add a deployment
-// behind it. A start or a deployment of the admin that waits ends the stop.
+// newest job of the service that counts is a stop. The state alone does not
+// always tell that the admin stopped the service: a change of the settings
+// takes the place of Stopped, and a service with a change or a failure keeps
+// its state after a stop.
+// A job that waits, runs or is done counts: a push must not add a deployment
+// behind a stop that waits, and a start or a deployment of the admin that
+// waits ends the stop. A deployment that failed counts too: a push with the
+// correction must deploy. A webhook cannot add the first deployment after a
+// stop: the admin asked for it, or for a start before it.
+// The other jobs do not count. A start or a restart that failed left the
+// service as the stop left it, and a stop that failed did not stop it. A
+// canceled job is one that the admin took back.
 // shortcut: the history keeps the last 20 jobs of a service: after a stop
-// and 20 newer jobs that all failed or were canceled, the stop is gone and
-// a push deploys again. Keep the last done job in the history, or add a
-// column, when somebody reports it.
-const hookState = `CASE WHEN (SELECT j.action FROM jobs j WHERE j.service_id=services.id AND j.state IN ('Queued','Running','Done')
+// and 20 newer jobs that do not count, the stop is gone and a push deploys
+// again. Keep the last done job in the history, or add a column, when
+// somebody reports it.
+const hookState = `CASE WHEN (SELECT j.action FROM jobs j WHERE j.service_id=services.id
+	AND (j.state IN ('Queued','Running','Done') OR j.action='deploy' AND j.state='Failed')
 	ORDER BY j.id DESC LIMIT 1)='stop' THEN 'Stopped' ELSE services.state END`
 
 // NewHook gives the service a new webhook secret, in place of the old one,

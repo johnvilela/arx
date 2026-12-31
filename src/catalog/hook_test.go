@@ -191,6 +191,19 @@ func TestWebhookLearnsThatTheAdminStoppedTheService(t *testing.T) {
 	job(ids[0], "stop", "Done")
 	job(ids[0], "deploy", "Running")
 	want("with a deployment that runs", "Deployed")
+	// A start or a restart that failed left the service as the stop left it.
+	job(ids[0], "stop", "Done")
+	job(ids[0], "restart", "Failed")
+	want("after a restart that failed", "Stopped")
+	// A deployment that failed counts: the admin asked for a deployment, and
+	// a push with the correction must deploy.
+	job(ids[0], "deploy", "Failed")
+	want("after a deployment that failed", "Deployed")
+	job(ids[0], "stop", "Failed")
+	job(ids[0], "stop", "Canceled")
+	want("after a failed deployment and a stop that failed", "Deployed")
+	job(ids[0], "stop", "Running")
+	want("after a failed deployment and a new stop", "Stopped")
 }
 
 // A secret that somebody moves in the database must not open: not for

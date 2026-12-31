@@ -112,7 +112,7 @@ A private repository has three limits:
 
 A push can deploy a service without a click, in two ways. Both deploy only the branch of the service, or the default branch of the repository when the service has no branch. Arx does nothing for another branch, a tag, a deleted branch or another event.
 
-The first deployment of a service is yours: before it, a push or a webhook deploys nothing, so you have the time to set the variables and the limits. A push or a webhook also does not start a service that you stopped, until you start or deploy it again. The answer of arx tells the reason.
+The first deployment of a service is yours: before it, a push or a webhook deploys nothing, so you have the time to set the variables and the limits. A push or a webhook also does not start a service that you stopped, until you start or deploy it again. A deployment of yours that fails counts too: push the correction, and arx deploys it. A start or a restart that fails does not count, and a job that you cancel does not count. The answer of arx tells the reason.
 
 A deployment builds the newest commit of the branch at the time it runs. The history shows the commit of the push that asked for it: after other pushes, the deployment can build a newer one. Requests while a deployment waits add no second job.
 
