@@ -3,15 +3,21 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"arx/src/catalog"
+	"arx/src/runner"
+	"arx/src/storage"
 )
 
 func env(values map[string]string) func(string) string {
@@ -174,5 +180,100 @@ func TestMainExitsWithOneOnError(t *testing.T) {
 	main()
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
+	}
+}
+
+// queue makes a database with one service and one deployment that waits,
+// and a fake Docker CLI that runs the script. It returns the database, its
+// path and the job.
+func queue(t *testing.T, script string) (*sql.DB, string, int64) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	project, err := catalog.SaveProject(t.Context(), db, catalog.Project{Name: "Shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := catalog.SaveService(t.Context(), db, catalog.Service{ProjectID: project, Name: "Web", Kind: "image", Source: "nginx"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := runner.New(db, "", "").Add(t.Context(), service, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	return db, path, job
+}
+
+// wait returns the job when it has one of the states.
+func wait(t *testing.T, db *sql.DB, id int64, states ...string) runner.Job {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		job, err := runner.Get(t.Context(), db, id)
+		if err != nil || time.Now().After(end) {
+			t.Fatalf("job = %+v, %v, want one of the states %v", job, err, states)
+		}
+		if slices.Contains(states, job.State) {
+			return job
+		}
+	}
+}
+
+// A job can wait from before the start of arx. Its output goes in a folder
+// next to the database.
+func TestRunRunsTheJobs(t *testing.T) {
+	db, path, job := queue(t, "echo ran")
+	_, stop := start(t, map[string]string{"ARX_DB": path, "ARX_ADDR": "127.0.0.1:0"})
+	if got := wait(t, db, job, "Done", "Failed"); got.State != "Done" {
+		t.Errorf("job = %+v, want a job that is done", got)
+	}
+	output, err := os.ReadFile(filepath.Join(path+".logs", "1", "1.log"))
+	if err != nil || !strings.Contains(string(output), "ran") {
+		t.Errorf("output = %q, %v, want the output of Docker", output, err)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+}
+
+// At the end, arx stops the job and saves its end before it closes the
+// database.
+func TestRunStopsTheJobAtTheEnd(t *testing.T) {
+	db, path, job := queue(t, "while :; do sleep 0.01; done")
+	_, stop := start(t, map[string]string{"ARX_DB": path, "ARX_ADDR": "127.0.0.1:0"})
+	wait(t, db, job, "Running")
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+	if got, err := runner.Get(t.Context(), db, job); err != nil || got.State != "Failed" {
+		t.Errorf("job = %+v, %v, want a job that failed", got, err)
+	}
+}
+
+// Without the worker no job can run: arx stops, and systemd starts it again.
+func TestRunStopsWhenTheWorkerFails(t *testing.T) {
+	db, path, _ := queue(t, "echo ran")
+	if _, err := db.Exec("DROP TABLE jobs"); err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]string{"ARX_DB": path, "ARX_DOCKER_SOCKET": fakeDocker(t), "ARX_ADDR": "127.0.0.1:0"}
+	done := make(chan error, 1)
+	go func() { done <- run(t.Context(), nil, env(settings), nil, io.Discard) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "run the jobs") {
+			t.Errorf("error = %v, want \"run the jobs\"", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("arx continues without the worker")
 	}
 }

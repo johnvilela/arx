@@ -18,6 +18,7 @@ import (
 
 	"arx/src/docker"
 	"arx/src/proxy"
+	"arx/src/runner"
 	"arx/src/storage"
 	"arx/src/web"
 )
@@ -42,7 +43,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 		return errors.New("usage: arx [admin [--if-missing]]")
 	}
 
-	db, err := storage.Open(cmp.Or(getenv("ARX_DB"), "arx.db"))
+	path := cmp.Or(getenv("ARX_DB"), "arx.db")
+	db, err := storage.Open(path)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
@@ -74,7 +76,23 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	if err := notifyReady(getenv("NOTIFY_SOCKET")); err != nil {
 		return fmt.Errorf("tell systemd that arx is ready: %w", err)
 	}
-	return serve(ctx, web.NewServer(db, dashboard, socket), ln)
+	// The worker runs the jobs of the services. Without it no job can run:
+	// arx stops, and systemd starts it again.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := runner.New(db, socket, path+".logs")
+	worker := make(chan error, 1)
+	go func() {
+		defer cancel()
+		if err := jobs.Run(ctx); err != nil {
+			worker <- fmt.Errorf("run the jobs: %w", err)
+		}
+		close(worker)
+	}()
+	err = serve(ctx, web.NewServer(db, dashboard, socket), ln)
+	// The worker saves the end of its job before the database closes.
+	cancel()
+	return errors.Join(err, <-worker)
 }
 
 // notifyReady tells systemd that arx accepts connections. The socket is
