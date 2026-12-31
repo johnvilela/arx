@@ -58,7 +58,7 @@ browser-test:
 
 # Run install.sh on real distributions, in containers. It needs Docker.
 install-test: release $(TRAEFIK)
-	go test -count=1 -tags install ./test/install ./src/deploy ./src/runner
+	go test -count=1 -tags install ./test/install ./src/deploy ./src/runner ./src/web
 
 # Enter a test server on this PC, like a new VPS. It needs Docker.
 vps: release $(TRAEFIK)
