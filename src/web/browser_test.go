@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"arx/src/catalog"
 )
 
 // chromium returns the path of the browser.
@@ -194,6 +196,25 @@ func TestProjectsPage(t *testing.T) {
  })].join();
  });`, func(http.ResponseWriter) bool { return false }, "/projects")
 	wantText(t, page, "<title>true,true,true,true</title>")
+}
+
+// Only the state of a work that runs blinks: the others wait for the admin.
+func TestPageBlinksOnlyForWork(t *testing.T) {
+	s := shop(t)
+	for _, state := range []string{"Deploying", "Changed", "Deleting", "Deployed"} {
+		id, err := catalog.SaveService(t.Context(), s.db, catalog.Service{ProjectID: 1, Name: state, Kind: "image", Source: "nginx"})
+		if err == nil {
+			err = catalog.SetState(t.Context(), s.db, id, state)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := browseAt(t, s, `
+ addEventListener("load",()=>{
+ document.title=[...document.querySelectorAll(".row .state")].map(state=>state.textContent+" "+getComputedStyle(state,"::before").animationName).join();
+ });`, func(http.ResponseWriter) bool { return false }, "/projects")
+	wantText(t, page, "<title>Changed none,Deleting none,Deployed none,Deploying blink,Draft none</title>")
 }
 
 func TestGitHubPage(t *testing.T) {

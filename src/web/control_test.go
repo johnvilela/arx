@@ -48,6 +48,25 @@ func TestServicePageOffersTheActionsOfItsState(t *testing.T) {
 	}
 }
 
+// A state blinks only when arx works on it now. The other yellow states
+// wait: for the admin, or for the jobs before them.
+func TestStateBlinksOnlyForWork(t *testing.T) {
+	for state, class := range map[string]string{
+		"Draft": "", "Stopped": "", "Canceled": "",
+		"Deployed": "good", "Done": "good", "Failed": "bad",
+		"Deploying": "wait", "Running": "wait",
+		"Changed": "pending", "Deleting": "pending", "Queued": "pending",
+	} {
+		var page strings.Builder
+		if err := pages.ExecuteTemplate(&page, "state", state); err != nil {
+			t.Fatal(err)
+		}
+		if want := `<span class="state ` + class + `">` + state + `</span>`; page.String() != want {
+			t.Errorf("state = %s, want %s", &page, want)
+		}
+	}
+}
+
 // Docker can refuse the removal of a service. The service then stays in
 // deletion: its page says what to do, and only a new deletion goes on.
 func TestServicePageOfADeletionThatDidNotEnd(t *testing.T) {
@@ -65,7 +84,7 @@ func TestServicePageOfADeletionThatDidNotEnd(t *testing.T) {
 		t.Fatalf("delete = %d, want 502", code)
 	}
 	_, body := s.get("/services/1")
-	wantText(t, body, ">Deleting</span>", `<p class="problem">`+advice+`</p>`, `name="action" value="delete-service"`)
+	wantText(t, body, `<span class="state pending">Deleting</span>`, `<p class="problem">`+advice+`</p>`, `name="action" value="delete-service"`)
 	if strings.Contains(body, `action="/services/1/jobs"`) {
 		t.Errorf("the page of a service in deletion has actions:\n%s", body)
 	}
@@ -95,7 +114,7 @@ func TestServicePageOfADeletionThatDidNotEnd(t *testing.T) {
 		}
 	}
 	_, body = s.get("/services/1")
-	wantText(t, body, ">Deleting</span>")
+	wantText(t, body, `<span class="state wait">Deleting</span>`)
 	if strings.Contains(body, advice) || strings.Contains(body, `action="/services/1/jobs"`) {
 		t.Errorf("the page of a deletion that runs has the advice or actions:\n%s", body)
 	}
@@ -175,7 +194,7 @@ func TestServicePageShowsTheJobsThatDidNotEnd(t *testing.T) {
 	}
 	part := actions()
 	wantText(t, part, `<form class="row" method="post" action="/jobs/1/cancel">`, `<a href="/jobs/1">deploy 1</a>`, `wait">Running</span>`,
-		`<form class="row" method="post" action="/jobs/3/cancel">`, `<a href="/jobs/3">stop 3</a>`, `wait">Queued</span>`)
+		`<form class="row" method="post" action="/jobs/3/cancel">`, `<a href="/jobs/3">stop 3</a>`, `pending">Queued</span>`)
 	if strings.Contains(part, "/jobs/2") || strings.Count(part, ">Cancel</button>") != 2 {
 		t.Errorf("the actions show a job that ended, or not one button for each other job:\n%s", part)
 	}

@@ -14,4 +14,7 @@
       <form method="post" action="/logout"><button>Log out</button></form>
     </header>{{end}}
 
-{{define "state"}}<span class="state {{if eq . "Deployed" "Done"}}good{{else if eq . "Failed"}}bad{{else if not (eq . "Draft" "Stopped" "Canceled")}}wait{{end}}">{{.}}</span>{{end}}
+{{/* Only a work that runs now blinks: the other yellow states wait for the
+admin or for the jobs before them. The value does not tell if a deletion runs:
+the page of the service does. */}}
+{{define "state"}}<span class="state {{if eq . "Deployed" "Done"}}good{{else if eq . "Failed"}}bad{{else if eq . "Deploying" "Running"}}wait{{else if not (eq . "Draft" "Stopped" "Canceled")}}pending{{end}}">{{.}}</span>{{end}}

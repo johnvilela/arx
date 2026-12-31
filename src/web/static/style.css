@@ -232,10 +232,12 @@ h1 span {
   color: var(--good);
 }
 
-.wait {
+.wait,
+.pending {
   color: var(--wait);
 }
 
+/* Only a work that runs now blinks. */
 .wait::before {
   animation: blink 1.2s step-end infinite;
 }

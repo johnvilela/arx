@@ -142,7 +142,7 @@ func TestServicePageShowsTheHistory(t *testing.T) {
 	}
 	_, body := s.get("/services/1")
 	wantText(t, body, `href="/jobs/1"`, `href="/jobs/2"`, "deploy 1", `good">Done`, "manual", "2026-12-31 04:15 UTC, 1m5s",
-		"deploy 2", `wait">Queued`, "webhook: abc1234 &lt;script&gt;")
+		"deploy 2", `pending">Queued`, "webhook: abc1234 &lt;script&gt;")
 	if strings.Contains(body, "<script>alert") || strings.Contains(body, "No jobs yet") {
 		t.Errorf("the page has the script of the note, or no history:\n%s", body)
 	}

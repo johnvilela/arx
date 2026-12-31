@@ -2,7 +2,7 @@
 {{$deployed := not (eq .Service.State "Draft" "Deploying" "Deleting")}}
 <section class="panel" aria-labelledby="actions">
   <h2 id="actions">Deployment</h2>
-  <p class="value">{{template "state" .Service.State}}</p>
+  <p class="value">{{if and .Removing (eq .Service.State "Deleting")}}<span class="state wait">Deleting</span>{{else}}{{template "state" .Service.State}}{{end}}</p>
   {{with .Service.Ports}}<p>On the server, the app listens on <code>127.0.0.1:{{hostPort .}}</code>.</p>{{end}}
   {{if eq .Service.State "Deleting"}}
   {{/* A service in deletion takes no job: only a deletion goes on. */}}
