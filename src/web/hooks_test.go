@@ -133,11 +133,13 @@ func TestSignatureOfGitHub(t *testing.T) {
 	// The example in the documentation of GitHub.
 	const secret, body = "It's a Secret to Everybody", "Hello, World!"
 	header := http.Header{"X-Hub-Signature-256": {"sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"}}
-	if !authentic(header, secret, []byte(body)) {
-		t.Error("the signature of GitHub is refused")
-	}
-	if authentic(header, secret, []byte(body+"!")) || authentic(header, secret+"!", []byte(body)) || authentic(http.Header{}, secret, []byte(body)) {
-		t.Error("a wrong signature is accepted")
+	for _, tokens := range []bool{false, true} {
+		if !authentic(header, secret, []byte(body), tokens) {
+			t.Error("the signature of GitHub is refused")
+		}
+		if authentic(header, secret, []byte(body+"!"), tokens) || authentic(header, secret+"!", []byte(body), tokens) || authentic(http.Header{}, secret, []byte(body), tokens) {
+			t.Error("a wrong signature is accepted")
+		}
 	}
 }
 

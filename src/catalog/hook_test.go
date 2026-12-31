@@ -229,3 +229,93 @@ func TestDeployOnPush(t *testing.T) {
 		}
 	}
 }
+
+// pushed returns the names of the services that deploy on a push to the
+// repository, with the branch of each one.
+func pushed(t *testing.T, db *sql.DB, repository string) string {
+	t.Helper()
+	services, err := Pushed(t.Context(), db, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, s := range services {
+		var name string
+		if err := db.QueryRow("SELECT name FROM services WHERE id=?", s.ID).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		found = append(found, name+":"+s.Branch)
+	}
+	return strings.Join(found, " ")
+}
+
+func TestPushed(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	base := service(t, db)
+	long := "org/" + strings.Repeat("a", 296)
+	for _, s := range []Service{
+		{Name: "Web", Kind: "git", Source: "https://github.com/Org/App", Branch: "main", OnPush: true},
+		{Name: "Api", Kind: "git", Source: "https://github.com/org/app.git", OnPush: true},
+		{Name: "Upper", Kind: "git", Source: "https://github.com/ORG/APP.GIT", Branch: "dev", OnPush: true},
+		{Name: "Off", Kind: "git", Source: "https://github.com/org/app", Branch: "main"},
+		{Name: "Lab", Kind: "git", Source: "https://gitlab.com/org/app", Branch: "main", OnPush: true},
+		{Name: "Two", Kind: "git", Source: "https://github.com/org/app2", OnPush: true},
+		{Name: "Pre", Kind: "git", Source: "https://github.com/xorg/app", OnPush: true},
+		{Name: "Dots", Kind: "git", Source: "https://github.com/org/app.git.git", OnPush: true},
+		{Name: "Hub", Kind: "git", Source: "https://github.com/org/app.github", OnPush: true},
+		{Name: "Long", Kind: "git", Source: "https://github.com/" + long, OnPush: true},
+		// The hidden box of the form is on for another source too.
+		{Name: "Image", Kind: "image", Source: "nginx", OnPush: true},
+		{Name: "Other", Kind: "git", Source: "https://github.com/org/app", OnPush: true},
+	} {
+		s.ProjectID = base.ProjectID
+		if _, err := SaveService(ctx, db, s); err != nil {
+			t.Fatal(s.Name, err)
+		}
+	}
+	// Only a Git source is a repository, whatever the text of the source is.
+	if _, err := db.Exec("UPDATE services SET kind='image' WHERE name='Other'"); err != nil {
+		t.Fatal(err)
+	}
+	for repository, want := range map[string]string{
+		"org/app":        "Web:main Api: Upper:dev",
+		"ORG/app":        "Web:main Api: Upper:dev",
+		"org/app2":       "Two:",
+		"xorg/app":       "Pre:",
+		"org/app.git":    "Dots:",
+		"org/app.github": "Hub:",
+		long:             "Long:",
+		// Another repository, also when only the start or the end is different.
+		"org/ap": "", "rg/app": "", "org/app3": "", "org/app.gi": "", "org/appgit": "", "org/app.git.git": "", "other/app": "",
+		// A sign with a meaning in SQL is only a letter.
+		"o_g/app": "", "org/_pp": "", "org/app_": "",
+		// Not the name of a repository.
+		"": "", "org": "", "/": "", "/app": "", "org/": "", "org/app/": "", "org/app/x": "", "org/../app": "", "../app": "", "org/..": "",
+		"org/app%": "", "%/%": "", "org/%": "", "%": "", "org/app\n": "", "org/app\r\n": "", "org\n/app": "", "org/app\x00": "",
+		" org/app": "", "org/app ": "", "org/app?x": "", "org/app#main": "", "org/app;": "", "org/app' OR 1=1 --": "",
+		"https://github.com/org/app": "", "github.com/org/app": "", "org/" + strings.Repeat("a", 600): "", "nginx": "",
+	} {
+		if got := pushed(t, db, repository); got != want {
+			t.Errorf("a push to %q deploys %q, want %q", repository, got, want)
+		}
+	}
+	// A row that arx cannot read, then no database.
+	if _, err := db.Exec(`DROP TABLE services; CREATE TABLE services(id,kind,source,branch,on_push);
+		INSERT INTO services VALUES ('bad','git','https://github.com/org/app','',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Pushed(ctx, db, "org/app"); err == nil {
+		t.Error("accepted a corrupt row")
+	}
+	db.Close()
+	if _, err := Pushed(ctx, db, "org/app"); err == nil {
+		t.Error("read from a closed database")
+	}
+	// A name that cannot be a repository does not come to the database.
+	for _, bad := range []string{"org/app%", "org/../app", "org/app\n", "org/" + strings.Repeat("a", 600)} {
+		if _, err := Pushed(ctx, db, bad); err != nil {
+			t.Errorf("the name %q came to the database: %v", bad, err)
+		}
+	}
+}

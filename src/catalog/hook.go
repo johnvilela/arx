@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+
+	"arx/src/deploy"
 )
 
 const removeHook = "UPDATE services SET hook=NULL WHERE id=? RETURNING id"
@@ -55,4 +57,30 @@ func Hook(ctx context.Context, db *sql.DB, runID int64) (serviceID int64, branch
 	}
 	plain, err := open(ctx, db, "hook", serviceID, data)
 	return serviceID, branch, string(plain), err
+}
+
+// Pushed returns the Git services that deploy on a push to this repository
+// of GitHub, "owner/name": the ID and the branch of each one. The name comes
+// from a request: one that cannot be the source of a service finds nothing.
+func Pushed(ctx context.Context, db *sql.DB, repository string) ([]Service, error) {
+	source := "https://github.com/" + repository
+	if !deploy.Valid("git", source) {
+		return nil, nil
+	}
+	// The source of a service can have another case, and .git at its end.
+	rows, err := db.QueryContext(ctx, `SELECT id,branch FROM services WHERE kind='git' AND on_push
+		AND lower(iif(source LIKE '%.git',substr(source,1,length(source)-4),source))=lower(?) ORDER BY id`, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []Service
+	for rows.Next() {
+		var s Service
+		if err := rows.Scan(&s.ID, &s.Branch); err != nil {
+			return nil, err
+		}
+		list = append(list, s)
+	}
+	return list, rows.Err()
 }

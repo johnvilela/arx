@@ -104,12 +104,15 @@ func TestEveryPageNeedsASessionUnlessItIsPublic(t *testing.T) {
 			t.Errorf("GET %s = %d, want 200", path, rec.Code)
 		}
 	}
-	// The webhook has no session on purpose: the secret of a service opens it.
-	if rec := request(db, "POST", "/hooks/1"); rec.Code != http.StatusNotFound {
-		t.Errorf("POST /hooks/1 = %d, want 404 for a webhook that is not there", rec.Code)
+	// The webhooks have no session on purpose: the secret of a service or the
+	// signature of the GitHub App opens them.
+	for _, path := range []string{"/hooks/1", "/hooks/github"} {
+		if rec := request(db, "POST", path); rec.Code != http.StatusNotFound {
+			t.Errorf("POST %s = %d, want 404 for a webhook that is not there", path, rec.Code)
+		}
 	}
 	for _, target := range []string{"GET /", "POST /", "POST /logout", "GET /missing", "DELETE /login", "GET /login/x", "POST /domain",
-		"GET /hooks/1", "POST /hooks", "POST /hooks/", "POST /hooks/1/x"} {
+		"GET /hooks/1", "POST /hooks", "POST /hooks/", "POST /hooks/1/x", "GET /hooks/github", "POST /hooks/github/", "POST /hooks/github/x"} {
 		method, path, _ := strings.Cut(target, " ")
 		for _, cookie := range []string{"", "arx_session=", "arx_session=x"} {
 			req := httptest.NewRequest(method, path, nil)

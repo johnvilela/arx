@@ -74,24 +74,16 @@ func handleHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	if secret == "" {
-		http.NotFound(w, r)
-		return
-	}
-	// shortcut: a body has at most 1 MiB, raise the limit when GitHub or
-	// GitLab send a bigger push.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil || !authentic(r.Header, secret, body) {
-		http.NotFound(w, r)
+	body, ok := hookBody(w, r, secret, true)
+	if !ok {
 		return
 	}
 	// Without the event of GitHub or GitLab, the caller is a script or a CI
 	// job: the request itself asks for the deployment.
 	note := ""
 	if event := cmp.Or(r.Header.Get("X-GitHub-Event"), r.Header.Get("X-Gitlab-Event")); event != "" {
-		var push push
-		if json.Unmarshal(body, &push) != nil {
-			http.Error(w, "The body is not JSON. Choose the content type application/json.", http.StatusBadRequest)
+		push, ok := readPush(w, body)
+		if !ok {
 			return
 		}
 		if event != "push" && event != "Push Hook" || !push.to(branch) {
@@ -113,15 +105,88 @@ func handleHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *http.
 	fmt.Fprintf(w, "Deployment in the queue: job %d.\n", job)
 }
 
+// handleAppHook deploys the services that build the repository of a push
+// event of the GitHub App, and that deploy on a push. It has no session:
+// GitHub signs each request with the secret of the App. It never logs a
+// part of the request.
+func handleAppHook(db *sql.DB, jobs *runner.Runner, w http.ResponseWriter, r *http.Request) {
+	// Without the App there is no secret.
+	secret, err := catalog.Secret(r.Context(), db, "github-hook")
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	body, ok := hookBody(w, r, secret, false)
+	if !ok {
+		return
+	}
+	push, ok := readPush(w, body)
+	if !ok {
+		return
+	}
+	count := 0
+	if r.Header.Get("X-GitHub-Event") == "push" {
+		services, err := catalog.Pushed(r.Context(), db, push.Repository.FullName)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		for _, service := range services {
+			if !push.to(service.Branch) {
+				continue
+			}
+			// A service in deletion gets no job, and the others get theirs.
+			if _, err := jobs.Add(r.Context(), service.ID, "deploy", "webhook", push.note()); err == nil {
+				count++
+			} else if !errors.Is(err, catalog.ErrInvalid) {
+				internalError(w, err)
+				return
+			}
+		}
+	}
+	if count == 0 {
+		io.WriteString(w, "No service deploys on this event.\n")
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+	fmt.Fprintf(w, "Deployments in the queue: %d.\n", count)
+}
+
+// hookBody returns the body of a request that has the secret. Every other
+// request gets the same answer, also when there is no secret: then nobody
+// reads its body.
+func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool) ([]byte, bool) {
+	if secret != "" {
+		// shortcut: a body has at most 1 MiB, raise the limit when GitHub or
+		// GitLab send a bigger push.
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err == nil && authentic(r.Header, secret, body, tokens) {
+			return body, true
+		}
+	}
+	http.NotFound(w, r)
+	return nil, false
+}
+
 // authentic tells if the request has the secret: as the signature of the
-// body (GitHub), as a token (GitLab) or as a bearer token (a script). The
-// time of the answer does not tell how much of a wrong value is correct.
-func authentic(header http.Header, secret string, body []byte) bool {
+// body (GitHub) or, where tokens count, as a token (GitLab) or as a bearer
+// token (a script). The time of the answer does not tell how much of a wrong
+// value is correct.
+func authentic(header http.Header, secret string, body []byte, tokens bool) bool {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	equal := func(name, want string) bool { return hmac.Equal([]byte(header.Get(name)), []byte(want)) }
 	return equal("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil))) ||
-		equal("X-Gitlab-Token", secret) || equal("Authorization", "Bearer "+secret)
+		tokens && (equal("X-Gitlab-Token", secret) || equal("Authorization", "Bearer "+secret))
+}
+
+// readPush reads the event in a body. When it returns false, the caller
+// already has the answer.
+func readPush(w http.ResponseWriter, body []byte) (event push, ok bool) {
+	if ok = json.Unmarshal(body, &event) == nil; !ok {
+		http.Error(w, "The body is not JSON. Choose the content type application/json.", http.StatusBadRequest)
+	}
+	return event, ok
 }
 
 // push is what arx reads in a push event. GitHub has the repository and the
@@ -130,6 +195,7 @@ func authentic(header http.Header, secret string, body []byte) bool {
 type push struct {
 	Ref        string
 	Repository struct {
+		FullName      string `json:"full_name"` // The owner and the name, with / between them.
 		DefaultBranch string `json:"default_branch"`
 	}
 	Project struct {
