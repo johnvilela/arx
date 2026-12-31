@@ -106,18 +106,18 @@ func TestRoutes(t *testing.T) {
 // then refuses the style or the script. Go also keeps these files in memory.
 func TestPublicFilesDoNotUseTheMIMETypesOfTheServer(t *testing.T) {
 	db := openDB(t)
-	for path, want := range map[string]string{
-		"/style.css":   "text/css; charset=utf-8",
-		"/app.js":      "text/javascript; charset=utf-8",
-		"/logo.svg":    "image/svg+xml",
-		"/icon.svg":    "image/svg+xml",
-		"/vt323.woff2": "font/woff2",
-	} {
+	want := map[string]string{
+		".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+		".svg": "image/svg+xml", ".woff2": "font/woff2",
+	}
+	for _, name := range append(assets, "vt323.woff2") {
+		ext := filepath.Ext(name)
 		// Like a server with a wrong line in /etc/mime.types.
-		mime.AddExtensionType(filepath.Ext(path), "text/plain")
-		t.Cleanup(func() { mime.AddExtensionType(filepath.Ext(path), want) })
-		if got := request(db, "GET", path).Header().Get("Content-Type"); got != want {
-			t.Errorf("content type of %s = %q, want %q", path, got, want)
+		mime.AddExtensionType(ext, "text/plain")
+		t.Cleanup(func() { mime.AddExtensionType(ext, want[ext]) })
+		// A new kind of file needs its type here and in the server.
+		if got := request(db, "GET", "/"+name).Header().Get("Content-Type"); got == "" || got != want[ext] {
+			t.Errorf("content type of %s = %q, want %q", name, got, want[ext])
 		}
 	}
 }
