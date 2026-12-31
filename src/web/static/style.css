@@ -544,3 +544,131 @@ form + .danger {
     animation: none !important;
   }
 }
+
+/* Projects */
+.projects .row {
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+}
+
+.project > h2 {
+  position: static;
+  width: fit-content;
+  max-width: 100%;
+  margin: -2.5rem 0 0.625rem;
+  text-transform: none;
+  font-size: 1.625rem;
+}
+
+.project {
+  margin-top: 0.5rem;
+}
+
+.project article {
+  border-block-start: 1px dashed var(--line);
+  padding: 1rem 0;
+}
+
+.project h3 {
+  margin: 0;
+  color: var(--bright);
+  font-size: 1.625rem;
+  font-weight: normal;
+}
+
+.launch {
+  margin-left: auto;
+}
+
+.project details,
+.editor > div {
+  min-width: 0;
+}
+
+.editor {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 2rem;
+  padding: 1rem;
+  border-left: 2px solid var(--dim);
+  background: var(--raised);
+}
+
+.editor label {
+  display: block;
+  margin-bottom: 0.5rem;
+}
+
+.editor label:not(:first-child) {
+  margin-top: 1rem;
+}
+
+.editor input,
+textarea,
+select {
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--dim);
+  border-radius: 0;
+  background: var(--background);
+  color: var(--bright);
+  font: inherit;
+  resize: vertical;
+}
+
+.editor pre {
+  margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
+  color: var(--bright);
+}
+
+.editor:has(option:checked:not([value=image])) .image,
+.editor:has(option:checked:not([value=compose])) .compose,
+.editor:has(option:checked:not([value=git])) .git {
+  display: none;
+}
+
+@container (max-width: 48rem) {
+  .editor {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0.75rem;
+  }
+
+  .project > h2 {
+    margin-top: -2.125rem;
+  }
+
+  .projects button {
+    width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@container (max-width: 36rem) {
+  header {
+    gap: 0.5rem;
+    padding-inline: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  header button {
+    padding-inline: 0.5rem;
+  }
+
+  .launch {
+    width: 100%;
+  }
+}
+
+.launch:not([data-busy]) [role=status],
+.launch[data-busy] button {
+  display: none;
+}
+
+.launch [role=status] {
+  color: var(--wait);
+}

@@ -2,7 +2,7 @@
 
 A light and safe way to deploy apps on your own Linux server.
 
-Arx is at its start: today it installs itself, with HTTPS and a login. It does not deploy apps yet.
+Arx groups services into projects and deploys them to one Docker host. The dashboard has HTTPS and a single admin login.
 
 ## Install
 
@@ -12,7 +12,7 @@ On a Linux server with systemd (x86-64 or ARM64), as root:
 curl -fsSL https://raw.githubusercontent.com/johnvilela/arx/master/install.sh | sh
 ```
 
-With another user, put `sudo` before `sh`. The installer adds [Docker Engine](https://docs.docker.com/engine/) from the packages of Docker when the server does not have it (Debian, Ubuntu, Fedora, RHEL, CentOS, Rocky Linux and AlmaLinux). On another distribution, install Docker Engine first.
+With another user, put `sudo` before `sh`. The installer adds [Docker Engine](https://docs.docker.com/engine/) from the packages of Docker when the server does not have it (Debian, Ubuntu, Fedora, RHEL, CentOS, Rocky Linux and AlmaLinux). On another distribution, install Docker Engine, the Compose and Buildx plugins, and Git first.
 
 Arx runs as the service `arx`, with its own user. It can use Docker, which is the same as root access to the server: protect your access to arx like your access to root.
 
@@ -39,16 +39,43 @@ The installer asks for the email and the password of the admin. The password nee
 sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin
 ```
 
+## Projects and services
+
+Open **Projects**, create a project and choose **New service**. Save the settings, then choose **Deploy**. Keep the page open during the build. Arx handles one change at a time. The status shows the last deployment result or a saved edit awaiting deployment (Changed), not a live container health check. Use **Service settings** to edit or delete a service. Remove all services before deleting a project.
+
+Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
+
+- **Docker image** pulls a public Docker Hub or GHCR image on deployment. Use a digest to pin a version.
+- **Git + Dockerfile** builds the default branch of a public HTTPS repository on github.com or gitlab.com. Supply the repository URL without credentials. Put the Dockerfile at the repository root.
+- **Docker Compose** accepts a small YAML subset with 1–16 image services. Use two spaces per level, with no extra keys, comments or blank lines. Arx builds its own Compose configuration. It rejects privileged settings and host mounts.
+
+```yaml
+services:
+  app:
+    image: nginx:alpine
+  cache:
+    image: redis:alpine
+```
+
+The following settings apply to the only container or to `app` in a stack.
+
+- **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Back up the database and its separate `ARX_DB` key file (default on the VPS is `/var/lib/arx/arx.db.key`) securely. Keep the key private with mode 0600.
+- **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and network but leaves volumes in Docker. A new service gets its own volumes.
+- **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps.
+
 ## Development
 
-It needs Go 1.27.5 or newer, and Docker Engine.
+Use Go 1.27.5 or newer, Git and Docker Engine with Compose and Buildx. Browser checks require Chromium or Chrome.
 
 ```sh
 make setup      # turn on the commit hook
 make dev        # create the admin the first time, then http://127.0.0.1:8080
+make -j check-fast # vet, race, coverage, vulnerability and browser checks
 make -j check   # all tests and checks
 make prod       # build bin/arx
 ```
+
+The full check runs a local Docker deployment and boots three installer containers. They reuse signed package downloads in Docker volumes named `arx-install-test-<distribution>-<version>`. Each run starts with fresh systems.
 
 ### Test server
 

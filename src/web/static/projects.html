@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    {{template "head"}}
+    <title>Projects · arx</title>
+  </head>
+  <body>
+    <header>
+      <img src="/logo.svg?v={{version}}" alt="arx" width="68" height="20">
+      <span class="caption">Server console</span>
+      <a href="/">Server</a>
+      <form method="post" action="/logout"><button>Log out</button></form>
+    </header>
+    <main class="projects">
+      <div class="title">
+        <h1><span>~/</span>Projects</h1>
+        <span>{{len .}} total</span>
+      </div>
+      <form method="post" action="/projects" class="row create">
+        <label for="new-project">New project</label>
+        <input id="new-project" name="name" maxlength="64" placeholder="Project name" required>
+        <input type="hidden" name="id" value="0">
+        <button class="primary" name="action" value="project">Create</button>
+      </form>
+      {{range .}}
+      <section class="panel project" id="project-{{.ID}}">
+        <h2>{{.Name}}</h2>
+        <div class="row">
+          <span>{{len .Services}} service{{if ne (len .Services) 1}}s{{end}}</span>
+          <details>
+            <summary>Rename</summary>
+            <form method="post" class="row">
+              <input name="name" aria-label="Project name" value="{{.Name}}" maxlength="64" required>
+              <input type="hidden" name="id" value="{{.ID}}">
+              <button name="action" value="project">Save</button>
+            </form>
+          </details>
+          {{if not .Services}}
+          <details>
+            <summary>Delete project</summary>
+            <form method="post">
+              <input type="hidden" name="id" value="{{.ID}}">
+              <button class="danger" name="action" value="delete-project">Delete {{.Name}}</button>
+            </form>
+          </details>
+          {{end}}
+        </div>
+        {{range .Services}}
+        <article>
+          <div class="row">
+            <h3>{{.Name}}</h3>
+            <span>{{if eq .Kind "compose"}}Compose{{else}}{{.Source}}{{end}}</span>
+            {{with .Ports}}<code>127.0.0.1:{{.}}</code>{{end}}
+            <span class="state {{if eq .State "Deployed"}}good{{else if eq .State "Failed"}}bad{{else if ne .State "Draft"}}wait{{end}}">{{.State}}</span>
+            <form method="post" class="launch">
+              <input type="hidden" name="id" value="{{.ID}}">
+              <button name="action" value="deploy" class="primary">Deploy</button>
+              <span role="status">Deploying… Keep this page open.</span>
+            </form>
+          </div>
+          <details>
+            <summary>Service settings</summary>
+            {{template "service" .}}
+            <details>
+              <summary>Delete service</summary>
+              <form method="post">
+                <p>This removes the containers and settings. Docker keeps the named volumes.</p>
+                <input type="hidden" name="id" value="{{.ID}}">
+                <button class="danger" name="action" value="delete-service">Delete {{.Name}}</button>
+              </form>
+            </details>
+          </details>
+        </article>
+        {{end}}
+        <details>
+          <summary>New service</summary>
+          {{template "service" (newService .ID)}}
+        </details>
+      </section>
+      {{else}}
+      <p>Create a project to group services. Add a Docker image, a Git repository or a Compose stack.</p>
+      {{end}}
+    </main>
+  </body>
+</html>
+
+{{define "service"}}
+<form class="editor" method="post">
+  <input type="hidden" name="id" value="{{.ID}}">
+  <input type="hidden" name="project" value="{{.ProjectID}}">
+  <div>
+    <label>Service name<input name="name" value="{{.Name}}" required maxlength="64" placeholder="Web"></label>
+    <p>Use only trusted sources. The app can read saved variables and volumes.</p>
+    <label>Deploy from
+      <select name="kind">
+        <option value="image">Docker image</option>
+        <option value="git" {{if eq .Kind "git"}}selected{{end}}>Git + Dockerfile</option>
+        <option value="compose" {{if eq .Kind "compose"}}selected{{end}}>Docker Compose</option>
+      </select>
+    </label>
+    <label>Source<textarea name="source" rows="4" required spellcheck="false" autocapitalize="none">{{.Source}}</textarea></label>
+    <p class="image">Docker Hub or GHCR image, e.g. nginx:alpine</p>
+    <p class="git">Public GitHub or GitLab HTTPS URL. The default branch must have a Dockerfile at its root.</p>
+    <div class="compose">Use images only. Settings apply to app or the only service.
+      <pre>services:
+  app:
+    image: nginx:alpine</pre>
+    </div>
+  </div>
+  <div>
+    <label>Environment variables<textarea name="env" rows="3" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="KEY=value"></textarea></label>
+    {{if .Env}}<p>Saved keys: {{.Env}}. Leave blank to keep them, enter a complete list to replace them or a single - to clear.</p>{{else}}<p>One KEY=value per line. Values stay hidden after saving.</p>{{end}}
+    <label>Persistent volumes<textarea name="volumes" rows="2" spellcheck="false" autocapitalize="none" placeholder="data:/var/lib/data">{{.Volumes}}</textarea></label>
+    <p>One name:/path per line. No host paths.</p>
+    <label>Local TCP port<input name="ports" placeholder="8081:80" value="{{.Ports}}"></label>
+    <p>Optional host:container. Host ports start at 1024 and listen on localhost.</p>
+  </div>
+  <button class="primary" name="action" value="service">Save service</button>
+  <p>Deploy separately to apply changes.</p>
+</form>
+{{end}}
+
+{{define "project-error"}}<!doctype html>
+<html lang="en">
+  <head>{{template "head"}}<title>Project error · arx</title></head>
+  <body><main>
+    <h1>Change unsuccessful</h1>
+    <p role="alert" class="problem">{{.}}</p>
+    <a href="/projects">Back to projects</a>
+  </main></body>
+</html>{{end}}

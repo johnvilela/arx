@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"arx/src/auth"
+	"arx/src/catalog"
 	"arx/src/proxy"
 )
 
@@ -23,7 +24,8 @@ var static embed.FS
 
 var (
 	pages = template.Must(template.New("").Funcs(template.FuncMap{
-		"version": func() string { return version },
+		"newService": func(id int64) catalog.Service { return catalog.Service{ProjectID: id} },
+		"version":    func() string { return version },
 	}).ParseFS(static, "static/*.html"))
 	loginPage = pages.Lookup("login.html")
 	homePage  = pages.Lookup("home.html")
@@ -53,6 +55,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string) *http.Serv
 
 	// The routes for the admin.
 	private := http.NewServeMux()
+	registerProjects(private, db, socket)
 	private.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		showHome(dashboard, socket, w, r, http.StatusOK, "", "")
 	})

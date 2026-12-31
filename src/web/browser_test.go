@@ -15,6 +15,10 @@ import (
 // some seconds, when script ran and the page refreshed itself. The function
 // change runs before the answers after the first one, and can send its own.
 func browse(t *testing.T, s *site, script string, change func(w http.ResponseWriter) bool) string {
+	return browseAt(t, s, script, change, "/")
+}
+
+func browseAt(t *testing.T, s *site, script string, change func(http.ResponseWriter) bool, path string) string {
 	t.Helper()
 	browser := ""
 	for _, name := range []string{"chromium", "google-chrome", "chromium-browser"} {
@@ -35,7 +39,7 @@ func browse(t *testing.T, s *site, script string, change func(w http.ResponseWri
 			io.WriteString(w, script)
 			return
 		}
-		if r.URL.Path == "/" {
+		if r.URL.Path == path {
 			if !first && change(w) {
 				return
 			}
@@ -44,7 +48,7 @@ func browse(t *testing.T, s *site, script string, change func(w http.ResponseWri
 		rec := httptest.NewRecorder()
 		arx.ServeHTTP(rec, r)
 		body := rec.Body.String()
-		if r.URL.Path == "/" && first {
+		if r.URL.Path == path && first {
 			first = false
 			body = strings.Replace(body, "</body>", `<script src="/test.js"></script></body>`, 1)
 		}
@@ -58,7 +62,7 @@ func browse(t *testing.T, s *site, script string, change func(w http.ResponseWri
 
 	var problems strings.Builder
 	cmd := exec.CommandContext(t.Context(), browser, "--headless=new", "--user-data-dir="+t.TempDir(),
-		"--enable-logging=stderr", "--virtual-time-budget=8000", "--dump-dom", server.URL)
+		"--enable-logging=stderr", "--virtual-time-budget=8000", "--dump-dom", server.URL+path)
 	cmd.Stderr = &problems
 	page, err := cmd.Output()
 	if err != nil {
@@ -159,4 +163,23 @@ func TestPageLayout(t *testing.T) {
 			else help.open = true;
 		});`, func(http.ResponseWriter) bool { return false })
 	wantText(t, page, "<title>2/true,2/true,4/true</title>", "<details open")
+}
+
+func TestProjectsPage(t *testing.T) {
+	s := newSite(t, ip)
+	if _, err := s.db.Exec("INSERT INTO projects(name) VALUES (?)", strings.Repeat("x", 64)); err != nil {
+		t.Fatal(err)
+	}
+	page := browseAt(t, s, `
+ addEventListener("load",()=>{
+ const form=document.querySelector(".editor");
+ form.closest("details").open=true;
+ form.querySelector("select").value="compose";
+ const visible=form.querySelector(".compose").checkVisibility()&&!form.querySelector(".git").checkVisibility();
+ document.title=[visible,...[320,768,1280].map(width=>{
+ document.body.style.width=width+"px";
+ return document.body.scrollWidth<=width;
+ })].join();
+ });`, func(http.ResponseWriter) bool { return false }, "/projects")
+	wantText(t, page, "<title>true,true,true,true</title>")
 }
