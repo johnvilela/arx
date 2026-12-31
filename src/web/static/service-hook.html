@@ -1,6 +1,7 @@
 {{define "service-hook"}}
 <section class="panel" aria-labelledby="webhook">
   <h2 id="webhook">Webhook</h2>
+  <p>{{if eq .Service.Kind "git"}}With the GitHub App, a push to GitHub deploys this service by itself when <strong>Deploy on push</strong> is on. {{end}}A webhook with a secret is for GitLab, scripts and CI.</p>
   {{if .Service.Hook}}
   <p><span class="state good">On</span></p>
   <p>A request with the secret to <code>/hooks/{{.Service.RunID}}</code> deploys this service. arx showed the secret one time: make a new one if you lost it.</p>
@@ -25,7 +26,6 @@
     </form>
   </div>
   {{else}}
-  <p>A webhook deploys this service after a push to GitHub or GitLab, or when a script asks for it.</p>
   <form class="row" method="post" action="/services/{{.Service.ID}}/hook">
     <button>Make a webhook</button>
   </form>

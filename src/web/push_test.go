@@ -370,3 +370,22 @@ func TestAppHookHidesDatabaseErrors(t *testing.T) {
 		t.Errorf("the log has the secret, the body or a header, or not the three problems:\n%s", text)
 	}
 }
+
+// The webhook part tells which way is for what. It asks GitHub nothing.
+func TestServicePageExplainsTheTwoWaysToDeployOnPush(t *testing.T) {
+	s := shop(t)
+	const app, secret = "With the GitHub App, a push to GitHub deploys this service by itself when <strong>Deploy on push</strong> is on.", "A webhook with a secret is for GitLab, scripts and CI."
+	_, page := s.get("/services/1")
+	wantText(t, page, secret)
+	if strings.Contains(page, "by itself") {
+		t.Errorf("the page of an image tells about a push to GitHub:\n%s", page)
+	}
+	if _, err := s.db.Exec("UPDATE services SET kind='git',source='https://github.com/org/app'"); err != nil {
+		t.Fatal(err)
+	}
+	_, page = s.get("/services/1")
+	wantText(t, page, app+" "+secret)
+	s.newHook(t, 1)
+	_, page = s.get("/services/1")
+	wantText(t, page, app+" "+secret, `good">On`)
+}
