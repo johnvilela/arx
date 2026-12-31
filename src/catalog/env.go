@@ -108,7 +108,7 @@ func envCipher(ctx context.Context, q queryer, create bool) (cipher.AEAD, error)
 	err := loadKey(path, &key)
 	if create && errors.Is(err, os.ErrNotExist) {
 		var used bool
-		if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM services WHERE env IS NOT NULL) OR EXISTS(SELECT 1 FROM secrets)").Scan(&used); err != nil {
+		if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM services WHERE env IS NOT NULL OR hook IS NOT NULL) OR EXISTS(SELECT 1 FROM secrets)").Scan(&used); err != nil {
 			return nil, err
 		}
 		if !used {

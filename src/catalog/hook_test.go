@@ -1,0 +1,210 @@
+package catalog
+
+import (
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+// twoServices saves the services Web and Api, with variables and the branch
+// main. It returns the row ID and the Docker ID of each one.
+func twoServices(t *testing.T, db *sql.DB) (ids, runIDs [2]int64) {
+	t.Helper()
+	s := service(t, db)
+	s.Kind, s.Source, s.Branch = "git", "https://github.com/org/repo", "main"
+	for i, name := range []string{"Web", "Api"} {
+		s.Name = name
+		id, err := SaveService(t.Context(), db, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := Get(t.Context(), db, id)
+		if err != nil || stored.Hook {
+			t.Fatalf("new service = %+v, %v, want no webhook", stored, err)
+		}
+		ids[i], runIDs[i] = id, stored.RunID
+	}
+	return ids, runIDs
+}
+
+// wantHook checks the webhook that a request for the Docker ID finds: an
+// empty secret means no webhook.
+func wantHook(t *testing.T, db *sql.DB, runID, id int64, secret string) {
+	t.Helper()
+	gotID, branch, got, err := Hook(t.Context(), db, runID)
+	if secret == "" {
+		id = 0
+	}
+	if err != nil || got != secret || gotID != id || (secret != "" && branch != "main") {
+		t.Fatalf("webhook = service %d, branch %q, secret %q, %v, want service %d with %q", gotID, branch, got, err, id, secret)
+	}
+}
+
+func TestHook(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	ids, runIDs := twoServices(t, db)
+	id, runID := ids[0], runIDs[0]
+	wantHook(t, db, runID, id, "")
+
+	first, err := NewHook(ctx, db, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if random, err := hex.DecodeString(first); err != nil || len(random) != 32 {
+		t.Fatalf("secret = %q, want 32 random bytes as text", first)
+	}
+	wantHook(t, db, runID, id, first)
+	// Only this service has it.
+	wantHook(t, db, runIDs[1], ids[1], "")
+	wantHook(t, db, runID+1, 0, "")
+
+	var blob string
+	if err := db.QueryRow("SELECT hex(hook)||hook FROM services WHERE id=?", id).Scan(&blob); err != nil || strings.Contains(strings.ToLower(blob), first) {
+		t.Fatalf("the secret is not encrypted: %v", err)
+	}
+	// The pages learn only that the webhook is there, and where it answers.
+	projects, err := Projects(ctx, db)
+	if err != nil || len(projects) != 1 || len(projects[0].Services) != 2 {
+		t.Fatalf("projects = %+v, %v", projects, err)
+	}
+	api, web := projects[0].Services[0], projects[0].Services[1]
+	if !web.Hook || web.RunID != runID || api.Hook || api.RunID != runIDs[1] || strings.Contains(fmt.Sprintf("%+v", projects), first) {
+		t.Fatalf("listed services = %+v", projects[0].Services)
+	}
+	if stored, err := Get(ctx, db, id); err != nil || !stored.Hook || strings.Contains(fmt.Sprintf("%+v", stored), first) {
+		t.Fatalf("service = %v, want a webhook without its secret", err)
+	}
+
+	// A new secret takes the place of the old one.
+	second, err := NewHook(ctx, db, id)
+	if err != nil || second == first {
+		t.Fatalf("second secret is the first, or %v", err)
+	}
+	wantHook(t, db, runID, id, second)
+	// A change of the settings keeps it.
+	if _, err := SaveService(ctx, db, Service{ID: id, ProjectID: web.ProjectID, Name: "Web", Kind: "git", Source: "https://github.com/org/repo", Branch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	wantHook(t, db, runID, id, second)
+
+	if err := RemoveHook(ctx, db, id); err != nil {
+		t.Fatal(err)
+	}
+	wantHook(t, db, runID, id, "")
+	if stored, err := Get(ctx, db, id); err != nil || stored.Hook {
+		t.Fatalf("service = %v, want no webhook", err)
+	}
+
+	_, err = NewHook(ctx, db, ids[1]+1)
+	invalid(t, err)
+	invalid(t, RemoveHook(ctx, db, ids[1]+1))
+	db.Close()
+	if _, err := NewHook(ctx, db, id); err == nil || errors.Is(err, ErrInvalid) {
+		t.Errorf("new secret in a closed database: %v", err)
+	}
+	if err := RemoveHook(ctx, db, id); err == nil || errors.Is(err, ErrInvalid) {
+		t.Errorf("removal in a closed database: %v", err)
+	}
+	if _, _, secret, err := Hook(ctx, db, runID); err == nil || secret != "" {
+		t.Errorf("read from a closed database: %v", err)
+	}
+}
+
+// A secret that somebody moves in the database must not open: not for
+// another service, not as the variables, and the variables not as a secret.
+func TestHookBoundToItsServiceAndItsUse(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	ids, runIDs := twoServices(t, db)
+	if _, err := NewHook(ctx, db, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(runID int64) {
+		t.Helper()
+		if _, _, secret, err := Hook(ctx, db, runID); err == nil || secret != "" {
+			t.Errorf("the webhook opened a secret that was moved: %v", err)
+		}
+	}
+	if _, err := db.Exec("UPDATE services SET hook=(SELECT hook FROM services WHERE id=?) WHERE id=?", ids[0], ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	refused(runIDs[1])
+	if _, err := db.Exec("UPDATE services SET hook=env WHERE id=?", ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	refused(runIDs[1])
+	if _, err := db.Exec("UPDATE services SET env=hook WHERE id=?", ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Get(ctx, db, ids[0]); err == nil || got.Env != "" {
+		t.Error("the secret of the webhook opened as the variables")
+	}
+}
+
+// A new key cannot open the secret of the lost one.
+func TestHookNeverReplacesALostKey(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	ids, runIDs := twoServices(t, db)
+	// The webhook is the only secret in the database.
+	if _, err := db.Exec("UPDATE services SET env=NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHook(ctx, db, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	key := path + ".key"
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHook(ctx, db, ids[1]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("webhook of another service: %v", err)
+	}
+	if err := SetSecret(ctx, db, "github", "value"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setting: %v", err)
+	}
+	if _, err := os.Stat(key); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replaced the lost key: %v", err)
+	}
+	if _, _, secret, err := Hook(ctx, db, runIDs[0]); secret != "" || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost key: %v", err)
+	}
+	// The admin can still remove what arx cannot open, or replace it: then
+	// no secret needs the lost key.
+	if err := RemoveHook(ctx, db, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	wantHook(t, db, runIDs[0], ids[0], "")
+	secret, err := NewHook(ctx, db, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHook(t, db, runIDs[0], ids[0], secret)
+}
+
+// The removal of the old secret and the new secret are one step.
+func TestFailedNewHookKeepsTheOldOne(t *testing.T) {
+	db, path := database(t)
+	ctx := t.Context()
+	ids, runIDs := twoServices(t, db)
+	secret, err := NewHook(ctx, db, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := path + ".key"
+	if err := os.Chmod(key, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHook(ctx, db, ids[0]); err == nil {
+		t.Fatal("used a world-readable key")
+	}
+	if err := os.Chmod(key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	wantHook(t, db, runIDs[0], ids[0], secret)
+}

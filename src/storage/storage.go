@@ -83,6 +83,8 @@ var migrations = []string{
 	// Settings that only the key file can open, such as a token.
 	"CREATE TABLE secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT, WITHOUT ROWID",
 	jobs,
+	// The secret of the webhook of a service, which only the key file can open.
+	"ALTER TABLE services ADD COLUMN hook BLOB",
 }
 
 func migrate(db *sql.DB) error {

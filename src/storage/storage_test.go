@@ -130,6 +130,10 @@ func TestOpenUpgradesAnOldDatabase(t *testing.T) {
 	if err := db.QueryRow("SELECT branch||cpus||memory FROM services WHERE name='Web'").Scan(&settings); err != nil || settings != "" {
 		t.Errorf("settings = %q, %v", settings, err)
 	}
+	var hook bool
+	if err := db.QueryRow("SELECT hook IS NOT NULL FROM services WHERE name='Web'").Scan(&hook); err != nil || hook {
+		t.Errorf("webhook = %v, %v, want none", hook, err)
+	}
 }
 
 func TestOpenRunsEachMigrationOneTime(t *testing.T) {

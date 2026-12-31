@@ -124,7 +124,7 @@ func TestServices(t *testing.T) {
 	if err != nil || len(projects) != 2 || len(projects[0].Services) != 1 || len(projects[1].Services) != 0 {
 		t.Fatalf("list = %+v, %v", projects, err)
 	}
-	s.Env = "KEY, TOKEN"
+	s.Env, s.RunID = "KEY, TOKEN", runID
 	if projects[0].Services[0] != s {
 		t.Fatalf("listed service = %+v", projects[0].Services[0])
 	}
@@ -212,7 +212,7 @@ func TestStorageFailures(t *testing.T) {
 	if _, err := db.Exec("DROP TABLE projects; CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES ('bad','site')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("CREATE TABLE services(id,project_id,name,kind,source,branch,env_names,volumes,ports,cpus,memory,state)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE services(id,run_id,project_id,name,kind,source,branch,env_names,volumes,ports,cpus,memory,state,hook)"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Projects(ctx, db); err == nil {
