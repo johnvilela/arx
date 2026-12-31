@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -192,8 +193,33 @@ func handleLogin(sessions *auth.Auth, w http.ResponseWriter, r *http.Request) {
 	loginPage.Execute(w, page)
 }
 
+// stranger tells that a request for a page of the admin gets no answer, with
+// or without a session. A service on a sibling name, such as app.example.com
+// next to arx.example.com, is the same site for a browser: its pages send
+// the session cookie with what they ask, also with SameSite=Strict. They
+// read no answer, but each answer is work for arx and for Docker. From
+// another origin, arx answers only a person who opens a page in a tab: a
+// link, or the way back from GitHub. A request without these headers comes
+// from no browser, or from an old one.
+func stranger(r *http.Request) bool {
+	header := r.Header.Get
+	site, origin := header("Sec-Fetch-Site"), header("Origin")
+	// Chromium sends a WebSocket without Sec-Fetch-Site, but with Origin.
+	from, err := url.Parse(origin)
+	own := site == "same-origin" || site == "none" || site == "" && (origin == "" || err == nil && from.Host == r.Host)
+	tab := header("Sec-Fetch-Mode") == "navigate" && header("Sec-Fetch-Dest") == "document"
+	// Nobody asked for a prefetch, and Chromium says "none" for its site,
+	// also when a page of a sibling name makes it.
+	return header("Sec-Purpose") != "" || !own && !tab
+}
+
 func requireSession(sessions *auth.Auth, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Before the session: the answer does not tell if the admin has one.
+		if stranger(r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 		valid, err := sessions.Valid(r.Context(), token(r))
 		if err != nil {
 			internalError(w, err)
@@ -255,6 +281,10 @@ func secure(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
+		// A page of another origin that opens arx in a window cannot steer
+		// that window later, and it cannot use a file or a page of arx.
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
 }

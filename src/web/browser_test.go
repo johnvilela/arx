@@ -455,6 +455,18 @@ func TestServicePageFollowsItsJobs(t *testing.T) {
 	wantText(t, page, `value="stop"`, `action="/jobs/1/cancel"`, `<span>manual</span>`, lostHidden)
 }
 
+// Cross-Origin-Resource-Policy keeps the files of arx from the pages of
+// another origin. A page of arx still gets each of its files.
+func TestPageGetsItsFiles(t *testing.T) {
+	page := browse(t, waitingSite(t), `
+		addEventListener("load", async () => {
+			await document.fonts.load("16px VT323");
+			const files = performance.getEntriesByType("resource").map((file) => new URL(file.name).pathname + " " + file.responseStatus);
+			document.title = [...new Set(files)].sort().join() + ", logo " + (document.querySelector("header img").naturalWidth > 0) + ", font " + document.fonts.check("16px VT323");
+		});`, func(http.ResponseWriter) bool { return false })
+	wantText(t, page, "<title>/app.js 200,/logo.svg 200,/style.css 200,/test.js 200,/vt323.woff2 200, logo true, font true</title>")
+}
+
 // The part with the buttons of a service gets new values while a person is
 // on one of its buttons with the keyboard. The person stays on the same
 // button, and Enter still does what the button says. When the new part has

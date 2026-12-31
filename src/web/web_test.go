@@ -310,17 +310,114 @@ func TestHealthFailsWithoutDatabase(t *testing.T) {
 
 func TestSecurityHeadersAreInEveryResponse(t *testing.T) {
 	db := openDB(t)
-	for _, path := range []string{"/", "/missing"} {
-		header := request(db, "GET", path).Header()
+	for _, target := range []string{"GET /", "GET /missing", "GET /login", "GET /style.css", "GET /healthz", "POST /hooks/1", "POST /login"} {
+		method, path, _ := strings.Cut(target, " ")
+		header := request(db, method, path).Header()
 		for name, want := range map[string]string{
 			"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 			"X-Content-Type-Options":  "nosniff",
 			"Referrer-Policy":         "no-referrer",
 			"Cache-Control":           "no-store",
+			// A page of another origin that opens arx in a window cannot steer
+			// that window later, and it cannot use a file or a page of arx.
+			"Cross-Origin-Opener-Policy":   "same-origin",
+			"Cross-Origin-Resource-Policy": "same-origin",
 		} {
 			if got := header.Get(name); got != want {
-				t.Errorf("%s: %s = %q, want %q", path, name, got, want)
+				t.Errorf("%s: %s = %q, want %q", target, name, got, want)
 			}
+		}
+	}
+}
+
+// A service on a sibling name, such as app.example.com next to
+// arx.example.com, is the same site for a browser: its pages send the
+// session cookie of the admin with what they ask, also with SameSite=Strict.
+// They read no answer, but each answer is work for arx and for Docker, and a
+// page that follows logs takes one of two places. From another origin, arx
+// answers only a person who opens a page in a tab.
+func TestPagesOfTheAdminDoNotAnswerOtherSites(t *testing.T) {
+	s := shop(t)
+	ask := func(path string, cookie *http.Cookie, headers ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Host = domain
+		for i := 0; i < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
+		return rec
+	}
+	const site, mode, dest = "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"
+	for name, headers := range map[string][]string{
+		"an image of a sibling name":       {site, "same-site", mode, "no-cors", dest, "image"},
+		"a script of another site":         {site, "cross-site", mode, "no-cors", dest, "script"},
+		"a fetch of a sibling name":        {site, "same-site", mode, "cors", dest, "empty"},
+		"a fetch of another site":          {site, "cross-site", mode, "cors", dest, "empty"},
+		"a frame of a sibling name":        {site, "same-site", mode, "navigate", dest, "iframe"},
+		"a frame of another site":          {site, "cross-site", mode, "navigate", dest, "iframe"},
+		"an object of a sibling name":      {site, "same-site", mode, "navigate", dest, "object"},
+		"an embed of a sibling name":       {site, "same-site", mode, "navigate", dest, "embed"},
+		"a navigation that names no place": {site, "same-site", mode, "navigate"},
+		"a preload as a document":          {site, "same-site", mode, "no-cors", dest, "document"},
+		"a WebSocket of Firefox":           {site, "same-site", mode, "websocket", dest, "empty"},
+		// Chromium sends a WebSocket without Sec-Fetch-Site.
+		"a WebSocket of Chromium":    {"Origin", "https://app.example.com", "Upgrade", "websocket"},
+		"a page without an origin":   {"Origin", "null"},
+		"an origin that is no URL":   {"Origin", "https://%zz"},
+		"the domain on another port": {"Origin", "https://" + domain + ":8443"},
+		// Chromium says "none" for a prefetch that a page of a sibling name asks for.
+		"a prefetch":                    {site, "none", mode, "navigate", dest, "document", "Sec-Purpose", "prefetch"},
+		"a prerender":                   {site, "none", mode, "navigate", dest, "document", "Sec-Purpose", "prefetch;prerender"},
+		"a prefetch of a link":          {site, "same-site", mode, "no-cors", dest, "empty", "Sec-Purpose", "prefetch"},
+		"a prefetch of arx":             {site, "same-origin", mode, "navigate", dest, "document", "Sec-Purpose", "prefetch"},
+		"a site that arx does not know": {site, "other", mode, "no-cors"},
+	} {
+		// The same answer with and without a session: it does not tell if
+		// the admin is logged in.
+		for _, cookie := range []*http.Cookie{s.cookie, nil} {
+			for _, path := range []string{"/", "/projects", "/services/1", "/services/1/logs", "/github"} {
+				if rec := ask(path, cookie, headers...); rec.Code != http.StatusForbidden || rec.Body.String() != "Forbidden\n" {
+					t.Errorf("%s asks for %s, with a session: %t = %d %.20q, want 403", name, path, cookie != nil, rec.Code, rec.Body)
+				}
+			}
+		}
+	}
+	for name, headers := range map[string][]string{
+		"a browser without these headers": nil,
+		"a typed address":                 {site, "none", mode, "navigate", dest, "document"},
+		"the browser itself":              {site, "none", mode, "no-cors", dest, "empty"},
+		"a link of arx":                   {site, "same-origin", mode, "navigate", dest, "document"},
+		"a script of arx":                 {site, "same-origin", mode, "cors", dest, "empty"},
+		"an old browser on a page of arx": {"Origin", "https://" + domain},
+		"a link of a sibling name":        {site, "same-site", mode, "navigate", dest, "document"},
+		"a link of another site":          {site, "cross-site", mode, "navigate", dest, "document"},
+	} {
+		if rec := ask("/services/1", s.cookie, headers...); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>Web · arx</title>") {
+			t.Errorf("%s = %d, want the page", name, rec.Code)
+		}
+		if rec := ask("/services/1", nil, headers...); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Errorf("%s without a session = %d, want a redirect to /login", name, rec.Code)
+		}
+	}
+	// The public pages answer everybody: GitHub sends the browser back from
+	// another site. A webhook comes from no browser, without these headers:
+	// see TestWebhookAcceptsOnlyPostFromAServer.
+	for path, headers := range map[string][]string{
+		"/login":       {site, "cross-site", mode, "navigate", dest, "document"},
+		"/style.css":   {site, "same-site", mode, "no-cors", dest, "style"},
+		"/app.js":      {site, "cross-site", mode, "no-cors", dest, "script"},
+		"/logo.svg":    {site, "same-site", mode, "no-cors", dest, "image"},
+		"/icon.svg":    {site, "none", mode, "no-cors", dest, "image", "Sec-Purpose", "prefetch"},
+		"/vt323.woff2": {site, "same-site", mode, "cors", dest, "font", "Origin", "https://app.example.com"},
+		"/healthz":     {site, "cross-site", mode, "cors", dest, "empty", "Origin", "https://status.example"},
+		"/github/callback?code=x&state=" + strings.Repeat("A", 26): {site, "cross-site", mode, "navigate", dest, "document"},
+	} {
+		if rec := ask(path, nil, headers...); rec.Code != http.StatusOK {
+			t.Errorf("GET %s from another site = %d, want 200", path, rec.Code)
 		}
 	}
 }
