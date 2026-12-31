@@ -6,10 +6,11 @@
     <link rel="stylesheet" href="/style.css?v={{version}}">
     <script src="/app.js?v={{version}}" defer></script>{{end}}
 
+{{/* The value tells that the page is the list of the projects. */}}
 {{define "header"}}<header>
       <img src="/logo.svg?v={{version}}" alt="arx" width="68" height="20">
       <span class="caption">Server console</span>
-      <a href="/projects">Projects</a>
+      {{if .}}<a href="/">Server</a>{{else}}<a href="/projects">Projects</a>{{end}}
       <form method="post" action="/logout"><button>Log out</button></form>
     </header>{{end}}
 

@@ -5,12 +5,7 @@
     <title>Projects · arx</title>
   </head>
   <body>
-    <header>
-      <img src="/logo.svg?v={{version}}" alt="arx" width="68" height="20">
-      <span class="caption">Server console</span>
-      <a href="/">Server</a>
-      <form method="post" action="/logout"><button>Log out</button></form>
-    </header>
+    {{template "header" true}}
     <main class="projects">
       <div class="title">
         <h1><span>~/</span>Projects</h1>

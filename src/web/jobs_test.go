@@ -88,6 +88,41 @@ func TestServicePage(t *testing.T) {
 	}
 }
 
+// The pages of the admin have one header. Its link goes to the projects, or
+// from the projects to the server: a small screen has room for one.
+func TestPagesHaveOneHeader(t *testing.T) {
+	s := shop(t)
+	s.socket = dockerSocket(t)
+	if _, err := s.jobs.Add(t.Context(), 1, "deploy", "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE jobs SET state='Done'"); err != nil {
+		t.Fatal(err)
+	}
+	header := func(path string) string {
+		t.Helper()
+		code, body := s.get(path)
+		_, rest, _ := strings.Cut(body, "<header>")
+		header, _, found := strings.Cut(rest, "</header>")
+		if code != 200 || !found {
+			t.Fatalf("GET %s = %d without a header:\n%s", path, code, body)
+		}
+		return header
+	}
+	const projects, server = `<a href="/projects">Projects</a>`, `<a href="/">Server</a>`
+	home := header("/")
+	wantText(t, home, projects, `action="/logout"`)
+	for path, want := range map[string]string{
+		"/projects":   strings.Replace(home, projects, server, 1),
+		"/services/1": home,
+		"/jobs/1":     home,
+	} {
+		if got := header(path); got != want {
+			t.Errorf("the header of %s is %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestServicePageShowsTheHistory(t *testing.T) {
 	s := shop(t)
 	ctx := t.Context()
