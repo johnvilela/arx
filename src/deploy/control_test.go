@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // fakeDocker puts a shell script with the name docker first in PATH. The
@@ -71,6 +72,26 @@ func TestControlFailure(t *testing.T) {
 	cancel()
 	if Control(ctx, socket, 7, "stop", nil) == nil {
 		t.Error("ignored cancellation")
+	}
+}
+
+// "signal: killed" reads as if the server had no memory left. The output
+// must name the limit of arx, and tell that Docker can go on: the daemon
+// ends a stop also after arx stopped the command. A cancel is not the limit.
+func TestSlowControl(t *testing.T) {
+	fakeDocker(t, `sleep 60`)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := Control(ctx, "/run/docker.sock", 7, "stop", nil); err == nil || strings.Contains(err.Error(), "1 minute") {
+		t.Errorf("canceled stop: %v, want an error that does not name the limit", err)
+	}
+	controlLimit = 100 * time.Millisecond
+	t.Cleanup(func() { controlLimit = time.Minute })
+	for _, action := range []string{"start", "stop", "restart"} {
+		want := "The " + action + " took more than 1 minute: arx waits no longer, but Docker can still end it."
+		if err := Control(t.Context(), "/run/docker.sock", 7, action, nil); err == nil || err.Error() != want {
+			t.Errorf("slow %s: %v, want %q", action, err, want)
+		}
 	}
 }
 
