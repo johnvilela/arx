@@ -19,6 +19,7 @@ Arx is a light alternative to Dokploy, written in Go with SQLite. It runs on one
 
 ## Security
 
+- Safety comes first. When the fastest or the simplest way is not the safest way, choose the safest way.
 - Deny by default. Every new route needs authentication, unless it is public on purpose and a test says so.
 - Listen on localhost by default. Never send credentials over plain HTTP on a public address.
 - Never put a secret in a log, an error response, a URL or the repository. Never store a password or a token as plain text.
