@@ -85,6 +85,8 @@
     <p class="git">Public GitHub or GitLab HTTPS URL. The branch must have a Dockerfile at its root.</p>
     <label class="git">Branch<input name="branch" value="{{.Branch}}" maxlength="255" autocapitalize="none" spellcheck="false" placeholder="main"></label>
     <p class="git">Optional. Blank builds the default branch.</p>
+    <label class="git"><input type="checkbox" name="on_push"{{if or .OnPush (not .ID)}} checked{{end}}> Deploy on push</label>
+    <p class="git">With the GitHub App, a push to this branch on GitHub deploys the service.</p>
     <div class="compose">Use images only. Settings apply to app or the only service.
       <pre>services:
   app:

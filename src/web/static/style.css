@@ -615,6 +615,17 @@ select {
   resize: vertical;
 }
 
+/* A choice: a small box before its text. */
+.editor input[type=checkbox] {
+  display: inline-block;
+  width: 1.25rem;
+  height: 1.25rem;
+  min-height: 0;
+  margin: 0 0.5rem 0 0;
+  accent-color: var(--text);
+  vertical-align: -0.2em;
+}
+
 .editor pre,
 .output pre {
   margin: 0;

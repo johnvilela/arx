@@ -95,6 +95,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 			Kind: field("kind"), Source: field("source"), Branch: field("branch"),
 			Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
 			CPUs: field("cpus"), Memory: field("memory"),
+			OnPush: r.PostForm.Has("on_push"), // A box without a mark sends nothing.
 		})
 	case "delete-service":
 		// Docker can need more time than other answers have.
