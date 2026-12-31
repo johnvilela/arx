@@ -197,7 +197,9 @@ find_public_ip() {
 
 set_up_docker() {
   if ! command -v dockerd; then
-    install_docker
+    install_docker "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin git"
+  elif ! docker compose version || ! docker buildx version || ! command -v git; then
+    install_docker "docker-buildx-plugin docker-compose-plugin git"
   fi
   systemctl enable --now docker
 }
@@ -208,7 +210,7 @@ install_docker() {
     echo "arx cannot use the Docker of snap: remove it with 'snap remove docker' and run the installer again"
     return 1
   fi
-  packages="docker-ce docker-ce-cli containerd.io"
+  packages=$1
   . /etc/os-release
   # Docker calls AlmaLinux alma.
   repository="https://download.docker.com/linux/${ID%linux}"

@@ -181,6 +181,7 @@ func TestInstall(t *testing.T) {
 			// installer explains it and shows the tunnel. The short sleep makes it give up soon.
 			s.ok(t, "systemctl stop pebble; printf '#!/bin/sh\\nexec /bin/sleep 0.3\\n' > /fake/sleep; printf '#!/bin/sh\\necho $0 $* >> /firewall; echo Status: active' > /fake/ufw; cp /fake/ufw /fake/firewall-cmd; chmod +x /fake/*; rm /fake/uname")
 			out := s.ok(t, "export PATH=/fake:$PATH; "+pipe)
+			s.ok(t, "docker compose version && docker buildx version && git --version")
 			for _, want := range []string{"ssh -L 8080:127.0.0.1:8080", newAdmin, "ports 80 and 443", "again", "ARX_PUBLIC_IP=", "Unable to obtain ACME certificate"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("the output does not contain %q:\n%s", want, out)

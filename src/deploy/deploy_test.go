@@ -1,0 +1,104 @@
+package deploy
+
+import (
+	"context"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestProject(t *testing.T) {
+	for _, tc := range []struct{ kind, source, service string }{
+		{"image", "redis:7", "app"},
+		{"git", "https://github.com/example/demo", "app"},
+		{"compose", "services:\n  web:\n    image: nginx", "web"},
+		{"compose", stack, "app"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			s := Spec{ID: 12, Kind: tc.kind, Source: tc.source, Env: "KEY=abc$HOME=ok", Volumes: "data:/data", Ports: "8080:80"}
+			project, err := s.project()
+			if err != nil {
+				t.Fatal(err)
+			}
+			app := project.Services[tc.service]
+			if app.Environment["KEY"] != "abc$$HOME=ok" || app.Volumes[0] != "data:/data" || app.Ports[0] != "127.0.0.1:8080:80" {
+				t.Error("bad app settings")
+			}
+			if _, ok := project.Volumes["data"]; !ok {
+				t.Error("missing volume")
+			}
+			if cache := project.Services["cache"]; len(cache.Environment) != 0 || len(cache.Ports) != 0 || len(cache.Volumes) != 0 {
+				t.Error("settings leaked to sidecar")
+			}
+			if tc.kind == "git" && app.Build != tc.source+".git" {
+				t.Error("invalid remote context")
+			}
+			if tc.kind != "git" && app.PullPolicy != "always" {
+				t.Error("stale image on redeploy")
+			}
+			if tc.kind == "image" && app.Image != tc.source {
+				t.Error("invalid image")
+			}
+			if tc.source == stack && project.Services["cache"].Image != "redis:7" {
+				t.Error("invalid sidecar")
+			}
+		})
+	}
+}
+
+func TestInvalidDeployment(t *testing.T) {
+	for _, s := range []Spec{
+		{ID: 1, Kind: "image", Source: "--help"},
+		{ID: 1, Kind: "image", Source: "nginx", Volumes: "/:/host"},
+		{ID: 1, Kind: "compose", Source: strings.Replace(stack, "app:", "web:", 1), Env: "KEY=abc"},
+	} {
+		if _, err := s.project(); err == nil {
+			t.Fatal("invalid deployment accepted")
+		}
+		if err := Up(t.Context(), "/nonexistent", s); err == nil {
+			t.Fatal("deployed invalid source")
+		}
+	}
+}
+
+func TestDockerFailure(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "missing.sock")
+	s := Spec{ID: 7, Kind: "image", Source: "nginx", Env: "SECRET=never-show-this"}
+	if err := Up(t.Context(), socket, s); err == nil || strings.Contains(err.Error(), "never-show-this") {
+		t.Error("unexpected deployment result")
+	}
+	if err := Down(t.Context(), socket, 0); err == nil {
+		t.Error("accepted zero service ID")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := Down(ctx, socket, 9); err == nil {
+		t.Error("ignored cancellation")
+	}
+	t.Setenv("TMPDIR", socket)
+	if err := Down(t.Context(), socket, 9); err == nil {
+		t.Error("missing working directory")
+	}
+}
+
+func TestCancelCLIGroup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sleep", "10")
+	ownGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group, err := syscall.Getpgid(cmd.Process.Pid)
+	if err != nil || group != cmd.Process.Pid {
+		cmd.Process.Kill()
+		cmd.Wait()
+		t.Fatal("CLI would share the server's process group")
+	}
+	cancel()
+	if cmd.Wait() == nil {
+		t.Fatal("command outlived request")
+	}
+}

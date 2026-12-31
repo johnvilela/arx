@@ -1,0 +1,145 @@
+package deploy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Spec identifies one Arx service. Its immutable database ID determines
+// project and volume names, so renaming the service preserves its data.
+type Spec struct {
+	ID                                int64
+	Kind, Source, Env, Volumes, Ports string
+}
+
+type project struct {
+	Services map[string]container `json:"services"`
+	Volumes  map[string]struct{}  `json:"volumes,omitempty"`
+}
+
+type container struct {
+	PullPolicy  string            `json:"pull_policy,omitempty"`
+	Image       string            `json:"image,omitempty"`
+	Build       string            `json:"build,omitempty"`
+	Environment map[string]string `json:"environment,omitempty"`
+	Volumes     []string          `json:"volumes,omitempty"`
+	Ports       []string          `json:"ports,omitempty"`
+	Security    []string          `json:"security_opt"`
+	Restart     string            `json:"restart"`
+	Pids        int               `json:"pids_limit"`
+}
+
+// Never interpolate environment values or share them with sidecars.
+func (s Spec) project() (project, error) {
+	if !Valid(s.Kind, s.Source) || !ValidSettings(s.Env, s.Volumes, s.Ports) {
+		return project{}, errors.New("invalid deployment settings")
+	}
+	app := "app"
+	p := project{Services: make(map[string]container), Volumes: make(map[string]struct{})}
+	switch s.Kind {
+	case "image":
+		p.Services[app] = container{Image: s.Source}
+	case "git":
+		p.Services[app] = container{Build: strings.TrimSuffix(s.Source, ".git") + ".git"}
+	case "compose":
+		entries := services(s.Source)
+		for id, e := range entries {
+			if len(entries) == 1 {
+				app = id
+			}
+			p.Services[id] = container{Image: e}
+		}
+		if _, ok := entries[app]; !ok && (s.Env != "" || s.Volumes != "" || s.Ports != "") {
+			return project{}, errors.New("name the main Compose service app to attach settings")
+		}
+	}
+	for id, c := range p.Services {
+		c.Security = []string{"no-new-privileges:true"}
+		c.Restart = "unless-stopped"
+		c.Pids = 512
+		if c.Image != "" {
+			c.PullPolicy = "always"
+		}
+		if id == app {
+			if s.Env != "" {
+				c.Environment = make(map[string]string)
+				for line := range strings.SplitSeq(s.Env, "\n") {
+					k, v, _ := strings.Cut(line, "=")
+					c.Environment[k] = strings.ReplaceAll(v, "$", "$$")
+				}
+			}
+			if s.Volumes != "" {
+				c.Volumes = strings.Split(s.Volumes, "\n")
+				for _, v := range c.Volumes {
+					n, _, _ := strings.Cut(v, ":")
+					p.Volumes[n] = struct{}{}
+				}
+			}
+			if s.Ports != "" {
+				c.Ports = []string{"127.0.0.1:" + s.Ports}
+			}
+		}
+		p.Services[id] = c
+	}
+	return p, nil
+}
+
+// Up builds Git sources and waits for the project's containers to start.
+func Up(ctx context.Context, socket string, s Spec) error {
+	p, err := s.project()
+	if err != nil {
+		return err
+	}
+	return p.up(ctx, socket, s.ID)
+}
+
+func (p project) up(ctx context.Context, socket string, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	return compose(ctx, socket, id, p, "up", "--build", "--wait", "--wait-timeout", "90", "--remove-orphans")
+}
+
+// Down removes containers and their private network, preserving named volumes.
+func Down(ctx context.Context, socket string, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return compose(ctx, socket, id, project{Services: map[string]container{}}, "down", "--remove-orphans")
+}
+
+func compose(ctx context.Context, socket string, id int64, p project, args ...string) error {
+	if id <= 0 || !filepath.IsAbs(socket) {
+		return errors.New("invalid Docker target")
+	}
+	dir, err := os.MkdirTemp("", "arx-compose-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	opts := []string{"--host", "unix://" + socket, "compose", "--project-name", "arx-s" + strconv.FormatInt(id, 10), "--env-file", "/dev/null", "--file", "-"}
+	cmd := exec.CommandContext(ctx, "docker", append(opts, args...)...)
+	ownGroup(cmd)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/local/bin:/usr/bin:/bin"}
+	// Only strings, integers, slices and maps of these are encoded. Keep
+	// secrets off disk and out of the command line, logs and error messages.
+	data, _ := json.Marshal(p)
+	cmd.Stdin = bytes.NewReader(data)
+	return cmd.Run()
+}
+
+// Compose and Buildx may run as child processes of the CLI. Cancel the
+// whole process group before the next update can change the same project.
+func ownGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
+}

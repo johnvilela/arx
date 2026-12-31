@@ -1,0 +1,146 @@
+//go:build install
+
+package deploy
+
+import (
+	"math/rand/v2"
+	"net/http/cgi"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// Build a local scratch image. The test never pulls an external app or sends
+// the test environment to a remote builder.
+func TestEngine(t *testing.T) {
+	const socket = "/var/run/docker.sock"
+	id := rand.Int64N(1<<60) + 1
+	project := "arx-s" + strconv.FormatInt(id, 10)
+	tag := project + ":test"
+	docker := func(args ...string) string {
+		t.Helper()
+		output, err := exec.Command("docker", append([]string{"--host", "unix://" + socket}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker %v: %v: %s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "app.git")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"main.go": `package main
+import ("os";"time";"os/signal";"syscall")
+func main(){
+ if os.Getenv("TOKEN")=="a$HOME=b" {os.WriteFile("/data/probe",[]byte("ok"),0600)}
+ done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);select{case <-done:case <-time.After(time.Hour):}
+}`,
+		"Dockerfile": "FROM scratch\nCOPY app /app\nENTRYPOINT [\"/app\"]\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	build := exec.Command("go", "build", "-o", "app", "main.go")
+	build.Dir = dir
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	docker("build", "-t", tag, dir)
+	defer docker("image", "rm", tag)
+	s := Spec{ID: id, Kind: "image", Source: tag, Env: "TOKEN=a$HOME=b", Volumes: "data:/data"}
+	up := func() {
+		t.Helper()
+		p, err := s.project()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// This private scratch image has no remote registry.
+		for id, c := range p.Services {
+			c.PullPolicy = "never"
+			p.Services[id] = c
+		}
+		if err := p.up(t.Context(), socket, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() {
+		if err := Down(t.Context(), socket, id); err != nil {
+			t.Error(err)
+		}
+		docker("volume", "rm", project+"_data")
+	}()
+	up()
+	if err := Down(t.Context(), socket, id); err != nil {
+		t.Fatal(err)
+	}
+	list := func() string { return docker("ps", "-aq", "--filter", "label=com.docker.compose.project="+project) }
+	if list() != "" {
+		t.Fatal("container still present")
+	}
+	s.Kind = "compose"
+	s.Source = "services:\n  app:\n    image: " + tag + "\n  worker:\n    image: " + tag
+	s.Env = ""
+	up()
+	if len(strings.Fields(list())) != 2 {
+		t.Fatal("missing containers")
+	}
+	app := docker("ps", "-q", "--filter", "label=com.docker.compose.project="+project, "--filter", "label=com.docker.compose.service=app")
+	dest := filepath.Join(t.TempDir(), "probe")
+	docker("cp", app+":/data/probe", dest)
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "ok" {
+		t.Fatal("data lost")
+	}
+
+	// Serve a known, harmless Git repository over loopback to BuildKit.
+	// Production accepts only validated GitHub or GitLab HTTPS URLs.
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(git, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git: %v: %s", err, out)
+		}
+	}
+	run("init", "-q")
+	run("add", "app", "Dockerfile")
+	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "local fixture")
+	server := httptest.NewServer(&cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root}})
+	defer server.Close()
+	p, err := (Spec{Kind: "git", Source: "https://github.com/test/app"}).project()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := p.Services["app"]
+	c.Build = server.URL + "/app.git"
+	p.Services["app"] = c
+	if err := p.up(t.Context(), socket, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY app /app\nLABEL revision=two\nENTRYPOINT [\"/app\"]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qam", "second revision")
+	if err := p.up(t.Context(), socket, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := docker("inspect", "--format", "{{.Config.Labels.revision}}", list()); got != "two" {
+		t.Error("stale Git revision")
+	}
+	if err := Down(t.Context(), socket, id); err != nil {
+		t.Fatal(err)
+	}
+	docker("image", "rm", project+"-app")
+}
