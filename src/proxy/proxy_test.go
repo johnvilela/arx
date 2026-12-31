@@ -3,8 +3,10 @@ package proxy
 import (
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -134,6 +136,37 @@ func TestRoutesWithoutAnIP(t *testing.T) {
 	// Traefik must not serve the domain after its removal.
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Errorf("files = %v, %v, want none", files, err)
+	}
+}
+
+// Traefik refuses a file with an empty part, such as "tls":{}, and then it
+// follows no change of any route file.
+func TestNoPartOfTheRoutesIsEmpty(t *testing.T) {
+	for _, tc := range []struct{ ip, domain, want string }{
+		{ip, "", "http tls"}, {ip, domain, "http tls"}, {"", domain, "http"},
+	} {
+		dir := t.TempDir()
+		if err := newDashboard(t, openDB(t), dir, tc.ip).SetDomain(t.Context(), tc.domain); err != nil {
+			t.Fatal(err)
+		}
+		content, err := os.ReadFile(filepath.Join(dir, "dashboard.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parts map[string]map[string]map[string]any
+		if err := json.Unmarshal(content, &parts); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(slices.Sorted(maps.Keys(parts)), " "); got != tc.want {
+			t.Errorf("IP %q, domain %q: the file has the parts %q, want %q", tc.ip, tc.domain, got, tc.want)
+		}
+		for name, part := range parts {
+			for inner, values := range part {
+				if len(values) == 0 {
+					t.Errorf("IP %q, domain %q: %s.%s is empty", tc.ip, tc.domain, name, inner)
+				}
+			}
+		}
 	}
 }
 

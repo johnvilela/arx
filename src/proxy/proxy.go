@@ -95,16 +95,23 @@ func (d *Dashboard) write(domain string) error {
 	// Traefik tries to get a missing certificate only when the file changes:
 	// new names make each file different.
 	id := rand.Text()
-	routers, tls := object{}, object{}
+	routers := object{}
+	file := object{"http": object{
+		"routers":     routers,
+		"middlewares": object{"hsts": object{"headers": object{"stsSeconds": 365 * 24 * 60 * 60}}},
+		"services":    object{"arx": object{"loadBalancer": object{"servers": []object{{"url": d.target}}}}},
+	}}
 	if d.IP != "" {
 		// Browsers send no name with an IP address, so its certificate is the
 		// default one.
 		routers["ip-"+id] = object{
 			"rule": "Host(`" + d.IP + "`)", "entryPoints": []string{"websecure"}, "service": "arx", "tls": object{},
 		}
-		tls["stores"] = object{"default": object{"defaultGeneratedCert": object{
+		// Only with an address: Traefik refuses an empty "tls", and then it
+		// follows no change of any file.
+		file["tls"] = object{"stores": object{"default": object{"defaultGeneratedCert": object{
 			"resolver": "ip", "domain": object{"main": d.IP},
-		}}}
+		}}}}
 	}
 	if domain != "" {
 		routers["domain-"+id] = object{
@@ -113,14 +120,7 @@ func (d *Dashboard) write(domain string) error {
 		}
 	}
 	// JSON is valid YAML. These types always have a JSON form.
-	content, _ := json.Marshal(object{
-		"http": object{
-			"routers":     routers,
-			"middlewares": object{"hsts": object{"headers": object{"stsSeconds": 365 * 24 * 60 * 60}}},
-			"services":    object{"arx": object{"loadBalancer": object{"servers": []object{{"url": d.target}}}}},
-		},
-		"tls": tls,
-	})
+	content, _ := json.Marshal(file)
 
 	// Traefik ignores the name .tmp. The umask can remove the permission of
 	// the group, so set it again.
