@@ -132,10 +132,12 @@
         {{else}}
         <p class="problem">GitHub did not confirm the address for the pushes: <strong>{{$.HookAddress}}</strong>.</p>
         {{end}}
+        {{with $.HookProblem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+        {{if and $.HookAddress (ne .Hook $.HookAddress)}}
         <form method="post" action="/github/hook">
-          {{with $.HookProblem}}<p class="problem" role="alert">{{.}}</p>{{end}}
           <button>Send the address to GitHub</button>
         </form>
+        {{end}}
         <button type="button" class="danger" popovertarget="disconnect">Disconnect</button>
         <div id="disconnect" class="panel" role="dialog" aria-labelledby="sure-disconnect" popover>
           <h2 id="sure-disconnect">Disconnect GitHub</h2>

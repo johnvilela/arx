@@ -695,9 +695,13 @@ func TestHomeShowsTheGitHubApp(t *testing.T) {
 	wantText(t, body, "<strong>arx-test</strong>", "<strong>octocat</strong>",
 		`<a href="https://github.com/apps/arx-test/installations/new">Choose the repositories on GitHub</a>`,
 		"GitHub sends each push to <strong>https://"+ip+"/hooks/github</strong>",
-		`<form method="post" action="/github/hook">`, `popovertarget="disconnect"`, `<form class="row" method="post" action="/github/disconnect">`)
+		`popovertarget="disconnect"`, `<form class="row" method="post" action="/github/disconnect">`)
 	if strings.Contains(body, `<a href="/github">`) || strings.Contains(body, "PRIVATE KEY") || strings.Contains(body, "the-hook-secret") || strings.Contains(body, `<p class="problem">`) {
 		t.Errorf("the home page with an App has the link to connect, a secret or a problem:\n%s", body)
+	}
+	// GitHub has the right address: a click would change nothing.
+	if strings.Contains(body, "/github/hook") {
+		t.Errorf("the home page asks to send an address that GitHub has:\n%s", body)
 	}
 	// A domain does not change the address for GitHub of a server with a
 	// public IP address.
@@ -750,7 +754,18 @@ func TestSendTheWebhookAddressToGitHubAgain(t *testing.T) {
 	if last, want := api.asked[len(api.asked)-1], `PATCH /app/hook/config {"content_type":"json","url":"https://`+ip+`/hooks/github"}`; last != want {
 		t.Errorf("arx asked GitHub %q, want %q", last, want)
 	}
-	wantText(t, b.get("/", s.cookie).Body.String(), "GitHub sends each push to <strong>https://"+ip+"/hooks/github</strong>")
+	body := b.get("/", s.cookie).Body.String()
+	wantText(t, body, "GitHub sends each push to <strong>https://"+ip+"/hooks/github</strong>")
+	if strings.Contains(body, "/github/hook") {
+		t.Errorf("the home page still asks to send the address that GitHub took:\n%s", body)
+	}
+	// An old page can still send the form: the answer tells the problem.
+	api.status = http.StatusInternalServerError
+	rec := b.post("/github/hook", "same-origin", s.cookie)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("the form of an old page: status = %d, want 502", rec.Code)
+	}
+	wantText(t, rec.Body.String(), `<p class="problem" role="alert">GitHub did not answer as arx expects. Try again in a minute.`)
 }
 
 // The address of arx for GitHub changes with the domain when the server has
@@ -768,7 +783,8 @@ func TestGitHubAppFollowsTheAddressOfArx(t *testing.T) {
 	b := s.browser()
 	b.connectApp(t, s.cookie)
 	setDomain("new.example.com")
-	wantText(t, b.get("/", s.cookie).Body.String(), `<p class="problem">GitHub sends each push to <strong>https://`+domain+`/hooks/github</strong>, but arx is at <strong>https://new.example.com/hooks/github</strong> now.`)
+	wantText(t, b.get("/", s.cookie).Body.String(), `<p class="problem">GitHub sends each push to <strong>https://`+domain+`/hooks/github</strong>, but arx is at <strong>https://new.example.com/hooks/github</strong> now.`,
+		`<form method="post" action="/github/hook">`)
 	if rec := b.post("/github/hook", "same-origin", s.cookie); rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d:\n%s", rec.Code, rec.Body)
 	}
@@ -781,12 +797,20 @@ func TestGitHubAppFollowsTheAddressOfArx(t *testing.T) {
 	// Without an HTTPS address, arx has nothing to send.
 	setDomain("")
 	asked := len(api.asked)
-	wantText(t, b.get("/", s.cookie).Body.String(), `<p class="problem">arx has no public HTTPS address: GitHub cannot tell arx about a push.`)
+	body := b.get("/", s.cookie).Body.String()
+	wantText(t, body, `<p class="problem">arx has no public HTTPS address: GitHub cannot tell arx about a push.`)
+	// A click would only give an error.
+	if strings.Contains(body, "/github/hook") {
+		t.Errorf("the home page asks to send an address that arx does not have:\n%s", body)
+	}
 	rec := b.post("/github/hook", "same-origin", s.cookie)
 	if rec.Code != http.StatusUnprocessableEntity || len(api.asked) != asked {
 		t.Errorf("status = %d, arx asked GitHub %v", rec.Code, api.asked[asked:])
 	}
 	wantText(t, rec.Body.String(), `<p class="problem" role="alert">arx has no public HTTPS address. Add a domain first.`)
+	if strings.Contains(rec.Body.String(), `action="/github/hook"`) {
+		t.Errorf("the answer asks to send an address that arx does not have:\n%s", rec.Body)
+	}
 	s.wantApp(t, stored, appKey(), "the-hook-secret")
 }
 
