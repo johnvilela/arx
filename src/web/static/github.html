@@ -22,6 +22,7 @@
         <p class="problem" role="alert">{{.Trouble}}</p>
         {{if .Again}}
         <p>GitHub keeps the new App for arx for one hour from the start of the connection. <a href="">Try again</a></p>
+        <p>Do not share the address of this page: for one hour, its code opens the key of the new App.</p>
         <p>If it fails again, delete the App on GitHub.</p>
         {{else}}
         {{with .Delete}}<p><a href="{{.}}">Open the App on GitHub</a></p>{{else}}<p>If GitHub made an App, delete it on GitHub: arx does not use it.</p>{{end}}

@@ -1164,7 +1164,8 @@ func TestGitHubAppConnectionWaitsAgainWhenGitHubGivesNoAnswer(t *testing.T) {
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("GitHub fails: status = %d, want 502", rec.Code)
 	}
-	wantText(t, rec.Body.String(), "GitHub did not answer as arx expects.", `<a href="">Try again</a>`)
+	// The address has the code, and GitHub gives the key for it for one hour.
+	wantText(t, rec.Body.String(), "GitHub did not answer as arx expects.", `<a href="">Try again</a>`, "Do not share the address of this page")
 	if strings.Contains(rec.Body.String(), "arx does not use it") {
 		t.Errorf("the page tells to delete an App that arx can still take:\n%s", rec.Body)
 	}
