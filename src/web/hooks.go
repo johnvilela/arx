@@ -40,7 +40,7 @@ func registerHooks(mux *http.ServeMux, db *sql.DB) {
 			Address, Secret string
 		}{servicePage: service}
 		if page.Secret, err = catalog.NewHook(r.Context(), db, id); err != nil {
-			changeFailed(w, r, err)
+			changeFailed(w, r, db, err)
 			return
 		}
 		// The address that the admin uses now. The proxy tells when it has HTTPS.
@@ -57,7 +57,7 @@ func registerHooks(mux *http.ServeMux, db *sql.DB) {
 			return
 		}
 		if err := catalog.RemoveHook(r.Context(), db, id); err != nil {
-			changeFailed(w, r, err)
+			changeFailed(w, r, db, err)
 			return
 		}
 		http.Redirect(w, r, "/services/"+strconv.FormatInt(id, 10), http.StatusSeeOther)

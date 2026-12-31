@@ -59,7 +59,7 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		}
 		job, err := jobs.Add(r.Context(), id, r.PostForm.Get("action"), "manual", "")
 		if err != nil {
-			changeFailed(w, r, err)
+			changeFailed(w, r, db, err)
 			return
 		}
 		http.Redirect(w, r, "/jobs/"+strconv.FormatInt(job, 10), http.StatusSeeOther)
@@ -101,7 +101,7 @@ func registerJobs(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		}
 		switch err := jobs.Cancel(r.Context(), id); {
 		case errors.Is(err, catalog.ErrInvalid):
-			changeFailed(w, r, err) // The runner cancels no start, stop or restart that runs.
+			changeFailed(w, r, db, err) // The runner cancels no start, stop or restart that runs.
 		case err != nil:
 			internalError(w, err)
 		default:

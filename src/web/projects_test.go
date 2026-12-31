@@ -155,7 +155,7 @@ func TestFailedChangeLogsTheReasonWithoutTheForm(t *testing.T) {
 	}
 	// A visitor that went away in the middle of a change is no problem of arx.
 	answer := httptest.NewRecorder()
-	changeFailed(answer, form("/services/1/jobs"), fmt.Errorf("the save: %w", context.Canceled))
+	changeFailed(answer, form("/services/1/jobs"), s.db, fmt.Errorf("the save: %w", context.Canceled))
 	if answer.Code != http.StatusInternalServerError || said.Len() != 0 {
 		t.Errorf("a visitor that went away = %d, want 500 and nothing in the log: %q", answer.Code, said)
 	}

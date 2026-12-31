@@ -649,6 +649,38 @@ func TestRefusalShowsTheWayBack(t *testing.T) {
 	}
 }
 
+// A second click on Delete, or a click on a page that stayed open: the
+// service is not there, and a way back to it would end at "not found".
+func TestRefusalShowsNoWayBackToAServiceThatIsNotThere(t *testing.T) {
+	s := shop(t)
+	const list = `<a href="/projects">Back to projects</a>`
+	clicks := func() map[string]*http.Request {
+		return map[string]*http.Request{
+			"a deletion":     form("/services/1/delete", "action", "delete-service", "id", "1"),
+			"a deployment":   form("/services/1/jobs", "action", "deploy"),
+			"a save":         form("/services/1", "action", "service", "id", "1", "project", "1", "name", "Web", "kind", "image", "source", "nginx"),
+			"a webhook less": form("/services/1/hook/remove"),
+		}
+	}
+	if code, place := s.redirect(clicks()["a deletion"]); code != http.StatusSeeOther || place != "/projects" {
+		t.Fatalf("delete = %d %s, want a redirect to /projects", code, place)
+	}
+	for name, req := range clicks() {
+		code, body := s.send(req)
+		if code != http.StatusUnprocessableEntity || !strings.Contains(body, "ervice not found") || !strings.Contains(body, list) || strings.Contains(body, "/services/") {
+			t.Errorf("%s = %d, want 422 with the way back to the list only:\n%s", name, code, body)
+		}
+	}
+	// arx cannot tell that the service is there: the list is the safe way.
+	if _, err := s.db.Exec("DROP TABLE services"); err != nil {
+		t.Fatal(err)
+	}
+	code, body := s.send(form("/services/1", "action", "service", "id", "2"))
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, list) || strings.Contains(body, "/services/") {
+		t.Errorf("without the table = %d, want 422 with the way back to the list only:\n%s", code, body)
+	}
+}
+
 func TestDeleteServiceWaitsForItsJobs(t *testing.T) {
 	s := shop(t)
 	fakeDocker(t, "echo ran")

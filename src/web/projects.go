@@ -35,7 +35,7 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 		defer changes.Unlock()
 		service, err := changeProject(w, r, db, jobs)
 		if err != nil {
-			changeFailed(w, r, err)
+			changeFailed(w, r, db, err)
 			return
 		}
 		// After the save of a service, its page has the next step. The other
@@ -61,7 +61,7 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 				return
 			}
 			if r.PostForm.Get("action") != action || r.PostForm.Get("id") != strconv.FormatInt(id, 10) {
-				changeFailed(w, r, catalog.ErrRefused)
+				changeFailed(w, r, db, catalog.ErrRefused)
 				return
 			}
 			change(w, r)
@@ -77,7 +77,7 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner) {
 // about one service or one job has its ID: the page then shows the way back
 // to it. The way never comes from a header or a field, which can name
 // another site.
-func changeFailed(w http.ResponseWriter, r *http.Request, err error) {
+func changeFailed(w http.ResponseWriter, r *http.Request, db *sql.DB, err error) {
 	code := http.StatusUnprocessableEntity
 	switch {
 	case errors.Is(err, catalog.ErrInvalid):
@@ -101,7 +101,9 @@ func changeFailed(w http.ResponseWriter, r *http.Request, err error) {
 	if strings.HasPrefix(r.URL.Path, "/jobs/") {
 		back.Job = id
 	} else {
-		back.Service = id
+		// Only to a service that is there: after its deletion, the way would
+		// end at "not found". Without an answer, the list is the safe way.
+		db.QueryRowContext(r.Context(), "SELECT id FROM services WHERE id=?", id).Scan(&back.Service)
 	}
 	pages.ExecuteTemplate(w, "project-error", back)
 }
