@@ -433,6 +433,24 @@ func TestWebhooksDoNotStartWhatTheAdminStopped(t *testing.T) {
 	stopped("a stopped service after a second stop that failed")
 	job("deploy", "Done")
 	runs("a service that the admin deployed again")
+	// A stop that failed, or that the admin canceled, did not stop the service.
+	job("stop", "Failed")
+	runs("a service after a stop that failed")
+	id, err := s.jobs.Add(t.Context(), 1, "stop", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped("a service with a new stop that waits")
+	if err := s.jobs.Cancel(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	runs("a service after a stop that the admin canceled")
+	// And a start of the admin that waits ends the stop: the admin wants the
+	// service to run.
+	job("stop", "Done")
+	stopped("a service after the last stop")
+	job("start", "Queued")
+	runs("a stopped service with a start that waits")
 }
 
 // Without the key file, arx cannot open the secret of a webhook. A caller
