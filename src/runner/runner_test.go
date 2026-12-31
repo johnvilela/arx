@@ -25,7 +25,7 @@ const secret = "never-show-this-value"
 var patience = 20 * time.Second
 
 // start returns a runner that does not run yet, and a service with a secret.
-func start(t *testing.T) (*Runner, int64) {
+func start(t testing.TB) (*Runner, int64) {
 	t.Helper()
 	folder := t.TempDir()
 	db, err := storage.Open(filepath.Join(folder, "arx.db"))
@@ -40,7 +40,7 @@ func start(t *testing.T) (*Runner, int64) {
 	return New(db, "/missing/docker.sock", filepath.Join(folder, "logs")), service(t, db, project, "Web")
 }
 
-func service(t *testing.T, db *sql.DB, project int64, name string) int64 {
+func service(t testing.TB, db *sql.DB, project int64, name string) int64 {
 	t.Helper()
 	id, err := catalog.SaveService(t.Context(), db, catalog.Service{
 		ProjectID: project, Name: name, Kind: "image", Source: "nginx", Env: "TOKEN=" + secret,
@@ -430,6 +430,58 @@ func TestRunRefusesAServiceOnThePortOfArx(t *testing.T) {
 				t.Errorf("state = %s after a job that %s", got, want)
 			}
 		})
+	}
+}
+
+// written tells each time that a follower gets output.
+type written chan struct{}
+
+func (w written) Write(p []byte) (int, error) {
+	w <- struct{}{}
+	return len(p), nil
+}
+
+// BenchmarkFollow measures what a follower does for one new line of output.
+// A build has thousands of lines.
+func BenchmarkFollow(b *testing.B) {
+	r, web := start(b)
+	ctx, cancel := context.WithCancel(b.Context())
+	defer cancel()
+	id, err := r.Add(ctx, web, "deploy", "manual", "")
+	if err != nil {
+		b.Fatal(err)
+	}
+	// The benchmark is the worker: it writes the output of the job.
+	if _, err := r.db.Exec("UPDATE jobs SET state='Running'"); err != nil {
+		b.Fatal(err)
+	}
+	path := r.path(Job{ID: id, ServiceID: web})
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		b.Fatal(err)
+	}
+	file, err := os.Create(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer file.Close()
+	got := make(written)
+	go r.Follow(ctx, id, got)
+	line := []byte("#12 [build 4/7] RUN go build -o /bin/app ./cmd/app && echo the build is done\n")
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := file.Write(line); err != nil {
+			b.Fatal(err)
+		}
+		r.tell()
+		<-got
+	}
+}
+
+// A wake-up of a follower makes no new buffer: 30 000 lines made 100 MB of
+// garbage for each follower.
+func TestFollowKeepsOneBuffer(t *testing.T) {
+	if got := testing.Benchmark(BenchmarkFollow).AllocedBytesPerOp(); got > 16<<10 {
+		t.Errorf("a follower allocates %d bytes for a new line, want less than half of a 32 KiB buffer", got)
 	}
 }
 

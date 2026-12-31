@@ -262,6 +262,8 @@ func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Write
 func (r *Runner) Follow(ctx context.Context, jobID int64, w io.Writer) (Job, error) {
 	var file *os.File
 	defer func() { file.Close() }()
+	// One buffer for all the wake-ups: a build has thousands of lines.
+	buffer := make([]byte, 32<<10)
 	// The end of ctx wakes the follower: the next read of the job then fails.
 	defer context.AfterFunc(ctx, r.tell)()
 	for {
@@ -277,7 +279,9 @@ func (r *Runner) Follow(ctx context.Context, jobID int64, w io.Writer) (Job, err
 			file, _ = os.Open(r.path(job)) // The file is there when the job starts.
 		}
 		if file != nil {
-			if _, err := io.Copy(w, file); err != nil {
+			// The plain reader hides the copy of the file itself, which makes
+			// its own buffer each time.
+			if _, err := io.CopyBuffer(w, struct{ io.Reader }{file}, buffer); err != nil {
 				return job, err
 			}
 		}
