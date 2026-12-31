@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -26,7 +27,7 @@ func sourceToken(ctx context.Context, db *sql.DB, source string) (token string, 
 	err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM settings WHERE name='github-app'), 0),
 		coalesce((SELECT value FROM settings WHERE name='github-slug'), '')`).Scan(&app, &slug)
 	if err == nil && app == 0 {
-		return "", nil
+		return "", errors.New("arx is not connected to a GitHub App. For a private repository, connect one on the home page of arx.")
 	}
 	if err == nil {
 		key, err = catalog.Secret(ctx, db, "github-key")

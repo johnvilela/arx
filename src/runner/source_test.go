@@ -224,12 +224,13 @@ func TestRunTellsWhyItHasNoToken(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "arx.db.key: no such file or directory\n"},
-		// Without an App, arx asks nothing and has nothing to tell.
+		// Without an App, arx asks nothing: the text of Docker alone does not
+		// lead the admin to the App.
 		"no App": {func(t *testing.T, r *Runner) {
 			if _, err := r.db.Exec("DELETE FROM settings; DELETE FROM secrets"); err != nil {
 				t.Fatal(err)
 			}
-		}, "no access\n\nexit status 1\n"},
+		}, "no access\n\nexit status 1\narx is not connected to a GitHub App. For a private repository, connect one on the home page of arx.\n"},
 	} {
 		r, web := start(t)
 		asked := connect(t, r)
@@ -253,6 +254,20 @@ func TestRunTellsWhyItHasNoToken(t *testing.T) {
 
 // A crash or a power cut in the middle of a build leaves the code of a
 // private repository on the disk: the next start removes it.
+// A public repository needs no App: a build that works tells nothing about
+// one.
+func TestRunBuildsAPublicRepositoryWithoutAnApp(t *testing.T) {
+	r, web := start(t)
+	git := tools(t, "")
+	source(t, r, web, "https://github.com/acme/shop")
+	stop := run(t, r)
+	output, got, job := deployed(t, r, web, git)
+	if job.State != "Done" || got != "" || strings.Contains(output, "GitHub App") {
+		t.Errorf("job = %+v, Git ran: %t, want a build by Docker without a word about an App:\n%s", job, got != "", output)
+	}
+	stop()
+}
+
 func TestRunRemovesTheCodeThatACrashLeft(t *testing.T) {
 	r, _ := start(t)
 	left := filepath.Join(r.dir, "source", "123", "main.go")
