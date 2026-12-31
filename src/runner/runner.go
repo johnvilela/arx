@@ -186,10 +186,10 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 	}
 	defer file.Close()
 	// Before every action, so that a new one cannot forget it: the address of
-	// arx can change after the save of the service.
+	// arx can change after the save of the service. A stop frees the port.
 	var ports string
 	err = r.db.QueryRowContext(ctx, "SELECT ports FROM services WHERE id=?", job.ServiceID).Scan(&ports)
-	if err == nil {
+	if err == nil && job.Action != "stop" {
 		err = r.CheckPort(ports)
 	}
 	if err == nil {

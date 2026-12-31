@@ -155,3 +155,22 @@ func TestControlFailsWhenTheDatabaseFails(t *testing.T) {
 		t.Errorf("job = %+v, want a failed job with the reason, and no Docker:\n%s", job, output)
 	}
 }
+
+// A container from before the check can hold the port: the admin stops it
+// here. Start and restart are refused like a deployment.
+func TestRunStopsAServiceOnThePortOfArx(t *testing.T) {
+	r, web := start(t)
+	if _, err := catalog.SaveService(t.Context(), r.db, catalog.Service{ID: web, ProjectID: 1, Name: "Web", Kind: "image", Source: "nginx", Ports: "9090:80"}); err != nil {
+		t.Fatal(err)
+	}
+	setState(t, r, web, "Deployed")
+	r.Port = 9090
+	docker(t, `echo "Docker ran"`)
+	run(t, r)
+	for action, want := range map[string]string{"stop": "Done", "start": "Failed", "restart": "Failed"} {
+		output, job := act(t, r, web, action)
+		if job.State != want || strings.Contains(output, "Docker ran") != (want == "Done") {
+			t.Errorf("%s: job = %+v, want a job that %s:\n%s", action, job, want, output)
+		}
+	}
+}
