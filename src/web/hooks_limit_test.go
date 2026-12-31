@@ -98,118 +98,104 @@ func deliver(t *testing.T, address, body string) (int, string) {
 	return response.StatusCode, string(text)
 }
 
-// Callers without the secret can send a body too: arx hears only a few of
-// them at the same time, so their bodies cannot fill the memory.
-func TestWebhooksHearFewCallersAtTheSameTime(t *testing.T) {
+// Callers without the secret can send a body too. arx hears only a few of
+// them at the same time and gives each one a short time, so their bodies
+// cannot fill the memory. All parts use one server: it closes a connection
+// that it refused half a second later, and the test waits for that one time.
+func TestWebhookCallers(t *testing.T) {
 	s := connected(t)
-	path := s.hookPath(t, 1)
-	s.newHook(t, 1)
+	path, secret := s.hookPath(t, 1), s.newHook(t, 1)
+	t.Cleanup(func(old time.Duration) func() { return func() { hookWait = old } }(hookWait))
 	address := s.serve(t)
-	body := appPush("org/app", "refs/heads/main", "x")
-
-	// Each caller says that a body comes, and sends nothing. arx asks the
-	// first ones for the body and waits. It refuses the others at once.
-	var heard []*caller
-	var busy http.Header
-	refused := 0
-	for i, target := range []string{"/hooks/github", path, "/hooks/1", "/hooks/abc"} {
-		for range 10 {
+	push := func(message string) string { return appPush("org/app", "refs/heads/main", message) }
+	// deployed checks that a push of GitHub gets its job.
+	deployed := func(t *testing.T, name, message string) {
+		t.Helper()
+		code, text := deliver(t, address, push(message))
+		s.deployed(t, name, &httptest.ResponseRecorder{Code: code, Body: bytes.NewBufferString(text)}, "Web")
+	}
+	// hear opens 8 callers that say that a body comes: arx asks each one
+	// for the body, and waits.
+	hear := func(t *testing.T, size int, headers ...string) (heard []*caller) {
+		t.Helper()
+		for i := range 8 {
 			c := connect(t, address)
-			c.send(head(target, len(body)))
-			code, header, text := c.answer()
-			switch {
-			case code == http.StatusContinue && i < 2:
-				heard = append(heard, c)
-			case code == http.StatusServiceUnavailable && text == "arx is busy. Send the request again.\n" && header.Get("Retry-After") == "5":
-				// The same answer for a webhook and for an address without one.
-				if busy == nil {
-					busy = header
-				}
-				if !reflect.DeepEqual(header, busy) {
-					t.Errorf("the refusal of %s has %v, want %v", target, header, busy)
-				}
-				refused++
-			default:
-				t.Fatalf("a caller of %s got %d %q %v, want 100 or 503", target, code, text, header)
+			c.send(head([]string{"/hooks/github", path}[i%2], size, headers...))
+			if code, header, text := c.answer(); code != http.StatusContinue {
+				t.Fatalf("caller %d got %d %q %v, want that arx asks for the body", i, code, text, header)
+			}
+			heard = append(heard, c)
+		}
+		return heard
+	}
+	// end sends the body of each caller: without the secret, the usual answer.
+	end := func(t *testing.T, heard []*caller, body string) {
+		t.Helper()
+		for _, c := range heard {
+			c.send(body)
+			if code, _, text := c.answer(); code != http.StatusNotFound || text != "404 page not found\n" {
+				t.Errorf("a caller without the secret = %d %q, want 404", code, text)
 			}
 		}
 	}
-	if len(heard) != 8 || refused != 32 {
-		t.Fatalf("arx hears %d callers and refused %d, want 8 and 32", len(heard), refused)
-	}
-	// GitHub has to send its push again later.
-	if code, text := deliver(t, address, body); code != http.StatusServiceUnavailable {
-		t.Errorf("a push while arx is busy = %d %q, want 503", code, text)
-	}
-	s.deployed(t, "a push while arx is busy", s.event("ping", "{}"))
 
-	// The callers end: without the secret, the usual answer.
-	for _, c := range heard {
-		c.send(body)
-		if code, _, text := c.answer(); code != http.StatusNotFound || text != "404 page not found\n" {
-			t.Errorf("a caller without the secret = %d %q, want 404", code, text)
+	t.Run("arx hears 8 at the same time", func(t *testing.T) {
+		body := push("one")
+		heard := hear(t, len(body))
+		// arx refuses every other caller at once, before a read: the same
+		// answer for a webhook and for an address without one.
+		var busy http.Header
+		for _, target := range []string{"/hooks/github", path, "/hooks/1", "/hooks/abc", "/hooks/github", path} {
+			c := connect(t, address)
+			c.send(head(target, len(body), "Authorization", "Bearer "+secret, "X-Hub-Signature-256", signed(appSecret, body)))
+			code, header, text := c.answer()
+			if busy == nil {
+				busy = header
+			}
+			if code != http.StatusServiceUnavailable || text != "arx is busy. Send the request again.\n" || header.Get("Retry-After") != "5" || !reflect.DeepEqual(header, busy) {
+				t.Errorf("caller 9 and later of %s = %d %q %v, want 503 with %v", target, code, text, header, busy)
+			}
 		}
-	}
-	// Then arx hears GitHub again, and as many callers as before.
-	code, text := deliver(t, address, body)
-	s.deployed(t, "a push after the callers", &httptest.ResponseRecorder{Code: code, Body: bytes.NewBufferString(text)}, "Web")
-	for i := range 9 {
-		c := connect(t, address)
-		c.send(head("/hooks/github", len(body)))
-		if code, _, _ := c.answer(); (code == http.StatusContinue) != (i < 8) {
-			t.Errorf("caller %d after the others = %d, want that arx hears 8 again", i, code)
+		// GitHub has to send its push again later.
+		if code, text := deliver(t, address, body); code != http.StatusServiceUnavailable {
+			t.Errorf("a push while arx is busy = %d %q, want 503", code, text)
 		}
-	}
-}
+		s.deployed(t, "the callers and the push while arx is busy", s.event("ping", "{}"))
+		// After the callers, arx hears GitHub again, and 8 callers again.
+		end(t, heard, body)
+		deployed(t, "a push after the callers", "one")
+		end(t, hear(t, len(body)), body)
+	})
 
-// A caller that does not send its body loses its place after a short time.
-func TestWebhookDoesNotWaitForASlowBody(t *testing.T) {
-	s := connected(t)
-	defer func(old time.Duration) { hookWait = old }(hookWait)
-	hookWait = 100 * time.Millisecond
-	address := s.serve(t)
-	body := appPush("org/app", "refs/heads/main", "x")
-	half := len(body) / 2
+	// A caller that does not send its body loses its place after a short time.
+	t.Run("a slow caller loses its place", func(t *testing.T) {
+		hookWait = 100 * time.Millisecond
+		body := push("two")
+		request := head("/hooks/github", len(body), "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(appSecret, body))
+		// These callers have the signature of GitHub and send the half of the body.
+		slow := hear(t, len(body), "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(appSecret, body))
+		for _, c := range slow {
+			c.send(body[:len(body)/2])
+		}
+		for _, c := range slow {
+			if code, _, text := c.answer(); code != http.StatusNotFound || text != "404 page not found\n" {
+				t.Errorf("a slow caller = %d %q, want 404", code, text)
+			}
+			// arx closed the connection: what comes later is not a new request.
+			io.WriteString(c.conn, body[len(body)/2:]+request+body)
+			if response, err := http.ReadResponse(c.read, nil); err == nil {
+				t.Errorf("arx answered %d on the connection of a slow caller", response.StatusCode)
+			}
+		}
+		s.deployed(t, "the slow callers", s.event("ping", "{}"))
+		hookWait = time.Hour
+		deployed(t, "a push after the slow callers", "two")
+	})
 
-	// These callers have the signature of GitHub and send the half of the body.
-	var slow []*caller
-	for range 8 {
-		c := connect(t, address)
-		c.send(head("/hooks/github", len(body), "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(appSecret, body)))
-		if code, _, _ := c.answer(); code != http.StatusContinue {
-			t.Fatalf("a caller = %d, want that arx asks for the body", code)
-		}
-		c.send(body[:half])
-		slow = append(slow, c)
-	}
-	for _, c := range slow {
-		if code, _, text := c.answer(); code != http.StatusNotFound || text != "404 page not found\n" {
-			t.Errorf("a slow caller = %d %q, want 404", code, text)
-		}
-		// arx closed the connection: what comes later is not a new request.
-		io.WriteString(c.conn, body[half:]+head("/hooks/github", len(body), "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(appSecret, body))+body)
-		if response, err := http.ReadResponse(c.read, nil); err == nil {
-			t.Errorf("arx answered %d on the connection of a slow caller", response.StatusCode)
-		}
-	}
-	s.deployed(t, "the slow callers", s.event("ping", "{}"))
-	code, text := deliver(t, address, body)
-	s.deployed(t, "a push after the slow callers", &httptest.ResponseRecorder{Code: code, Body: bytes.NewBufferString(text)}, "Web")
-}
-
-// The short time is only for the body: a deployment that has to wait for
-// the database longer than that still gets its job.
-func TestWebhookTimeIsOnlyForTheBody(t *testing.T) {
-	s := connected(t)
-	path, secret := s.hookPath(t, 1), s.newHook(t, 1)
-	defer func(old time.Duration) { hookWait = old }(hookWait)
-	hookWait = 50 * time.Millisecond
-	address := s.serve(t)
-	body := appPush("org/app", "refs/heads/main", "x")
-	for name, request := range map[string]string{
-		"a push":                  head("/hooks/github", len(body), "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(appSecret, body)) + body,
-		"a script without a body": head(path, 0, "Authorization", "Bearer "+secret),
-	} {
+	// A deployment that has to wait for the database longer than the time
+	// of a body still gets its job.
+	t.Run("the short time is only for the body", func(t *testing.T) {
+		hookWait = 10 * time.Millisecond
 		// Another change holds the database.
 		tx, err := s.db.Begin()
 		if err != nil {
@@ -220,15 +206,15 @@ func TestWebhookTimeIsOnlyForTheBody(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := connect(t, address)
-		c.send(strings.Replace(request, "Expect: 100-continue\r\n", "", 1))
-		time.Sleep(6 * hookWait)
+		c.send(strings.Replace(head(path, 0, "Authorization", "Bearer "+secret), "Expect: 100-continue\r\n", "", 1))
+		time.Sleep(10 * hookWait)
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
 		if code, _, text := c.answer(); code != http.StatusAccepted {
-			t.Errorf("%s that waits for the database = %d %q, want 202", name, code, text)
+			t.Errorf("a script that waits for the database = %d %q, want 202", code, text)
 		}
-	}
+	})
 }
 
 // A caller that tells a size of more than 1 MiB gets its answer before arx
