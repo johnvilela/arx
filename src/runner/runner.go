@@ -127,10 +127,14 @@ func (r *Runner) finish(ctx context.Context, job Job, state string) error {
 	jobs, listErr := Jobs(ctx, r.db, job.ServiceID)
 	if len(jobs) > keep {
 		// The newest job is the first: all jobs from this one on are older.
-		_, deleteErr := r.db.ExecContext(ctx, "DELETE FROM jobs WHERE service_id=? AND id<=?", job.ServiceID, jobs[keep].ID)
+		// A job that waits or runs is not history, and a visitor follows the
+		// job that just ended: they stay, also after many newer jobs.
+		_, deleteErr := r.db.ExecContext(ctx, "DELETE FROM jobs WHERE service_id=? AND id<=? AND id<>? AND state NOT IN ('Queued','Running')", job.ServiceID, jobs[keep].ID, job.ID)
 		err = errors.Join(err, deleteErr)
 		for _, old := range jobs[keep:] {
-			os.Remove(r.path(old)) // A job that did not start has no file.
+			if old.ID != job.ID && old.Ended() {
+				os.Remove(r.path(old)) // A job that did not start has no file.
+			}
 		}
 	}
 	return errors.Join(err, listErr)

@@ -681,7 +681,7 @@ func TestRunKeepsTheLastJobsOfEachService(t *testing.T) {
 	r, web := start(t)
 	ctx := t.Context()
 	docker(t, "echo ran")
-	run(t, r)
+	stop := run(t, r)
 	deploy := func(service int64) Job {
 		t.Helper()
 		id, err := r.Add(ctx, service, "deploy", "manual", "")
@@ -692,23 +692,111 @@ func TestRunKeepsTheLastJobsOfEachService(t *testing.T) {
 		return job
 	}
 	other := deploy(service(t, r.db, 1, "Api"))
+	// One job more than the history has.
 	var all []Job
-	for range 22 {
+	for range 21 {
 		all = append(all, deploy(web))
 	}
+	// A follower can have the end of a job before the worker removed the old
+	// one: the worker ends its work when it stops.
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
 	jobs, err := Jobs(ctx, r.db, web)
-	if err != nil || len(jobs) != 20 || jobs[0] != all[21] || jobs[19] != all[2] {
+	if err != nil || len(jobs) != 20 || jobs[0] != all[20] || jobs[19] != all[1] {
 		t.Fatalf("%d jobs, %v, want the last 20, the newest first", len(jobs), err)
 	}
 	for _, job := range all {
 		_, err := os.Stat(r.path(job))
-		if old := job.ID < all[2].ID; old != errors.Is(err, os.ErrNotExist) {
+		if old := job.ID < all[1].ID; old != errors.Is(err, os.ErrNotExist) {
 			t.Errorf("file of the job %d: %v", job.ID, err)
 		}
 	}
 	// The other service keeps its own history.
 	if output, job := follow(t, r, other.ID); job != other || output != "ran\n" {
 		t.Errorf("job = %+v, want %+v:\n%s", job, other, output)
+	}
+}
+
+// Many new jobs that were canceled do not push out a job that waits, or the
+// job that just ended: a visitor follows it.
+func TestRunKeepsTheJobsThatDidNotEndAndTheJobThatJustEnded(t *testing.T) {
+	r, web := start(t)
+	ctx := t.Context()
+	if err := catalog.SetState(ctx, r.db, web, "Deployed"); err != nil {
+		t.Fatal(err)
+	}
+	// Each file lets one Docker continue.
+	gate := filepath.Join(t.TempDir(), "gate")
+	docker(t, `echo started; until rm `+gate+` 2>/dev/null; do sleep 0.01; done; echo finished`)
+	stop := run(t, r)
+	add := func(action string) int64 {
+		t.Helper()
+		id, err := r.Add(ctx, web, action, "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// end lets the job that runs continue, and returns it when it ended.
+	end := func(result func() Job) Job {
+		t.Helper()
+		if err := os.WriteFile(gate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		job := result()
+		if job.State != "Done" {
+			t.Fatalf("job = %+v, want a done job", job)
+		}
+		return job
+	}
+	// history returns the IDs of the jobs of the service, the newest first.
+	history := func() (ids []int64) {
+		t.Helper()
+		jobs, err := Jobs(ctx, r.db, web)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, job := range jobs {
+			ids = append(ids, job.ID)
+		}
+		return ids
+	}
+	output, result := watch(t, r, add("deploy"))
+	wantLine(t, output, "started\n")
+	waits := add("stop")
+	var canceled []int64
+	for range 25 {
+		id := add("restart")
+		if err := r.Cancel(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		canceled = append(canceled, id)
+	}
+	first := end(result)
+	// The next job runs: the worker ended its work on the first one.
+	output, result = watch(t, r, waits)
+	wantLine(t, output, "started\n")
+	slices.Reverse(canceled)
+	if got, want := history(), append(slices.Clone(canceled[:20]), waits, first.ID); !slices.Equal(got, want) {
+		t.Fatalf("history = %v, want the last 20 jobs, the job that waited and the job that just ended: %v", got, want)
+	}
+	if text, job := follow(t, r, first.ID); job != first || text != "started\nfinished\n" {
+		t.Errorf("job = %+v, want %+v with its output:\n%s", job, first, text)
+	}
+	second := end(result)
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	// The job that ended before is old now.
+	if got, want := history(), append(slices.Clone(canceled[:20]), second.ID); !slices.Equal(got, want) {
+		t.Errorf("history = %v, want the last 20 jobs and the job that just ended: %v", got, want)
+	}
+	if _, err := os.Stat(r.path(first)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("file of the old job: %v", err)
+	}
+	if text, job := follow(t, r, second.ID); job != second || text != "started\nfinished\n" {
+		t.Errorf("job = %+v, want %+v with its output:\n%s", job, second, text)
 	}
 }
 
