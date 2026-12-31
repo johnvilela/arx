@@ -770,6 +770,17 @@ func TestRunCutsALongOutput(t *testing.T) {
 	}
 }
 
+// The limit is the largest output that the file keeps whole.
+func TestRunKeepsAnOutputOfExactlyTheLimit(t *testing.T) {
+	r, web := start(t)
+	docker(t, `head -c 4194304 /dev/zero | tr '\0' a`)
+	run(t, r)
+	output, job := act(t, r, web, "deploy")
+	if job.State != "Done" || output != strings.Repeat("a", 4<<20) {
+		t.Errorf("job = %+v, the output has %d bytes and ends with %q, want the 4 MiB of Docker and no more", job, len(output), output[max(0, len(output)-80):])
+	}
+}
+
 // The author of a repository controls the output of a build. After the cut
 // the file does not grow: more output must not make work for the followers.
 func TestOutputWakesTheFollowersOnlyWhenTheFileGrows(t *testing.T) {
