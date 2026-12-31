@@ -81,14 +81,33 @@ type gitHubPage struct {
 	Trouble             string // Why the connection did not end.
 	Delete              string // The address of an App that arx does not use.
 	App                 string // The name of the App that arx is connected to.
+	Gone                string // The name of the App that arx was connected to.
+	Open                string // Where this page works, when the admin uses another address.
 }
 
-// connectedApp returns a page with the name of the App that arx is connected
-// to, when there is one.
-func connectedApp(ctx context.Context, db *sql.DB) (page gitHubPage, err error) {
-	err = db.QueryRowContext(ctx, "SELECT coalesce((SELECT value FROM settings WHERE name = 'github-slug'), '')").Scan(&page.App)
-	return page, err
+// gitHubApp is what arx keeps of its App, without the secrets.
+type gitHubApp struct {
+	ID          int64
+	Slug, Owner string
+	Org         string // The organization that the admin chose as the owner, or empty.
+	Hook        string // The address that GitHub has for the pushes. Empty: GitHub did not confirm it.
 }
+
+// readApp returns nil when arx is not connected to an App.
+func readApp(ctx context.Context, db *sql.DB) (*gitHubApp, error) {
+	var app gitHubApp
+	err := db.QueryRowContext(ctx, `SELECT coalesce(max(CAST(value AS INTEGER)) FILTER (WHERE name = 'github-app'), 0),
+		coalesce(max(value) FILTER (WHERE name = 'github-slug'), ''), coalesce(max(value) FILTER (WHERE name = 'github-owner'), ''),
+		coalesce(max(value) FILTER (WHERE name = 'github-org'), ''), coalesce(max(value) FILTER (WHERE name = 'github-hook-url'), '')
+		FROM settings`).Scan(&app.ID, &app.Slug, &app.Owner, &app.Org, &app.Hook)
+	if err != nil || app.ID == 0 {
+		return nil, err
+	}
+	return &app, nil
+}
+
+// hookAddress returns where GitHub sends the pushes when arx is at host.
+func hookAddress(host string) string { return "https://" + host + "/hooks/github" }
 
 // appSettings returns the address of the settings of an App on GitHub. An
 // organization has them at another place.
@@ -99,20 +118,20 @@ func appSettings(owner, slug, org string) string {
 	return gitHub + "/settings/apps/" + slug
 }
 
-// forgetApp removes all that arx keeps of the App.
+// forgetApp removes all that arx keeps of the App. The secrets go first:
+// without them, arx refuses the pushes and gets no token.
 func forgetApp(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, "DELETE FROM settings WHERE name LIKE 'github-%'")
-	return errors.Join(err, catalog.SetSecret(ctx, db, "github-key", ""), catalog.SetSecret(ctx, db, "github-hook", ""))
+	err := errors.Join(catalog.SetSecret(ctx, db, "github-hook", ""), catalog.SetSecret(ctx, db, "github-key", ""))
+	if err == nil {
+		_, err = db.ExecContext(ctx, "DELETE FROM settings WHERE name LIKE 'github-%'")
+	}
+	return err
 }
 
-// setHookURL tells GitHub to send the pushes to host, and keeps the address.
-func setHookURL(ctx context.Context, db *sql.DB, app int64, key, host string) error {
-	address := "https://" + host + "/hooks/github"
-	err := github.SetHookURL(ctx, app, key, address)
-	if err == nil {
-		_, err = db.ExecContext(ctx, `INSERT INTO settings (name, value) VALUES ('github-hook-url', ?)
-			ON CONFLICT (name) DO UPDATE SET value = excluded.value`, address)
-	}
+// keepHookURL keeps the address that GitHub has for the pushes.
+func keepHookURL(ctx context.Context, db *sql.DB, address string) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO settings (name, value) VALUES ('github-hook-url', ?)
+		ON CONFLICT (name) DO UPDATE SET value = excluded.value`, address)
 	return err
 }
 
@@ -132,7 +151,7 @@ func publicHosts(ctx context.Context, dashboard *proxy.Dashboard) (hosts []strin
 }
 
 // registerGitHub adds the pages that connect arx to a GitHub App.
-func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy.Dashboard) {
+func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy.Dashboard, socket string) {
 	pending := new(connection)
 	// GitHub sends the browser back here from another site, so the browser
 	// does not send the session cookie. This page is public: it keeps nothing
@@ -155,31 +174,34 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 		org, ok := pending.end(token(r), r.FormValue("state"))
 		if !ok {
 			w.WriteHeader(http.StatusForbidden)
-			pages.ExecuteTemplate(w, "github.html", gitHubPage{Trouble: "This connection did not start in this session of your browser, or it is older than one hour."})
+			pages.ExecuteTemplate(w, "github.html", gitHubPage{Trouble: "arx did not start this connection in this session of your browser, or it is older than one hour."})
 			return
 		}
-		page, err := connectedApp(r.Context(), db)
+		// The admin can close the browser now: GitHub made the App, and it
+		// gives the key one time.
+		ctx := context.WithoutCancel(r.Context())
+		old, err := readApp(ctx, db)
 		if err != nil {
 			internalError(w, err)
 			return
 		}
-		if page.App != "" {
+		if old != nil {
 			// A second App would take the place of the first one.
 			w.WriteHeader(http.StatusConflict)
-			pages.ExecuteTemplate(w, "github.html", page)
+			pages.ExecuteTemplate(w, "github.html", gitHubPage{App: old.Slug})
 			return
 		}
-		app, err := github.Convert(r.Context(), code)
-		status := http.StatusBadGateway
+		app, err := github.Convert(ctx, code)
+		page, status := gitHubPage{}, http.StatusBadGateway
 		switch {
 		case errors.Is(err, github.ErrRefused):
 			status, page.Trouble = http.StatusUnprocessableEntity, "GitHub no longer accepts this code."
 		case err != nil:
 			log.Print(err) // A fixed text, without the code and the key: see github.Convert.
-			page.Trouble = "GitHub did not answer as arx expects. When GitHub has a new App, delete it there: arx does not use it."
+			page.Trouble = "GitHub did not answer as arx expects."
 		case app.HookSecret == "":
 			// arx could not tell a push of GitHub from a false one.
-			page.Trouble = "GitHub made the App without a webhook secret. Delete it on GitHub: arx does not use it."
+			page.Trouble = "GitHub made the App without a webhook secret. Delete the App on GitHub: arx does not use it."
 			page.Delete = appSettings(app.Owner, app.Slug, org)
 		}
 		if page.Trouble != "" {
@@ -187,8 +209,6 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			pages.ExecuteTemplate(w, "github.html", page)
 			return
 		}
-		// A closed browser must not stop the change in the middle.
-		ctx := context.WithoutCancel(r.Context())
 		err = catalog.SetSecret(ctx, db, "github-key", app.Key)
 		if err == nil {
 			err = catalog.SetSecret(ctx, db, "github-hook", app.HookSecret)
@@ -203,25 +223,91 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			return
 		}
 		// GitHub has the address of the manifest. arx sends it again: this also
-		// asks for the JSON form of the events, the one that arx reads.
+		// asks for the JSON form of the events, the one that arx reads. When it
+		// fails, the home page tells it.
 		if hosts, _ := publicHosts(ctx, dashboard); len(hosts) > 0 {
-			if err := setHookURL(ctx, db, app.ID, app.Key, hosts[0]); err != nil {
-				log.Print(err) // A fixed text: see github.SetHookURL.
+			address := hookAddress(hosts[0])
+			err := github.SetHookURL(ctx, app.ID, app.Key, address)
+			if err == nil {
+				err = keepHookURL(ctx, db, address)
+			}
+			if err != nil {
+				log.Print(err) // A fixed text of GitHub, or of the database.
 			}
 		}
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
-	private.HandleFunc("GET /github", func(w http.ResponseWriter, r *http.Request) {
-		page, err := connectedApp(r.Context(), db)
+	private.HandleFunc("POST /github/hook", func(w http.ResponseWriter, r *http.Request) {
+		app, err := readApp(r.Context(), db)
 		var hosts []string
-		if err == nil && page.App == "" {
+		var key string
+		if err == nil && app != nil {
+			hosts, err = publicHosts(r.Context(), dashboard)
+		}
+		if err == nil && len(hosts) > 0 {
+			key, err = catalog.Secret(r.Context(), db, "github-key")
+		}
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if app == nil {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		if len(hosts) == 0 {
+			showHome(db, dashboard, socket, w, r, http.StatusUnprocessableEntity, homeData{HookProblem: "arx has no public HTTPS address. Add a domain first."})
+			return
+		}
+		address := hookAddress(hosts[0])
+		if err := github.SetHookURL(r.Context(), app.ID, key, address); err != nil {
+			problem := "GitHub refused the key of the App. When the App is not on GitHub now, disconnect it here."
+			if !errors.Is(err, github.ErrRefused) {
+				log.Print(err) // A fixed text, without the key: see github.SetHookURL.
+				problem = "GitHub did not answer as arx expects. Try again in a minute."
+			}
+			showHome(db, dashboard, socket, w, r, http.StatusBadGateway, homeData{HookProblem: problem})
+			return
+		}
+		// GitHub has the address now: a closed browser must not lose it.
+		if err := keepHookURL(context.WithoutCancel(r.Context()), db, address); err != nil {
+			internalError(w, err)
+			return
+		}
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	})
+	private.HandleFunc("POST /github/disconnect", func(w http.ResponseWriter, r *http.Request) {
+		// A closed browser must not stop the change in the middle.
+		ctx := context.WithoutCancel(r.Context())
+		app, err := readApp(ctx, db)
+		if err == nil {
+			// Also when arx has only a part of an App.
+			err = forgetApp(ctx, db)
+		}
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if app == nil {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		pages.ExecuteTemplate(w, "github.html", gitHubPage{Gone: app.Slug, Delete: appSettings(app.Owner, app.Slug, app.Org)})
+	})
+	private.HandleFunc("GET /github", func(w http.ResponseWriter, r *http.Request) {
+		app, err := readApp(r.Context(), db)
+		var hosts []string
+		if err == nil && app == nil {
 			hosts, err = publicHosts(r.Context(), dashboard)
 		}
 		if err != nil {
 			internalError(w, err)
 			return
 		}
-		page.Org = r.FormValue("org")
+		page := gitHubPage{Org: r.FormValue("org")}
+		if app != nil {
+			page.App = app.Slug
+		}
 		status, place := http.StatusOK, "/settings/apps/new"
 		if organization.MatchString(page.Org) {
 			page.Owner, place = page.Org, "/organizations/"+page.Org+place
@@ -229,22 +315,19 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			status, page.Problem = http.StatusUnprocessableEntity, "This is not the name of an organization of GitHub."
 		}
 		// GitHub must reach arx with HTTPS, at an address of the settings: a
-		// request cannot choose where GitHub sends the key of the App.
-		if len(hosts) > 0 {
-			// GitHub sends each push to the first address. It sends the browser
-			// back to the address that the admin uses now, when it is one of
-			// arx: the session is there.
-			back := hosts[0]
-			if slices.Contains(hosts, r.Host) {
-				back = r.Host
-			}
+		// request cannot choose where GitHub sends the key of the App. GitHub
+		// sends each push to the first address. It sends the browser back to
+		// the address that the admin uses now: the session is only there.
+		if len(hosts) > 0 && !slices.Contains(hosts, r.Host) {
+			page.Open = "https://" + hosts[0] + "/github"
+		} else if len(hosts) > 0 {
 			// These types always have a JSON form.
 			manifest, _ := json.Marshal(map[string]any{
-				"name": strings.TrimRight(fmt.Sprintf("%.34s", "arx-"+hosts[0]), ".-"), "url": "https://" + hosts[0], "redirect_url": "https://" + back + "/github/callback", "public": false,
+				"name": strings.TrimRight(fmt.Sprintf("%.34s", "arx-"+hosts[0]), ".-"), "url": "https://" + hosts[0], "redirect_url": "https://" + r.Host + "/github/callback", "public": false,
 				// The App reads the code and hears each push: nothing more.
 				"default_permissions": map[string]string{"contents": "read", "metadata": "read"},
 				"default_events":      []string{"push"},
-				"hook_attributes":     map[string]any{"url": "https://" + hosts[0] + "/hooks/github", "active": true},
+				"hook_attributes":     map[string]any{"url": hookAddress(hosts[0]), "active": true},
 			})
 			page.Action, page.Manifest = gitHub+place+"?state="+pending.start(token(r), page.Owner), string(manifest)
 			// Only the page with this form sends something to GitHub.

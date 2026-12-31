@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"database/sql"
@@ -35,9 +36,11 @@ type homeData struct {
 	Here       bool // The visitor uses the domain now.
 	Ready      bool // HTTPS works for the domain.
 	Hint       string
-	GitHub     string // The login of the owner of the token, or empty.
+	App        *gitHubApp // Nil when arx is not connected to a GitHub App.
+	// Where GitHub must send the pushes, or empty when arx has no HTTPS address.
+	HookAddress string
 	// The form that was refused.
-	Input, Problem, TokenProblem string
+	Input, Problem, HookProblem string
 }
 
 // handleDomain changes, removes (empty) or tries again (the same) the domain.
@@ -102,9 +105,13 @@ func showHome(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.Resp
 		}
 	}
 	var err error
-	if page.GitHub, err = githubLogin(r.Context(), db); err != nil {
+	if page.App, err = readApp(r.Context(), db); err != nil {
 		internalError(w, err)
 		return
+	}
+	// The first address of arx: see publicHosts.
+	if host := cmp.Or(page.IP, page.Domain); host != "" {
+		page.HookAddress = hookAddress(host)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)

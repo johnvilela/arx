@@ -72,7 +72,6 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	if dashboard != nil {
 		private.HandleFunc("POST /domain", func(w http.ResponseWriter, r *http.Request) { handleDomain(db, dashboard, socket, w, r) })
 	}
-	private.HandleFunc("POST /github", func(w http.ResponseWriter, r *http.Request) { handleGitHub(db, dashboard, socket, w, r) })
 	private.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		if err := sessions.Logout(r.Context(), token(r)); err != nil {
 			internalError(w, err)
@@ -85,7 +84,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	// The routes for everybody. All others need a session.
 	mux := http.NewServeMux()
 	mux.Handle("/", requireSession(sessions, private))
-	registerGitHub(private, mux, db, dashboard)
+	registerGitHub(private, mux, db, dashboard, socket)
 	for _, name := range assets {
 		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			serveFile(w, r, name, r.FormValue("v") == version)

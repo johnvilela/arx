@@ -51,6 +51,9 @@ func browseAt(t *testing.T, s *site, script string, change func(http.ResponseWri
 			}
 			r.AddCookie(s.cookie)
 		}
+		if s.host != "" {
+			r.Host = s.host
+		}
 		rec := httptest.NewRecorder()
 		arx.ServeHTTP(rec, r)
 		body := rec.Body.String()
@@ -195,10 +198,10 @@ func TestProjectsPage(t *testing.T) {
 
 func TestGitHubPage(t *testing.T) {
 	s := newSite(t, ip)
-	s.proxy = nil
 	s.socket = dockerSocket(t)
-	// The longest login of GitHub.
-	if _, err := s.db.Exec("INSERT INTO settings (name, value) VALUES ('github', ?)", strings.Repeat("W", 39)); err != nil {
+	// The longest names of GitHub, and the longest text about the address.
+	if _, err := s.db.Exec(`INSERT INTO settings (name, value) VALUES ('github-app', '42'), ('github-slug', ?), ('github-owner', ?),
+		('github-hook-url', ?)`, strings.Repeat("W", 34), strings.Repeat("W", 39), "https://"+strings.Repeat("w", 60)+".example.com/hooks/github"); err != nil {
 		t.Fatal(err)
 	}
 	page := browse(t, s, `
@@ -213,7 +216,7 @@ func TestGitHubPage(t *testing.T) {
 			dialog.querySelector("[popovertargetaction=hide]").click();
 			document.title = [...open, dialog.checkVisibility(), ...fits].join();
 		});`, func(http.ResponseWriter) bool { return false })
-	wantText(t, page, "<title>false,true,false,true,true,true</title>", `action="/github"`)
+	wantText(t, page, "<title>false,true,false,true,true,true</title>", `action="/github/disconnect"`, `action="/github/hook"`, "but arx is at")
 }
 
 // widths gives true for each screen width where the page needs no horizontal
@@ -280,6 +283,7 @@ func TestLogsPageInABrowser(t *testing.T) {
 
 func TestGitHubAppPageInABrowser(t *testing.T) {
 	s := newSite(t, ip)
+	s.host = ip
 	page := browseAt(t, s, `addEventListener("load",()=>{document.title=`+widths+`.join();});`, func(http.ResponseWriter) bool { return false }, "/github")
 	wantText(t, page, "<title>true,true,true</title>", `name="manifest"`, "Create the App on GitHub")
 }
@@ -307,6 +311,7 @@ func TestGitHubAppPageConnectsFromAnotherSite(t *testing.T) {
 			io.WriteString(w, `addEventListener("load", () => document.querySelector("[name=manifest] + button").click());`)
 			return
 		}
+		r.Host = ip // The public address of arx, as the admin uses it.
 		rec := httptest.NewRecorder()
 		arx.ServeHTTP(rec, r)
 		body := rec.Body.String()

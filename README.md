@@ -78,9 +78,25 @@ The following settings apply to the only container or to `app` in a stack.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
 
+## Connect GitHub
+
+Arx uses a GitHub App of your own. GitHub makes it for you, and only its owner can install it. The App reads the code of the repositories that you choose, also the private ones, and GitHub tells arx about each push to them. The App asks for the permissions **Contents**: read-only and **Metadata**: read-only and for the event **Push**: it can change nothing.
+
+1. Open arx at its public HTTPS address: GitHub sends you back to the address where you start. On the home page, in the part **GitHub**, choose **Connect a GitHub App**.
+2. For the repositories of an organization, enter the name of the organization and choose **Use**: the App must belong to it. Leave it empty for the repositories of your own account.
+3. Choose **Create the App on GitHub**. GitHub shows the name of the App: confirm it there.
+4. GitHub sends you back to arx. Arx gets the key of the App and its webhook secret from GitHub, one time. It encrypts them in SQLite with the same key file as the variables, and never shows them.
+5. On the home page, choose **Choose the repositories on GitHub** and install the App on the repositories that arx can use.
+
+Arx takes an App only from a connection that you started in the same session of the browser, in the last hour, and one time. It refuses an App without a webhook secret. When a connection fails after step 3, delete the new App on GitHub: arx does not use it.
+
+The part **GitHub** shows the App, its owner and the address where GitHub sends each push. It is the public IP address of the server, or the domain when the server has no public IP address. When this address changes, or when GitHub did not confirm it, the page says so: choose **Send the address to GitHub**.
+
+**Disconnect** deletes the key and the webhook secret from arx. Deployments from private repositories and on push with the App stop. The App stays on GitHub and its key still works there: arx shows the link to delete it.
+
 ## Private repositories
 
-Arx builds a private repository of GitHub when the GitHub App of arx is installed on it. For each deployment, arx asks GitHub for a token that can only read this one repository and that ends after 1 hour. Arx gets the code with Git on the server, and Docker then builds it. Only Git has the token. It is not in the build: the Dockerfile of the repository cannot read it. It is not in the image, in the output of the job or in the list of the processes of the server.
+Arx builds a private repository of GitHub when the GitHub App of arx is installed on it (see [Connect GitHub](#connect-github)). For each deployment, arx asks GitHub for a token that can only read this one repository and that ends after 1 hour. Arx gets the code with Git on the server, and Docker then builds it. Only Git has the token. It is not in the build: the Dockerfile of the repository cannot read it. It is not in the image, in the output of the job or in the list of the processes of the server.
 
 During the build, the code is on the disk in a folder that only arx can read, next to the output of the jobs (default on the VPS is `/var/lib/arx/arx.db.logs/source`). Arx removes it at the end of the build, also when the build fails, and when arx starts after a crash.
 
@@ -102,7 +118,7 @@ A deployment builds the newest commit of the branch at the time it runs. The his
 
 ### GitHub App
 
-With the GitHub App, GitHub tells arx about each push to the repositories of the App, at `/hooks/github`. Arx deploys every Git service that builds this repository from github.com, when **Deploy on push** is on in its settings. A new service has it on. A service that is older than this setting has it off: turn it on in its settings.
+Connect the GitHub App first (see [Connect GitHub](#connect-github)) and install it on the repository. GitHub then tells arx about each push to the repositories of the App, at `/hooks/github`. Arx deploys every Git service that builds this repository from github.com, when **Deploy on push** is on in its settings. A new service has it on. A service that is older than this setting has it off: turn it on in its settings.
 
 Arx accepts these events only with the signature of GitHub (`X-Hub-Signature-256`), made with the webhook secret of the App. A token does not work here.
 
@@ -125,20 +141,6 @@ A caller can still learn that an address has a webhook: arx reads the body of a 
 Arx deploys one time for each delivery that GitHub signed, so somebody who saw a delivery cannot use it again. For this, arx remembers the last 256 deliveries that it accepted, until it starts again. The **Redeliver** button of GitHub does nothing for these deliveries: use the **Deploy** button of the service.
 
 Arx hears at most 8 webhook requests at the same time, and each one has 5 seconds to send its body. So requests without a secret cannot fill the memory of the server. While arx is busy, it answers 503: send the request again.
-
-## GitHub
-
-The home page has a part **GitHub** that connects arx to your account with a token.
-
-1. On GitHub, open **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens** and choose **Generate new token**.
-2. Select the repositories that arx can use. Give the repository permissions **Contents**: read-only and **Webhooks**: read and write. GitHub adds **Metadata**: read-only by itself.
-3. Paste the token in arx and choose **Connect**.
-
-Arx asks GitHub who owns the token and shows that login. A token that GitHub refuses is not saved. Arx encrypts the token in SQLite with the same key file as the variables, and never shows it again.
-
-With these permissions, the token can read the code of the selected repositories, and create, change and delete their webhooks. It cannot change the code, and it cannot use other repositories.
-
-**Disconnect** deletes the token from arx. The token works until you delete it on GitHub.
 
 ## Development
 

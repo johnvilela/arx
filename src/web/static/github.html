@@ -14,10 +14,16 @@
         <h2 id="app">Connect a GitHub App</h2>
         {{if .App}}
         <p>arx is connected to the GitHub App <strong>{{.App}}</strong>. To connect another App, disconnect this one on the <a href="/">home page</a> first.</p>
+        {{else if .Gone}}
+        <p>arx deleted its copy of the key of the App <strong>{{.Gone}}</strong>. The App is still on GitHub and its key still works there: delete the App on GitHub.</p>
+        <p><a href="{{.Delete}}">Open the App on GitHub</a></p>
+        <a href="/github">Connect another App</a>
         {{else if .Trouble}}
         <p class="problem" role="alert">{{.Trouble}}</p>
-        {{with .Delete}}<p><a href="{{.}}">Open the App on GitHub</a></p>{{end}}
+        {{with .Delete}}<p><a href="{{.}}">Open the App on GitHub</a></p>{{else}}<p>If GitHub made an App, delete it on GitHub: arx does not use it.</p>{{end}}
         <a href="/github">Start the connection again</a>
+        {{else if .Open}}
+        <p>GitHub sends you back to arx at the end, and your session must be there. Open this page at <a href="{{.Open}}">{{.Open}}</a></p>
         {{else if .Manifest}}
         <p>The App lets arx read the code of the repositories that you choose, also the private ones, and GitHub tells arx about each push to them. The App can change nothing.</p>
         <ol>

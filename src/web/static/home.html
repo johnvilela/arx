@@ -120,27 +120,34 @@
 
       <section class="panel" aria-labelledby="github">
         <h2 id="github">GitHub</h2>
-        {{if .GitHub}}
-        <p><span class="state good">Connected as {{.GitHub}}</span></p>
+        {{with .App}}
+        <p><span class="state good">Connected</span> to the App <strong>{{.Slug}}</strong> of <strong>{{.Owner}}</strong></p>
+        <p>The App reads only the repositories that you choose. <a href="https://github.com/apps/{{.Slug}}/installations/new">Choose the repositories on GitHub</a></p>
+        {{if not $.HookAddress}}
+        <p class="problem">arx has no public HTTPS address: GitHub cannot tell arx about a push.</p>
+        {{else if eq .Hook $.HookAddress}}
+        <p>GitHub sends each push to <strong>{{.Hook}}</strong>.</p>
+        {{else if .Hook}}
+        <p class="problem">GitHub sends each push to <strong>{{.Hook}}</strong>, but arx is at <strong>{{$.HookAddress}}</strong> now.</p>
+        {{else}}
+        <p class="problem">GitHub did not confirm the address for the pushes: <strong>{{$.HookAddress}}</strong>.</p>
+        {{end}}
+        <form method="post" action="/github/hook">
+          {{with $.HookProblem}}<p class="problem" role="alert">{{.}}</p>{{end}}
+          <button>Send the address to GitHub</button>
+        </form>
         <button type="button" class="danger" popovertarget="disconnect">Disconnect</button>
         <div id="disconnect" class="panel" role="dialog" aria-labelledby="sure-disconnect" popover>
           <h2 id="sure-disconnect">Disconnect GitHub</h2>
-          <p>arx will delete its copy of the token of <strong>{{.GitHub}}</strong>. The token works until you delete it on GitHub.</p>
-          <form class="row" method="post" action="/github">
-            <button class="danger" name="token" value="">Disconnect</button>
+          <p>arx will delete its copy of the key of the App <strong>{{.Slug}}</strong>. The deployments on push and from private repositories stop. The App stays on GitHub until you delete it there.</p>
+          <form class="row" method="post" action="/github/disconnect">
+            <button class="danger">Disconnect</button>
             <button type="button" popovertarget="disconnect" popovertargetaction="hide" autofocus>Cancel</button>
           </form>
         </div>
         {{else}}
-        <form method="post" action="/github">
-          <label for="token">Connect with a token</label>
-          <p id="token-help">Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained token</a> for your repositories, with the repository permissions <strong>Contents</strong>: read-only and <strong>Webhooks</strong>: read and write.</p>
-          {{with .TokenProblem}}<p id="token-problem" class="problem" role="alert">{{.}}</p>{{end}}
-          <div class="row">
-            <input id="token" name="token" type="password" placeholder="github_pat_..." required maxlength="255" autocomplete="off" autocapitalize="none" spellcheck="false" {{if .TokenProblem}}aria-invalid="true" aria-describedby="token-problem token-help"{{else}}aria-describedby="token-help"{{end}}>
-            <button class="primary">Connect</button>
-          </div>
-        </form>
+        <p>A GitHub App lets arx deploy private repositories, and deploy a service on each push.</p>
+        <a href="/github">Connect a GitHub App</a>
         {{end}}
       </section>
     </main>

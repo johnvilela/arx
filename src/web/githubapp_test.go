@@ -1,6 +1,8 @@
 package web
 
 import (
+	"cmp"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -50,6 +52,7 @@ func manifest(t *testing.T, body string) (action, state string, fields map[strin
 func TestGitHubAppPageSendsAManifestToGitHub(t *testing.T) {
 	s := newSite(t, ip)
 	req := httptest.NewRequest("GET", "/github", nil)
+	req.Host = ip
 	req.AddCookie(s.cookie)
 	rec := httptest.NewRecorder()
 	NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
@@ -90,38 +93,45 @@ func (s *site) gitHubPage(host, query string) (int, string) {
 // request must not choose them. They come from the settings of arx.
 func TestGitHubAppAddressesComeFromTheSettings(t *testing.T) {
 	s := newSite(t, ip)
-	for _, host := range []string{"evil.example", "evil.example:443", ip + ".evil.example", ""} {
-		_, body := s.gitHubPage(host, "")
-		if _, _, fields := manifest(t, body); fields["redirect_url"] != "https://"+ip+"/github/callback" || fields["url"] != "https://"+ip ||
-			fields["hook_attributes"].(map[string]any)["url"] != "https://"+ip+"/hooks/github" || strings.Contains(body, "evil") {
-			t.Errorf("host %q changed the manifest: %v", host, fields)
-		}
-	}
-	// The browser comes back to the address that the admin uses, when it is
-	// one of arx: the session is there. The address for the pushes is always
-	// the IP address, because it does not change with the domain.
 	if err := s.proxy.SetDomain(t.Context(), domain); err != nil {
 		t.Fatal(err)
 	}
-	_, body := s.gitHubPage(domain, "")
-	if _, _, fields := manifest(t, body); fields["redirect_url"] != "https://"+domain+"/github/callback" || fields["hook_attributes"].(map[string]any)["url"] != "https://"+ip+"/hooks/github" {
-		t.Errorf("with the domain: %v", fields)
+	// The browser comes back to the address that the admin uses: the session
+	// is there. The address for the pushes is always the IP address, because
+	// it does not change with the domain.
+	for _, host := range []string{ip, domain} {
+		_, body := s.gitHubPage(host, "")
+		if _, _, fields := manifest(t, body); fields["redirect_url"] != "https://"+host+"/github/callback" || fields["url"] != "https://"+ip ||
+			fields["hook_attributes"].(map[string]any)["url"] != "https://"+ip+"/hooks/github" {
+			t.Errorf("host %q: %v", host, fields)
+		}
 	}
-	_, body = s.gitHubPage("evil.example", "")
-	if _, _, fields := manifest(t, body); fields["redirect_url"] != "https://"+ip+"/github/callback" {
-		t.Errorf("another host with a domain: %v", fields)
+	// With another name, GitHub would send the browser to a place without
+	// the session, or to a place that is not arx: the page sends nothing.
+	for _, host := range []string{"evil.example", "evil.example:443", ip + ".evil.example", ip + ":8443", "127.0.0.1:8080", "localhost", ""} {
+		req := httptest.NewRequest("GET", "/github", nil)
+		req.Host = host
+		req.AddCookie(s.cookie)
+		rec := httptest.NewRecorder()
+		NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Security-Policy") != strictPolicy || strings.Contains(body, "manifest") || strings.Contains(body, "evil") || strings.Contains(body, "8080") {
+			t.Errorf("host %q: status = %d, the page has a form for GitHub or the name of the request:\n%s", host, rec.Code, body)
+		}
+		wantText(t, body, `Open this page at <a href="https://`+ip+`/github">https://`+ip+`/github</a>`)
 	}
 
 	// Without a public IP address, the domain is the address. The name of an
 	// App has 34 characters at most: here the cut is before a dot.
 	s = newSite(t, "")
-	if err := s.proxy.SetDomain(t.Context(), "a-very-long-name-for-a-server.example.com"); err != nil {
+	long := "a-very-long-name-for-a-server.example.com"
+	if err := s.proxy.SetDomain(t.Context(), long); err != nil {
 		t.Fatal(err)
 	}
-	_, body = s.gitHubPage("evil.example", "")
+	_, body := s.gitHubPage(long, "")
 	_, _, fields := manifest(t, body)
-	if fields["redirect_url"] != "https://a-very-long-name-for-a-server.example.com/github/callback" || fields["name"] != "arx-a-very-long-name-for-a-server" ||
-		fields["hook_attributes"].(map[string]any)["url"] != "https://a-very-long-name-for-a-server.example.com/hooks/github" {
+	if fields["redirect_url"] != "https://"+long+"/github/callback" || fields["name"] != "arx-a-very-long-name-for-a-server" ||
+		fields["hook_attributes"].(map[string]any)["url"] != "https://"+long+"/hooks/github" {
 		t.Errorf("with only a domain: %v", fields)
 	}
 }
@@ -222,13 +232,26 @@ func fakeAPI(t *testing.T) *gitHubAPI {
 // that the admin started. get sends a request with the cookies that a
 // browser would send.
 type browser struct {
-	arx http.Handler
+	arx  http.Handler
+	site *site
 }
 
-func (s *site) browser() browser { return browser{NewServer(s.db, s.proxy, s.socket, s.jobs).Handler} }
+func (s *site) browser() browser {
+	return browser{NewServer(s.db, s.proxy, s.socket, s.jobs).Handler, s}
+}
+
+// host returns the name that the admin uses for arx: its first public one.
+func (b browser) host() string {
+	if b.site.proxy == nil {
+		return "example.com"
+	}
+	domain, _ := b.site.proxy.Domain(context.Background())
+	return cmp.Or(b.site.proxy.IP, domain, "example.com")
+}
 
 func (b browser) get(target string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("GET", target, nil)
+	req.Host = b.host()
 	for _, cookie := range cookies {
 		req.AddCookie(cookie)
 	}
@@ -374,9 +397,9 @@ func TestGitHubAppConnectionNeedsItsState(t *testing.T) {
 		t.Fatalf("connect after the refusals = %d:\n%s", rec.Code, rec.Body)
 	}
 	asked := len(api.asked)
-	for _, code := range []string{"good-code", "another-code"} {
-		if rec := b.get("/github/connect?code="+code+"&state="+state, s.cookie); rec.Code != http.StatusForbidden || len(api.asked) != asked {
-			t.Errorf("second use with %s: status = %d, arx asked GitHub %v", code, rec.Code, api.asked[asked:])
+	for _, query := range []string{"code=good-code&state=" + state, "code=another-code&state=" + state, "code=another-code&state=", "code=another-code"} {
+		if rec := b.get("/github/connect?"+query, s.cookie); rec.Code != http.StatusForbidden || len(api.asked) != asked {
+			t.Errorf("second use with %s: status = %d, arx asked GitHub %v", query, rec.Code, api.asked[asked:])
 		}
 		s.wantApp(t, storedApp, appKey(), "the-hook-secret")
 	}
@@ -394,7 +417,7 @@ func TestGitHubAppConnectionEnds(t *testing.T) {
 		t.Errorf("old connection: status = %d, arx asked GitHub %v", rec.Code, api.asked)
 	}
 	s.wantApp(t, "", "", "")
-	wantText(t, b.get("/github/connect?code=good-code&state="+state, s.cookie).Body.String(), "older than one hour", `<a href="/github">Start the connection again</a>`)
+	wantText(t, b.get("/github/connect?code=good-code&state="+state, s.cookie).Body.String(), "older than one hour", "If GitHub made an App, delete it on GitHub: arx does not use it.", `<a href="/github">Start the connection again</a>`)
 }
 
 // The public page puts the code and the state in an address of arx: it
@@ -455,10 +478,13 @@ func TestGitHubAppThatArxCannotUse(t *testing.T) {
 			t.Errorf("%s: status = %d, want %d", name, rec.Code, tc.status)
 		}
 		wantText(t, rec.Body.String(), tc.text, `<a href="/github">Start the connection again</a>`)
-		// The admin deletes the App that arx does not use.
-		if link := `<a href="https://github.com/settings/apps/arx-test">`; strings.Contains(rec.Body.String(), link) != (name == "no webhook secret") {
-			t.Errorf("%s: the link to the App is there or not, against the rule:\n%s", name, rec.Body)
+		// The admin deletes the App that arx does not use: arx gives the link
+		// when it knows the App.
+		hint := "If GitHub made an App, delete it on GitHub: arx does not use it."
+		if name == "no webhook secret" {
+			hint = `<a href="https://github.com/settings/apps/arx-test">`
 		}
+		wantText(t, rec.Body.String(), hint)
 		s.wantApp(t, "", "", "")
 		if len(api.asked) != 1 || strings.Contains(rec.Body.String()+logged.String(), "PRIVATE KEY") || strings.Contains(rec.Body.String()+logged.String(), "the-hook-secret") {
 			t.Errorf("%s: arx asked GitHub %v, or a secret is in the page or the log:\n%s", name, api.asked, logged)
@@ -633,4 +659,268 @@ func TestConnectAGitHubAppOfAnOrganization(t *testing.T) {
 	_, state, _ = manifest(t, b.get("/github?org=acme-corp", s.cookie).Body.String())
 	wantText(t, b.get("/github/connect?code=good-code&state="+state, s.cookie).Body.String(), `<a href="https://github.com/organizations/Acme-Corp/settings/apps/arx-test">`)
 	s.wantApp(t, "", "", "")
+}
+
+func TestHomeShowsTheGitHubApp(t *testing.T) {
+	api := fakeAPI(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	body := b.get("/", s.cookie).Body.String()
+	wantText(t, body, `<a href="/github">Connect a GitHub App</a>`)
+	for _, text := range []string{"token", `action="/github`, "Disconnect"} {
+		if strings.Contains(body, text) {
+			t.Errorf("the home page without an App has %q", text)
+		}
+	}
+
+	b.connectApp(t, s.cookie)
+	asked := len(api.asked)
+	body = b.get("/", s.cookie).Body.String()
+	wantText(t, body, "<strong>arx-test</strong>", "<strong>octocat</strong>",
+		`<a href="https://github.com/apps/arx-test/installations/new">Choose the repositories on GitHub</a>`,
+		"GitHub sends each push to <strong>https://"+ip+"/hooks/github</strong>",
+		`<form method="post" action="/github/hook">`, `popovertarget="disconnect"`, `<form class="row" method="post" action="/github/disconnect">`)
+	if strings.Contains(body, `<a href="/github">`) || strings.Contains(body, "PRIVATE KEY") || strings.Contains(body, "the-hook-secret") || strings.Contains(body, `<p class="problem">`) {
+		t.Errorf("the home page with an App has the link to connect, a secret or a problem:\n%s", body)
+	}
+	// A domain does not change the address for GitHub of a server with a
+	// public IP address.
+	if err := s.proxy.SetDomain(t.Context(), domain); err != nil {
+		t.Fatal(err)
+	}
+	if body = b.get("/", s.cookie).Body.String(); !strings.Contains(body, "GitHub sends each push to <strong>https://"+ip+"/hooks/github</strong>.") || strings.Contains(body, `<p class="problem">GitHub`) {
+		t.Errorf("with a domain, the home page has a problem with the address:\n%s", body)
+	}
+	// The page is fast and works without GitHub.
+	if len(api.asked) != asked {
+		t.Errorf("the home page asked GitHub %v", api.asked[asked:])
+	}
+}
+
+// noHook is the stored App when GitHub did not confirm the address.
+const noHook = "github-app=42 github-org= github-owner=octocat github-slug=arx-test"
+
+func TestSendTheWebhookAddressToGitHubAgain(t *testing.T) {
+	api := fakeAPI(t)
+	api.status = http.StatusInternalServerError
+	logged := capture(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	b.connectApp(t, s.cookie)
+	// GitHub did not take the address during the connection.
+	wantText(t, b.get("/", s.cookie).Body.String(), `<p class="problem">GitHub did not confirm the address for the pushes: <strong>https://`+ip+`/hooks/github</strong>`, `<form method="post" action="/github/hook">`)
+
+	for status, text := range map[int]string{
+		http.StatusInternalServerError: "GitHub did not answer as arx expects. Try again in a minute.",
+		http.StatusUnauthorized:        "GitHub refused the key of the App.",
+	} {
+		api.status = status
+		rec := b.post("/github/hook", "same-origin", s.cookie)
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("GitHub answers %d: status = %d, want 502", status, rec.Code)
+		}
+		wantText(t, rec.Body.String(), `<p class="problem" role="alert">`+text, "Docker Engine")
+		s.wantApp(t, noHook, appKey(), "the-hook-secret")
+	}
+	if strings.Contains(logged.String(), "PRIVATE KEY") {
+		t.Errorf("the key is in the log:\n%s", logged)
+	}
+
+	api.status = http.StatusOK
+	if rec := b.post("/github/hook", "same-origin", s.cookie); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Errorf("status = %d to %q:\n%s", rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+	if last, want := api.asked[len(api.asked)-1], `PATCH /app/hook/config {"content_type":"json","url":"https://`+ip+`/hooks/github"}`; last != want {
+		t.Errorf("arx asked GitHub %q, want %q", last, want)
+	}
+	wantText(t, b.get("/", s.cookie).Body.String(), "GitHub sends each push to <strong>https://"+ip+"/hooks/github</strong>")
+}
+
+// The address of arx for GitHub changes with the domain when the server has
+// no public IP address: the page tells it, and the button sends the new one.
+func TestGitHubAppFollowsTheAddressOfArx(t *testing.T) {
+	api := fakeAPI(t)
+	s := newSite(t, "")
+	setDomain := func(name string) {
+		t.Helper()
+		if err := s.proxy.SetDomain(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDomain(domain)
+	b := s.browser()
+	b.connectApp(t, s.cookie)
+	setDomain("new.example.com")
+	wantText(t, b.get("/", s.cookie).Body.String(), `<p class="problem">GitHub sends each push to <strong>https://`+domain+`/hooks/github</strong>, but arx is at <strong>https://new.example.com/hooks/github</strong> now.`)
+	if rec := b.post("/github/hook", "same-origin", s.cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d:\n%s", rec.Code, rec.Body)
+	}
+	if last, want := api.asked[len(api.asked)-1], `PATCH /app/hook/config {"content_type":"json","url":"https://new.example.com/hooks/github"}`; last != want {
+		t.Errorf("arx asked GitHub %q, want %q", last, want)
+	}
+	stored := "github-app=42 github-hook-url=https://new.example.com/hooks/github github-org= github-owner=octocat github-slug=arx-test"
+	s.wantApp(t, stored, appKey(), "the-hook-secret")
+
+	// Without an HTTPS address, arx has nothing to send.
+	setDomain("")
+	asked := len(api.asked)
+	wantText(t, b.get("/", s.cookie).Body.String(), `<p class="problem">arx has no public HTTPS address: GitHub cannot tell arx about a push.`)
+	rec := b.post("/github/hook", "same-origin", s.cookie)
+	if rec.Code != http.StatusUnprocessableEntity || len(api.asked) != asked {
+		t.Errorf("status = %d, arx asked GitHub %v", rec.Code, api.asked[asked:])
+	}
+	wantText(t, rec.Body.String(), `<p class="problem" role="alert">arx has no public HTTPS address. Add a domain first.`)
+	s.wantApp(t, stored, appKey(), "the-hook-secret")
+}
+
+func TestDisconnectTheGitHubApp(t *testing.T) {
+	for owner, link := range map[string]string{
+		"":          `<a href="https://github.com/settings/apps/arx-test">`,
+		"Acme-Corp": `<a href="https://github.com/organizations/Acme-Corp/settings/apps/arx-test">`,
+	} {
+		api := fakeAPI(t)
+		s := newSite(t, ip)
+		b := s.browser()
+		query := ""
+		if owner != "" {
+			api.app["owner"], query = map[string]string{"login": owner}, "?org="+owner
+		}
+		_, state, _ := manifest(t, b.get("/github"+query, s.cookie).Body.String())
+		if rec := b.get("/github/connect?code=good-code&state="+state, s.cookie); rec.Code != http.StatusSeeOther {
+			t.Fatalf("connect = %d:\n%s", rec.Code, rec.Body)
+		}
+		asked := len(api.asked)
+		rec := b.post("/github/disconnect", "same-origin", s.cookie)
+		if rec.Code != http.StatusOK || len(api.asked) != asked {
+			t.Errorf("owner %q: status = %d, arx asked GitHub %v", owner, rec.Code, api.asked[asked:])
+		}
+		// The key works on GitHub until the admin deletes the App there.
+		wantText(t, rec.Body.String(), "arx deleted its copy of the key of the App <strong>arx-test</strong>", "delete the App on GitHub", link, `<a href="/github">`)
+		s.wantApp(t, "", "", "")
+		body := b.get("/", s.cookie).Body.String()
+		wantText(t, body, `<a href="/github">Connect a GitHub App</a>`)
+		if strings.Contains(body, "arx-test") {
+			t.Errorf("the home page shows the old App:\n%s", body)
+		}
+		// A second time changes nothing.
+		if rec := b.post("/github/disconnect", "same-origin", s.cookie); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+			t.Errorf("owner %q: a second time = %d to %q", owner, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
+// Another site cannot change the App of arx, and an address in a link or in
+// the history of the browser changes nothing.
+func TestGitHubAppFormsAreProtected(t *testing.T) {
+	api := fakeAPI(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	// Nothing to do without an App.
+	for _, target := range []string{"/github/hook", "/github/disconnect"} {
+		if rec := b.post(target, "same-origin", s.cookie); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || len(api.asked) != 0 {
+			t.Errorf("POST %s without an App = %d, arx asked GitHub %v", target, rec.Code, api.asked)
+		}
+	}
+	b.connectApp(t, s.cookie)
+	asked := len(api.asked)
+	for _, target := range []string{"/github/hook", "/github/disconnect"} {
+		if rec := b.post(target, "cross-site", s.cookie); rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s from another site = %d, want 403", target, rec.Code)
+		}
+		if rec := b.post(target, "same-origin"); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Errorf("POST %s without a session = %d, want a redirect to /login", target, rec.Code)
+		}
+		if rec := b.get(target, s.cookie); rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("GET %s = %d, want 405", target, rec.Code)
+		}
+	}
+	// The old address of the token is gone.
+	if rec := b.post("/github", "same-origin", s.cookie); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /github = %d, want 405", rec.Code)
+	}
+	if len(api.asked) != asked {
+		t.Errorf("arx asked GitHub %v", api.asked[asked:])
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+}
+
+// The admin closes the browser on the way back from GitHub, or during the
+// disconnection: arx ends what it started. GitHub made the App already.
+func TestGitHubAppChangeFinishesWithoutTheBrowser(t *testing.T) {
+	fakeAPI(t)
+	s := newSite(t, ip)
+	// Without the check of the session: a closed browser ends that too.
+	arx := http.NewServeMux()
+	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket)
+	state := browser{arx, s}.start(t, s.cookie)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	send := func(method, target string) {
+		req := httptest.NewRequest(method, target, nil).WithContext(gone)
+		req.AddCookie(s.cookie)
+		arx.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	send("GET", "/github/connect?code=good-code&state="+state)
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+	send("POST", "/github/disconnect")
+	s.wantApp(t, "", "", "")
+}
+
+func TestGitHubAppFormsHideTheirErrors(t *testing.T) {
+	api := fakeAPI(t)
+	capture(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	b.connectApp(t, s.cookie)
+	asked := len(api.asked)
+	hidden := func(name string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Code != http.StatusInternalServerError || rec.Body.String() != "internal error\n" {
+			t.Errorf("%s = %d %q, want 500 without details", name, rec.Code, rec.Body)
+		}
+	}
+	exec := func(query string) {
+		t.Helper()
+		if _, err := s.db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// GitHub has the address, but arx cannot keep it.
+	exec("CREATE TRIGGER broken BEFORE UPDATE ON settings WHEN NEW.name='github-hook-url' BEGIN SELECT RAISE(ABORT,'broken'); END")
+	hidden("the address that arx cannot keep", b.post("/github/hook", "same-origin", s.cookie))
+	if len(api.asked) != asked+1 {
+		t.Errorf("arx asked GitHub %v, want the new address", api.asked[asked:])
+	}
+	// arx cannot open the key of the App.
+	var key string
+	if err := s.db.QueryRow("SELECT file || '.key' FROM pragma_database_list WHERE name = 'main'").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(key, key+".away"); err != nil {
+		t.Fatal(err)
+	}
+	hidden("the key that arx cannot open", b.post("/github/hook", "same-origin", s.cookie))
+	if err := os.Rename(key+".away", key); err != nil {
+		t.Fatal(err)
+	}
+	// arx cannot remove the secrets: the page still shows the App.
+	exec("CREATE TRIGGER kept BEFORE DELETE ON secrets BEGIN SELECT RAISE(ABORT,'broken'); END")
+	hidden("the secrets that stay", b.post("/github/disconnect", "same-origin", s.cookie))
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+	wantText(t, b.get("/", s.cookie).Body.String(), "<strong>arx-test</strong>")
+
+	// arx cannot read its settings.
+	other := newSite(t, "")
+	other.proxy = nil
+	b = other.browser()
+	if _, err := other.db.Exec("DROP TABLE settings"); err != nil {
+		t.Fatal(err)
+	}
+	hidden("the home page", b.get("/", other.cookie))
+	hidden("the address", b.post("/github/hook", "same-origin", other.cookie))
+	hidden("the disconnection", b.post("/github/disconnect", "same-origin", other.cookie))
+	if len(api.asked) != asked+1 {
+		t.Errorf("arx asked GitHub %v", api.asked[asked+1:])
+	}
 }

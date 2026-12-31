@@ -115,6 +115,7 @@ type site struct {
 	dir    string // The folder of the routes.
 	logs   string // The folder of the output of the jobs.
 	socket string
+	host   string // The name of arx in a browser test. Empty: the one of the test server.
 }
 
 func newSite(t *testing.T, ip string) *site {
