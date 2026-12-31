@@ -112,6 +112,17 @@ func TestDockerFailure(t *testing.T) {
 	}
 }
 
+// Compose says why the containers did not start. The fake fails by itself:
+// a limit of time can end before Compose on a slow server.
+func TestComposeFailure(t *testing.T) {
+	fakeDocker(t, `echo "pull access denied"; exit 1`)
+	s := Spec{ID: 7, Network: 9, Slug: "app", Kind: "image", Source: "nginx"}
+	var out strings.Builder
+	if err := Up(t.Context(), "/run/docker.sock", s, &out); err == nil || out.String() != "pull access denied\n" {
+		t.Errorf("failed start: %v with the output %q, want the reason of Compose", err, out.String())
+	}
+}
+
 func TestCancelCLIGroup(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
