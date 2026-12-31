@@ -6,7 +6,9 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -114,6 +116,35 @@ func TestPrivateSource(t *testing.T) {
 	wantNoCode(t, s)
 }
 
+// Most services have no branch, and many have settings: Docker gets the same
+// project as for a public repository, with the folder in the place of the
+// address.
+func TestPrivateSourceKeepsTheSettings(t *testing.T) {
+	s := private(t)
+	s.Branch, s.Env, s.Volumes, s.Ports, s.CPUs, s.Memory = "", "KEY=value", "data:/data\ncache:/cache", "8080:80", "0.5", "64"
+	open := s
+	open.Token = ""
+	project := func(s Spec) (git, docker string) {
+		t.Helper()
+		record := fakeTools(t, `echo FROM scratch > "$dest/Dockerfile"`, "")
+		if err := Up(t.Context(), "/run/docker.sock", s, nil); err != nil {
+			t.Fatal(err)
+		}
+		git, _, _ = strings.Cut(got(t, record, "git"), "\n--\n")
+		return git, got(t, record, "docker")[strings.LastIndex(got(t, record, "docker"), "\n--\n"):]
+	}
+	_, want := project(open)
+	git, docker := project(s)
+	dir := git[strings.LastIndex(git, " ")+1:]
+	// Without a branch, Git gets the default one.
+	if args := "clone --depth 1 --no-tags -- https://github.com/example/demo.git " + dir; git != args {
+		t.Errorf("git got the arguments %q, want %q", git, args)
+	}
+	if !strings.Contains(want, `"volumes":{"cache":{},"data":{}}`) || docker != strings.Replace(want, `"build":"https://github.com/example/demo.git"`, `"build":"`+dir+`"`, 1) {
+		t.Errorf("Docker got the project:\n%s\nwant the one of a public repository with the folder %s:\n%s", docker, dir, want)
+	}
+}
+
 // The Docker CLI reads some files of the folder on the server. A repository
 // can make one of them a link to a file of the server, such as the key of arx:
 // Buildx 0.39 prints a line of the target of Dockerfile.rego in its error.
@@ -218,4 +249,36 @@ func TestSlowPrivateSource(t *testing.T) {
 		t.Errorf("slow download: %v, want the limit in plain words and no build", err)
 	}
 	wantNoCode(t, s)
+}
+
+// Git starts helpers, and they have the token too. One that lives longer
+// than Git ends with it: nothing of the download stays after the limit.
+func TestSlowPrivateSourceEndsTheHelpersOfGit(t *testing.T) {
+	child := filepath.Join(t.TempDir(), "child")
+	fakeTools(t, `sleep 20 & echo $! > `+child+`; wait`, "")
+	limit = 200 * time.Millisecond
+	t.Cleanup(func() { limit = 10 * time.Minute })
+	// With a writer, the end of the command waits for all that write to it.
+	var out strings.Builder
+	start := time.Now()
+	if err := Up(t.Context(), "/run/docker.sock", private(t), &out); err != errSlow || time.Since(start) > 10*time.Second {
+		t.Errorf("slow helper: %v after %v, want the limit in plain words", err, time.Since(start).Round(time.Second))
+	}
+	data, err := os.ReadFile(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server removes the process a moment after its end.
+	for range 50 {
+		if syscall.Kill(pid, 0) != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	syscall.Kill(pid, syscall.SIGKILL)
+	t.Error("the helper of Git still runs")
 }
