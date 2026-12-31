@@ -163,6 +163,30 @@ func main(){done:=make(chan os.Signal,1);signal.Notify(done,syscall.SIGTERM);sel
 		t.Errorf("the file does not have the output of Docker:\n%s", output)
 	}
 
+	// Stop, start and restart go through the queue and keep the container.
+	container := containers()[0]
+	inspect := func(format string) string {
+		t.Helper()
+		return docker("inspect", "--format", format, container)
+	}
+	for _, tc := range []struct{ action, state, running string }{
+		{"stop", "Stopped", "false"}, {"start", "Deployed", "true"}, {"restart", "Deployed", "true"},
+	} {
+		before := inspect("{{.State.StartedAt}}")
+		var output string
+		output, job = act(t, r, web, tc.action) // The next part cancels the job after this one.
+		if got := state(t, r, web); job.State != "Done" || got != tc.state || inspect("{{.State.Running}}") != tc.running {
+			t.Errorf("%s: job = %+v, state = %s, want a done job and a service that is %s:\n%s", tc.action, job, got, tc.state, output)
+		}
+		// Only a stop keeps the time of the last start.
+		if after := inspect("{{.State.StartedAt}}"); (tc.action == "stop") != (after == before) {
+			t.Errorf("%s: the container started at %s, and before at %s", tc.action, after, before)
+		}
+		if output != saved(job) || !strings.Contains(output, "Container") {
+			t.Errorf("%s: the file does not have the output of Docker:\n%s", tc.action, output)
+		}
+	}
+
 	// A canceled job stops Docker, which waits for the proxy.
 	end = pulling()
 	if err := r.Cancel(ctx, job.ID+1); err != nil {

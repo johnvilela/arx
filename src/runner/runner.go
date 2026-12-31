@@ -270,7 +270,10 @@ func (j Job) Took() string {
 // The actions that a job can run. Each one changes the state of its service
 // and writes the output of Docker to out.
 var actions = map[string]func(ctx context.Context, r *Runner, serviceID int64, out io.Writer) error{
-	"deploy": deployService,
+	"deploy":  deployService,
+	"start":   control("start", "Deployed"),
+	"stop":    control("stop", "Stopped"),
+	"restart": control("restart", "Deployed"),
 }
 
 // Add puts a job in the queue and returns its ID. When the service already
@@ -281,13 +284,14 @@ func (r *Runner) Add(ctx context.Context, serviceID int64, action, trigger, note
 		return 0, fmt.Errorf("%w. Unknown action.", catalog.ErrInvalid)
 	}
 	var id int64
-	// One statement: a deletion at the same time cannot get a job.
+	// One statement: a deletion at the same time cannot get a job. Docker has
+	// nothing of a draft, so only a deployment can run for it.
 	err := r.db.QueryRowContext(ctx, `INSERT INTO jobs(service_id,action,trigger,note,queued_at)
-		SELECT id,?,?,?,unixepoch() FROM services WHERE id=? AND state<>'Deleting'
+		SELECT id,?,?,?,unixepoch() FROM services WHERE id=? AND state<>'Deleting' AND (state<>'Draft' OR ?='deploy')
 		ON CONFLICT(service_id,action) WHERE state='Queued' DO UPDATE SET trigger=excluded.trigger,note=excluded.note
-		RETURNING id`, action, trigger, note, serviceID).Scan(&id)
+		RETURNING id`, action, trigger, note, serviceID, action).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("%w. Service not found or in deletion.", catalog.ErrInvalid)
+		return 0, fmt.Errorf("%w. Service not found, in deletion or not deployed yet.", catalog.ErrInvalid)
 	}
 	// The worker needs one message, also for many jobs.
 	select {
