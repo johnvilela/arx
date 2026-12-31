@@ -64,6 +64,20 @@ The following settings apply to the only container or to `app` in a stack.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps.
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
 
+## GitHub
+
+The home page has a part **GitHub** that connects arx to your account with a token.
+
+1. On GitHub, open **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens** and choose **Generate new token**.
+2. Select the repositories that arx can use. Give the repository permissions **Contents**: read-only and **Webhooks**: read and write. GitHub adds **Metadata**: read-only by itself.
+3. Paste the token in arx and choose **Connect**.
+
+Arx asks GitHub who owns the token and shows that login. A token that GitHub refuses is not saved. Arx encrypts the token in SQLite with the same key file as the variables, and never shows it again.
+
+With these permissions, the token can read the code of the selected repositories, and create, change and delete their webhooks. It cannot change the code, and it cannot use other repositories.
+
+**Disconnect** deletes the token from arx. The token works until you delete it on GitHub.
+
 ## Development
 
 Use Go 1.27.5 or newer, Git and Docker Engine with Compose and Buildx. Browser checks require Chromium or Chrome.
