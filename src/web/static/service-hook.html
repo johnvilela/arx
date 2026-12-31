@@ -1,0 +1,34 @@
+{{define "service-hook"}}
+<section class="panel" aria-labelledby="webhook">
+  <h2 id="webhook">Webhook</h2>
+  {{if .Service.Hook}}
+  <p><span class="state good">On</span></p>
+  <p>A request with the secret to <code>/hooks/{{.Service.RunID}}</code> deploys this service. arx showed the secret one time: make a new one if you lost it.</p>
+  <div class="row">
+    <button type="button" popovertarget="hook-new">New secret</button>
+    <button type="button" class="danger" popovertarget="hook-remove">Remove</button>
+  </div>
+  <div id="hook-new" class="panel" role="dialog" aria-labelledby="hook-new-sure" popover>
+    <h2 id="hook-new-sure">New secret</h2>
+    <p>The old secret will no longer work. Give the new one to GitHub, GitLab or your script.</p>
+    <form class="row" method="post" action="/services/{{.Service.ID}}/hook">
+      <button class="danger">New secret</button>
+      <button type="button" popovertarget="hook-new" popovertargetaction="hide" autofocus>Cancel</button>
+    </form>
+  </div>
+  <div id="hook-remove" class="panel" role="dialog" aria-labelledby="hook-remove-sure" popover>
+    <h2 id="hook-remove-sure">Remove the webhook</h2>
+    <p>A push will no longer deploy <strong>{{.Service.Name}}</strong>. Delete the webhook on GitHub or GitLab too.</p>
+    <form class="row" method="post" action="/services/{{.Service.ID}}/hook/remove">
+      <button class="danger">Remove</button>
+      <button type="button" popovertarget="hook-remove" popovertargetaction="hide" autofocus>Cancel</button>
+    </form>
+  </div>
+  {{else}}
+  <p>A webhook deploys this service after a push to GitHub or GitLab, or when a script asks for it.</p>
+  <form class="row" method="post" action="/services/{{.Service.ID}}/hook">
+    <button>Make a webhook</button>
+  </form>
+  {{end}}
+</section>
+{{end}}

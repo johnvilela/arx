@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    {{template "head"}}
+    <title>Webhook of {{.Service.Name}} · arx</title>
+  </head>
+  <body>
+    {{template "header"}}
+    <main class="projects service">
+      <div class="title">
+        <h1><span>~/{{.Project.Name}}/</span><a href="/services/{{.Service.ID}}">{{.Service.Name}}</a><span>/</span>webhook</h1>
+      </div>
+      <section class="panel" aria-labelledby="webhook">
+        <h2 id="webhook">Webhook</h2>
+        <p><span class="state good">On</span></p>
+        <p><strong>Copy the secret now: arx does not show it again.</strong></p>
+        <p>Address: <code>{{.Address}}</code></p>
+        <p>Secret: <code>{{.Secret}}</code></p>
+        <p>GitHub and GitLab call arx from the internet: for them, the address must be public and start with <code>https://</code>.</p>
+      </section>
+      <section class="panel" aria-labelledby="callers">
+        <h2 id="callers">Who calls it</h2>
+        <p><strong>GitHub:</strong> in the repository, open Settings, Webhooks, Add webhook. Payload URL: the address. Content type: <code>application/json</code>. Secret: the secret. Events: just the push event.</p>
+        <p><strong>GitLab:</strong> in the project, open Settings, Webhooks, Add new webhook. URL: the address. Secret token: the secret. Trigger: push events.</p>
+        <p><strong>A script or a CI job:</strong> <code>curl -X POST -H "Authorization: Bearer SECRET" {{.Address}}</code></p>
+        <p>A push deploys only {{with .Service.Branch}}the branch <code>{{.}}</code>{{else}}the default branch of the repository{{end}}. A script always deploys.</p>
+      </section>
+      <a href="/services/{{.Service.ID}}">Back to the service</a>
+    </main>
+  </body>
+</html>

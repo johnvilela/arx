@@ -58,6 +58,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	private := http.NewServeMux()
 	registerProjects(private, db, jobs)
 	registerJobs(private, db, jobs)
+	registerHooks(private, db)
 	private.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		showHome(db, dashboard, socket, w, r, http.StatusOK, homeData{})
 	})

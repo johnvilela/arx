@@ -18,6 +18,48 @@ import (
 	"arx/src/runner"
 )
 
+// registerHooks adds the buttons of the webhook on the page of a service.
+func registerHooks(mux *http.ServeMux, db *sql.DB) {
+	// The answer shows the new secret, this one time. It is in no address.
+	mux.HandleFunc("POST /services/{id}/hook", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		service, err := findService(r.Context(), db, id)
+		if err != nil {
+			missing(w, r, err)
+			return
+		}
+		page := struct {
+			servicePage
+			Address, Secret string
+		}{servicePage: service}
+		if page.Secret, err = catalog.NewHook(r.Context(), db, id); err != nil {
+			changeFailed(w, err)
+			return
+		}
+		// The address that the admin uses now. The proxy tells when it has HTTPS.
+		scheme := "http"
+		if r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		page.Address = scheme + "://" + r.Host + "/hooks/" + strconv.FormatInt(service.Service.RunID, 10)
+		pages.ExecuteTemplate(w, "hook.html", page)
+	})
+	mux.HandleFunc("POST /services/{id}/hook/remove", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		if err := catalog.RemoveHook(r.Context(), db, id); err != nil {
+			changeFailed(w, err)
+			return
+		}
+		http.Redirect(w, r, "/services/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+	})
+}
+
 // handleHook deploys a service for a request that has the secret of its
 // webhook. It has no session: the address is public and the secret is not.
 // It never logs a part of the request.

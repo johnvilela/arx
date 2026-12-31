@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -456,4 +457,152 @@ func TestWebhookHidesDatabaseErrors(t *testing.T) {
 	if text := output.String(); strings.Count(text, "\n") != 2 || strings.Contains(text, secret) || strings.Contains(text, "private") || strings.Contains(text, "sha256=") {
 		t.Errorf("the log has the secret, the body or a header, or not the two problems:\n%s", text)
 	}
+}
+
+// makeHook sends the button that makes a webhook or a new secret, to arx at
+// the address host. It returns the secret that the answer shows, and the page.
+func (s *site) makeHook(t *testing.T, host, proto string) (secret, page string) {
+	t.Helper()
+	req := form("/services/1/hook")
+	req.Host = host
+	req.Header.Set("X-Forwarded-Proto", proto)
+	req.AddCookie(s.cookie)
+	rec := httptest.NewRecorder()
+	NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)
+	// The secret is in no address, and no browser or proxy keeps the page.
+	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("new secret = %d %v, want 200 that nobody stores", rec.Code, rec.Header())
+	}
+	page = rec.Body.String()
+	secrets := regexp.MustCompile(`[0-9a-f]{64}`).FindAllString(page, -1)
+	if len(secrets) != 1 {
+		t.Fatalf("the page shows %d secrets, want 1:\n%s", len(secrets), page)
+	}
+	return secrets[0], page
+}
+
+// The page of a service makes the webhook, shows its secret one time, makes
+// a new secret and removes the webhook.
+func TestWebhookSettings(t *testing.T) {
+	s := shop(t)
+	path := s.hookPath(t, 1)
+	_, page := s.get("/services/1")
+	wantText(t, page, `id="webhook"`, "Make a webhook", `action="/services/1/hook"`)
+	if strings.Contains(page, "New secret") || strings.Contains(page, path) || strings.Contains(page, "hook/remove") {
+		t.Errorf("the page has the buttons of a webhook that is not there:\n%s", page)
+	}
+
+	first, page := s.makeHook(t, "arx.example.com", "https")
+	wantText(t, page, "<title>Webhook of Web · arx</title>", "Shop", `good">On`, "<code>https://arx.example.com"+path+"</code>",
+		"arx does not show it again", "public", "https://", "GitHub", "application/json", "GitLab", "Secret token",
+		"curl", "Authorization: Bearer", "the default branch", `href="/services/1"`)
+	s.wantDeploy(t, s.call(path, "", "Authorization", "Bearer "+first), 1)
+
+	// Later, the pages tell only that the webhook is on.
+	for _, later := range []string{"/services/1", "/projects", "/", "/jobs/1"} {
+		if code, page := s.get(later); code != 200 || strings.Contains(page, first) {
+			t.Errorf("GET %s = %d, want 200 without the secret", later, code)
+		}
+	}
+	_, page = s.get("/services/1")
+	wantText(t, page, `good">On`, "<code>"+path+"</code>", `popovertarget="hook-new"`, `id="hook-new"`, "New secret",
+		`popovertarget="hook-remove"`, `id="hook-remove"`, `action="/services/1/hook/remove"`, "<strong>Web</strong>")
+	if strings.Contains(page, "Make a webhook") {
+		t.Errorf("the page offers a webhook that is there:\n%s", page)
+	}
+
+	// A new secret takes the place of the old one. The page tells the branch
+	// that deploys, and the address of the visitor: here, the SSH tunnel.
+	if _, err := s.db.Exec("UPDATE services SET kind='git',source='https://github.com/org/repo',branch='release/1.2'"); err != nil {
+		t.Fatal(err)
+	}
+	second, page := s.makeHook(t, "127.0.0.1:8080", "")
+	wantText(t, page, "<code>http://127.0.0.1:8080"+path+"</code>", "the branch <code>release/1.2</code>")
+	if second == first || strings.Contains(page, first) {
+		t.Error("the new secret is the old one, or the page has the old one")
+	}
+	refused(t, "the old secret", s.call(path, "", "Authorization", "Bearer "+first), s.call("/hooks/1", ""))
+	s.wantDeploy(t, s.call(path, "", "Authorization", "Bearer "+second), 2)
+
+	// The address comes from the request: it stays text, with a known scheme.
+	_, page = s.makeHook(t, `x"><script>alert(1)</script>`, "javascript")
+	wantText(t, page, "<code>http://x&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"+path+"</code>")
+	if strings.Contains(page, "<script>alert") || strings.Contains(page, "javascript") {
+		t.Errorf("the page has the script or the scheme of the request:\n%s", page)
+	}
+
+	if code, place := s.redirect(form("/services/1/hook/remove")); code != http.StatusSeeOther || place != "/services/1" {
+		t.Fatalf("remove = %d %s, want a redirect to the page of the service", code, place)
+	}
+	_, page = s.get("/services/1")
+	wantText(t, page, "Make a webhook")
+	if strings.Contains(page, "New secret") {
+		t.Errorf("the page has the buttons of a webhook that is not there:\n%s", page)
+	}
+	for _, old := range []string{first, second} {
+		refused(t, "a removed webhook", s.call(path, "", "Authorization", "Bearer "+old), s.call("/hooks/1", ""))
+	}
+}
+
+func TestWebhookSettingsNeedASession(t *testing.T) {
+	s := shop(t)
+	path := s.hookPath(t, 1)
+	attack := func() {
+		t.Helper()
+		for _, target := range []string{"/services/1/hook", "/services/1/hook/remove"} {
+			rec := request(s.db, "POST", target)
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" || rec.Body.Len() != 0 {
+				t.Errorf("POST %s without a session = %d %q, want a redirect to /login", target, rec.Code, rec.Body)
+			}
+			req := form(target)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			if code, body := s.send(req); code != http.StatusForbidden || strings.Contains(body, "Secret") {
+				t.Errorf("POST %s from another site = %d, want 403", target, code)
+			}
+		}
+	}
+	// Nobody else makes a webhook.
+	attack()
+	if _, page := s.get("/services/1"); !strings.Contains(page, "Make a webhook") {
+		t.Errorf("the service has a webhook:\n%s", page)
+	}
+	// Nobody else replaces or removes its secret.
+	secret := s.newHook(t, 1)
+	attack()
+	s.wantDeploy(t, s.call(path, "", "Authorization", "Bearer "+secret), 1)
+}
+
+func TestWebhookSettingsFailures(t *testing.T) {
+	s := shop(t)
+	for path, status := range map[string]int{
+		"/services/2/hook": 404, "/services/0/hook": 404, "/services/abc/hook": 404, "/services/1x/hook": 404,
+		"/services/2/hook/remove": 422, "/services/0/hook/remove": 404, "/services/abc/hook/remove": 404,
+	} {
+		if code, body := s.send(form(path)); code != status || strings.Contains(body, "Web") {
+			t.Errorf("POST %s = %d, want %d", path, code, status)
+		}
+	}
+	// With a key that others can read, arx makes no secret.
+	var key string
+	if err := s.db.QueryRow("SELECT file||'.key' FROM pragma_database_list WHERE name='main'").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(key, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failed := func(name, path string) {
+		t.Helper()
+		if code, body := s.send(form(path)); code != http.StatusInternalServerError || body != "internal error\n" {
+			t.Errorf("%s = %d %q, want 500 without details", name, code, body)
+		}
+	}
+	failed("a new secret with an open key", "/services/1/hook")
+	if _, page := s.get("/services/1"); !strings.Contains(page, "Make a webhook") {
+		t.Errorf("the service has a webhook:\n%s", page)
+	}
+	if _, err := s.db.Exec("DROP TABLE jobs; DROP TABLE services"); err != nil {
+		t.Fatal(err)
+	}
+	failed("a new secret without the services", "/services/1/hook")
+	failed("a removal without the services", "/services/1/hook/remove")
 }
