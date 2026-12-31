@@ -6,12 +6,13 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"strconv"
 
 	_ "modernc.org/sqlite"
 )
 
-// Every start runs the schema, so each statement must accept a database
-// that already has it.
+// The first migration also runs on a database from before the versions, so
+// each of its statements must accept a database that already has it.
 const schema = `
 	CREATE TABLE IF NOT EXISTS admin (
 		id INTEGER PRIMARY KEY CHECK (id = 1), -- only one admin
@@ -56,6 +57,26 @@ const schema = `
 	END;
 `
 
+// Each start runs the migrations that the database does not have. Never
+// change a migration that is in a release: add a new one at the end.
+var migrations = []string{schema}
+
+func migrate(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	for ; version < len(migrations); version++ {
+		// One transaction: a failure in the middle keeps the old version.
+		_, err := db.Exec("BEGIN IMMEDIATE;" + migrations[version] + ";PRAGMA user_version = " + strconv.Itoa(version+1) + ";COMMIT")
+		if err != nil {
+			db.Close() // This ends the open transaction.
+			return err
+		}
+	}
+	return nil
+}
+
 // Open opens the database at path and creates it when it does not exist.
 // Only the owner can read the file: SQLite gives the same permissions to
 // the -wal and -shm files.
@@ -73,7 +94,7 @@ func Open(path string) (*sql.DB, error) {
 		err = errors.Join(file.Chmod(0o600), file.Close())
 	}
 	if err == nil {
-		_, err = db.Exec(schema)
+		err = migrate(db)
 	}
 	if err != nil {
 		return nil, err

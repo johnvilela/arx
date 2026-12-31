@@ -101,17 +101,60 @@ func TestOpenFailsWhenFileIsNotADatabase(t *testing.T) {
 	}
 }
 
+// A database from before the versions has the first tables and version 0.
 func TestOpenUpgradesAnOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DROP TABLE settings; PRAGMA user_version = 0"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("INSERT INTO settings (name, value) VALUES ('a', 'b')"); err != nil {
+		t.Errorf("the upgrade did not make the table: %v", err)
+	}
+}
+
+func TestOpenRunsEachMigrationOneTime(t *testing.T) {
+	defer func(old []string) { migrations = old }(migrations)
+	// A second run of this one fails: the column is already there.
+	migrations = append(migrations[:len(migrations):len(migrations)], "ALTER TABLE settings ADD COLUMN extra TEXT")
 	path := filepath.Join(t.TempDir(), "arx.db")
 	for range 2 {
 		db, err := Open(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The second time, the table must be there again.
-		if _, err := db.Exec("DROP TABLE settings"); err != nil {
-			t.Error(err)
+		var version int
+		if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != len(migrations) {
+			t.Errorf("version = %d, %v, want %d", version, err, len(migrations))
 		}
 		db.Close()
+	}
+}
+
+func TestOpenKeepsTheOldVersionWhenAMigrationFails(t *testing.T) {
+	defer func(old []string) { migrations = old }(migrations)
+	good := len(migrations)
+	migrations = append(migrations[:good:good], "CREATE TABLE half (id INTEGER); this is not SQL")
+	path := filepath.Join(t.TempDir(), "arx.db")
+	if _, err := Open(path); err == nil {
+		t.Fatal("want an error")
+	}
+	migrations = migrations[:good]
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE half (id INTEGER)"); err != nil {
+		t.Errorf("the failed migration left a part: %v", err)
 	}
 }
