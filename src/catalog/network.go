@@ -41,7 +41,8 @@ func checkAlias(ctx context.Context, tx *sql.Tx, s Service) error {
 // Check after a write, as checkAlias. A host port has one service: in the
 // settings, and on the containers that Docker has. A stopped container
 // takes the port of its deployment again at the next start, also after an
-// edit.
+// edit: another service with that port and a public domain would send its
+// visitors there.
 func checkPort(ctx context.Context, tx *sql.Tx, s Service) error {
 	if s.Ports == "" {
 		return nil

@@ -6,6 +6,10 @@
   <p class="value">{{if and .Removing (eq .Service.State "Deleting")}}<span class="state wait">Deleting</span>{{else}}{{template "state" .Service.State}}{{end}}</p>
   {{template "containers" (.Containers.For .Service)}}
   {{if eq .Service.State "Deployed" "Changed"}}{{with .Service.Ports}}<p>On the server, the app listens on <code>127.0.0.1:{{hostPort .}}</code>.</p>{{end}}{{end}}
+  {{with .Service.Domain}}
+  {{if $.Service.Published}}<p>The domain is public: <a href="https://{{.}}">https://{{.}}</a></p>
+  {{else}}<p>The domain <code>{{.}}</code> is not public.{{if ne $.Service.State "Deleting"}} A deployment makes it public.{{end}}</p>{{end}}
+  {{end}}
   {{if eq .Service.State "Deleting"}}
   {{/* A service in deletion takes no job: only a deletion goes on. */}}
   {{if not .Removing}}<p class="problem">arx could not finish the deletion. Delete the service again.</p>{{end}}

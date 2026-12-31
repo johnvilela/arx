@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -73,6 +74,14 @@ func (a *Auth) Valid(ctx context.Context, token string) (valid bool, err error) 
 
 func (a *Auth) Logout(ctx context.Context, token string) error {
 	_, err := a.db.ExecContext(ctx, "DELETE FROM sessions WHERE token = ?", digest(token))
+	return err
+}
+
+// EndOthers ends every session except the one of token. It works in the
+// transaction of a change that makes the other sessions unsafe: they end
+// with the change, or the change does not happen.
+func EndOthers(ctx context.Context, tx *sql.Tx, token string) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE token <> ?", digest(token))
 	return err
 }
 

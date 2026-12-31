@@ -216,7 +216,8 @@ func TestDeleteProjectAsksDockerOnlyForItsNetwork(t *testing.T) {
 // Docker gives a host port to the containers of a deployment, and a stopped
 // container takes its port again at the next start. So a port stays with its
 // service after an edit, until the next deployment of that service that ends
-// well.
+// well: another service with that port and a public domain could send its
+// visitors to the old container.
 func TestHostPortStaysWithTheContainers(t *testing.T) {
 	db, _ := database(t)
 	ctx := t.Context()

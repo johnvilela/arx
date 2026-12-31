@@ -4,6 +4,7 @@ package web
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"embed"
 	"encoding/hex"
@@ -65,7 +66,11 @@ var version = func() string {
 	return hex.EncodeToString(hash.Sum(nil)[:6])
 }()
 
-const sessionCookie = "arx_session"
+// A service on a sibling name, such as app.example.com next to
+// arx.example.com, can set a cookie for example.com. A browser takes a cookie
+// with this prefix only from the server itself, with Secure, Path=/ and no
+// domain: see setSession.
+const sessionCookie = "__Host-arx_session"
 
 // NewServer returns the HTTP server of arx, without an address. The
 // dashboard is nil when arx runs without a proxy. The socket is the one of
@@ -127,7 +132,16 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 
 	server := &http.Server{
 		// CrossOriginProtection refuses the forms that other sites send (CSRF).
-		Handler:           secure(http.NewCrossOriginProtection().Handler(mux)),
+		Handler: secure(http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			peer, _ := netip.ParseAddrPort(r.RemoteAddr)
+			keys := r.Header.Values("X-Arx-Proxy")
+			r.Header.Del("X-Arx-Proxy")
+			if dashboard == nil || !peer.Addr().IsLoopback() || len(keys) != 1 || subtle.ConstantTimeCompare([]byte(keys[0]), []byte(dashboard.Secret)) != 1 {
+				r.Header.Del("X-Forwarded-Proto")
+				r.Header.Del("X-Real-Ip")
+			}
+			mux.ServeHTTP(w, r)
+		}))),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

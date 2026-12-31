@@ -75,12 +75,13 @@ The following settings apply to the only container or to `app` in a stack.
 
 - **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. A value can use the address or a variable of another service of the project: see [References in variables](#references-in-variables). Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Back up the database and its separate `ARX_DB` key file (default on the VPS is `/var/lib/arx/arx.db.key`) securely. Keep the key private with mode 0600.
 - **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and its stack network but leaves volumes in Docker. A new service gets its own volumes.
-- **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps. Each service needs its own host port. After a change of the port, the old port stays with the service until its next deployment that ends well: its containers have the old port until then. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
+- **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. To open the app to visitors, add a public domain: see [Public domains](#public-domains). Without one, use an SSH tunnel. Each service needs its own host port. After a change of the port, the old port stays with the service until its next deployment that ends well: its containers have the old port until then. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
+- **Public domain** is optional, and needs a port: see [Public domains](#public-domains).
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
 
 ## Project networks
 
-**After an upgrade**, deploy each service again to join the project network. Two services cannot have the same host port any more: arx refuses an edit or a deployment of such a service until you change one of the ports. Two services of one project cannot have names that give the same address, such as `My DB` and `my-db`: arx refuses an edit or a deployment of such a service until you rename one of them. All main containers in one project can then reach each other on every listening port. Group only services that trust one another. Keep database authentication on. Use separate projects for different trust boundaries.
+**After an upgrade**, deploy each service again to join the project network. Two services cannot have the same host port any more: arx refuses an edit or a deployment of such a service until you change one of the ports. Two services of one project cannot have names that give the same address, such as `My DB` and `my-db`: arx refuses an edit or a deployment of such a service until you rename one of them. The browser must log in again one time. All main containers in one project can then reach each other on every listening port. Group only services that trust one another. Keep database authentication on. Use separate projects for different trust boundaries.
 
 For example, a service named `My DB` is available at `my-db.internal` on its container port. No host port is necessary. Arx converts names to lowercase, replaces groups of punctuation and spaces with one hyphen, and uses up to 63 characters. Two services in a project cannot use the same address. After a rename, deploy the service again to release its old address.
 
@@ -108,6 +109,28 @@ A referenced value can have references too. One pair of double quotes around a w
 To change a password, change it in one service and deploy the services that use it. The page of a service says when a value that it uses changed after its last deployment, or when arx no longer finds it: the service runs with the old value until you deploy it again. A deployment fails before Docker starts when a reference has no value, and the output says which variable.
 
 A reference never leaves its project, and a page never shows a value. A variable that had the text `$docker.` before the update that added references stays as it is until you save the variables again.
+
+## Public domains
+
+A service with a **Port** can have a **Public HTTPS domain**, such as `app.example.com`. The same proxy that serves the dashboard then sends the visitors of this domain to the port of the service, with a certificate from Let's Encrypt.
+
+1. Create a DNS record of type A for the domain that points to the server. Arx refuses a domain that has no address.
+2. Enter the port and the domain in the settings of the service, and save.
+3. Deploy. The domain answers some seconds after the deployment ends: the proxy first gets the certificate. When the proxy gets no certificate, such as with a DNS record that points to another server, correct the cause and deploy or restart the service: the proxy then asks again.
+
+The page of the service shows if the domain is public. The rules:
+
+- The domain becomes public after a deployment, a start or a restart that ends well, when the settings are the deployed ones.
+- It stays public during a later deployment, and after a deployment that fails: the visitors get the containers that Docker has.
+- **Stop** and the deletion of the service take the domain away first. So does a save that changes the domain or the port: the domain is then off until the next deployment. When Docker then fails, the domain stays off too: after a stop that failed, deploy the service again, and after a deletion that failed, delete it again.
+- One domain is for one service. A domain that a service had cannot become the domain of the dashboard later, and a domain that the dashboard had cannot go to a service: a browser keeps data of the old use, such as the session of the admin. Use another name.
+- When the dashboard leaves a domain, arx ends the other sessions.
+
+The app gets plain HTTP from the proxy on its port, and the proxy tells it the address of the visitor in `X-Forwarded-For`. The proxy sends visitors of port 80 to HTTPS.
+
+An app on a domain next to the domain of the dashboard, such as `app.example.com` and `arx.example.com`, cannot read the session of the admin, but it can end it. Arx answers a page of another site only when a person opens the dashboard in a tab, such as with a link: a page of the app cannot load the dashboard in the background. For a strong separation, open the dashboard by its IP address, or give it a domain of its own.
+
+The routes of the services stay in the proxy while arx is down or starts again, so the apps stay public. Arx changes the routes only when it runs with the proxy (`ARX_ROUTES`), as the installer sets it up.
 
 ## Monitoring
 

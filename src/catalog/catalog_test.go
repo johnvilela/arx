@@ -41,6 +41,7 @@ func reason(t *testing.T, err error, want string) {
 const (
 	projectName = "Another project has that name. Use another name."
 	serviceName = "Another service of the project has that name. Use another name."
+	sameDomain  = "Another service has that domain. Use another domain."
 	sameAddress = "Two services of a project cannot have names that give the same address. Rename one of them. A renamed service keeps its old address until its next deployment."
 	samePort    = "Another service uses that host port. Use another host port: each service needs its own."
 	heldPort    = "The containers of another service still have that host port, from its last deployment. Deploy that service again, or use another host port."
@@ -109,11 +110,12 @@ func TestRefusalsDoNotBlameTheSettings(t *testing.T) {
 	reason(t, err, projectName)
 }
 
-// Each refusal says only what is taken.
+// Each refusal says only what is taken. A project has no domain.
 func TestSaveSaysWhatIsTaken(t *testing.T) {
 	db, _ := database(t)
 	ctx := t.Context()
 	s := service(t, db)
+	s.Domain = "web.example.com"
 	if _, err := SaveService(ctx, db, s); err != nil {
 		t.Fatal(err)
 	}
@@ -123,9 +125,13 @@ func TestSaveSaysWhatIsTaken(t *testing.T) {
 	}
 	_, err = SaveProject(ctx, db, Project{ID: other, Name: "FIRST"})
 	reason(t, err, projectName)
+	s.Domain = "api.example.com"
 	_, err = SaveService(ctx, db, s)
 	reason(t, err, serviceName)
-	s.Name, s.Ports = "Api", "8090:80"
+	s.Name, s.Domain, s.Ports = "Api", "web.example.com", "8090:80"
+	_, err = SaveService(ctx, db, s)
+	reason(t, err, sameDomain)
+	s.Domain = "api.example.com"
 	id, err := SaveService(ctx, db, s)
 	if err != nil {
 		t.Fatal(err)
@@ -133,11 +139,14 @@ func TestSaveSaysWhatIsTaken(t *testing.T) {
 	s.ID, s.Name = id, "web"
 	_, err = SaveService(ctx, db, s)
 	reason(t, err, serviceName)
+	s.Name, s.Domain = "Api", "web.example.com"
+	_, err = SaveService(ctx, db, s)
+	reason(t, err, sameDomain)
 	// arx knows nothing of another rule: it blames no setting.
 	if _, err := db.Exec("CREATE UNIQUE INDEX one_port ON services(ports)"); err != nil {
 		t.Fatal(err)
 	}
-	s.ID, s.Name = 0, "Worker"
+	s.ID, s.Name, s.Domain = 0, "Worker", ""
 	if _, err := SaveService(ctx, db, s); err == nil || errors.Is(err, ErrInvalid) {
 		t.Errorf("unknown rule: %v, want an error that is not about the settings", err)
 	}
@@ -319,7 +328,7 @@ func TestStorageFailures(t *testing.T) {
 	if _, err := db.Exec("DROP TABLE projects; CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES ('bad','site')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("CREATE TABLE services(id,run_id,project_id,name,kind,source,branch,env_names,volumes,ports,cpus,memory,state,hook,on_push)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE services(id,run_id,project_id,name,kind,source,branch,env_names,volumes,ports,cpus,memory,state,hook,on_push,domain,published)"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Projects(ctx, db); err == nil {
@@ -647,6 +656,83 @@ func TestFailedSecretChangeKeepsTheOldOne(t *testing.T) {
 	}
 }
 
+func TestDomainNeedsPort(t *testing.T) {
+	db, _ := database(t)
+	s := service(t, db)
+	s.Domain, s.Ports = "site.example.com", ""
+	_, err := SaveService(t.Context(), db, s)
+	reason(t, err, "Use a valid domain and a local TCP port.")
+	s.Ports = "8080:80"
+	if _, err := db.Exec("INSERT INTO settings VALUES('domain','site.example.com')"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = SaveService(t.Context(), db, s)
+	reason(t, err, "arx uses or used this domain. A browser that knows the name keeps the session of the admin for it: use another domain for the service.")
+}
+
+// A browser that knows a name of arx keeps the session of the admin for it.
+// The name never goes to a service, also after arx left it.
+func TestServiceNeverGetsADomainOfArx(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	if _, err := db.Exec("INSERT INTO settings VALUES('domain','old.example.com'); UPDATE settings SET value='arx.example.com' WHERE name='domain'"); err != nil {
+		t.Fatal(err)
+	}
+	refused := func() {
+		t.Helper()
+		for _, name := range []string{"old.example.com", "arx.example.com"} {
+			s.Domain = name
+			if _, err := SaveService(ctx, db, s); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "use another domain for the service") {
+				t.Errorf("%q: %v, want the refusal with the reason", name, err)
+			}
+		}
+	}
+	refused() // A new service.
+	s.Domain = "web.example.com"
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ID = id
+	refused() // An edit.
+	// A refused edit changes nothing, and an edit that keeps the name is no move.
+	s.Domain, s.Name = "web.example.com", "Renamed"
+	if _, err := SaveService(ctx, db, s); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Get(ctx, db, id); err != nil || got.Domain != "web.example.com" || got.Name != "Renamed" {
+		t.Errorf("service = %q %q, %v", got.Name, got.Domain, err)
+	}
+	// Another refusal keeps its own reason.
+	s.ID, s.Domain, s.Ports = 0, "free.example.com", "8090:80"
+	_, err = SaveService(ctx, db, s)
+	reason(t, err, serviceName)
+}
+
+// The pages say if the proxy has the route of the domain.
+func TestServiceTellsIfItsDomainIsPublic(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	s.Domain = "web.example.com"
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, published := range []bool{false, true} {
+		if _, err := db.Exec("UPDATE services SET published=?", published); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Get(ctx, db, id)
+		list, listErr := Projects(ctx, db)
+		if err != nil || listErr != nil || got.Published != published || list[0].Services[0].Published != published {
+			t.Errorf("published = %v, %v, list = %+v, %v, want %v", got.Published, err, list, listErr, published)
+		}
+	}
+}
+
+// A route goes to a port of the server: the port has one service.
 func TestHostPortHasOneService(t *testing.T) {
 	db, _ := database(t)
 	s := service(t, db)
@@ -656,4 +742,61 @@ func TestHostPortHasOneService(t *testing.T) {
 	s.Name, s.Ports = "Api", "8080:81"
 	_, err := SaveService(t.Context(), db, s)
 	reason(t, err, samePort)
+}
+
+// The routes of the proxy change with a service or not at all. A check runs
+// in the transaction of the save, after the statements and before the
+// commit, and its failure undoes the save.
+func TestSaveRunsChecksBeforeTheCommit(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := func() (name string) {
+		t.Helper()
+		if err := db.QueryRow("SELECT name FROM services WHERE id=?", id).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	s.ID, s.Name = id, "Renamed"
+	failed := errors.New("the routes are not there")
+	var inside, outside string
+	_, err = SaveService(ctx, db, s, func(tx *sql.Tx) error {
+		outside = name()
+		if err := tx.QueryRow("SELECT name FROM services WHERE id=?", id).Scan(&inside); err != nil {
+			return err
+		}
+		return failed
+	}, func(*sql.Tx) error {
+		t.Error("a check ran after a failed one")
+		return nil
+	})
+	if err != failed || inside != "Renamed" || outside != "Web" {
+		t.Errorf("a failed check = %v, it saw %q in the transaction and %q outside", err, inside, outside)
+	}
+	if got := name(); got != "Web" {
+		t.Errorf("a failed check kept the save: %q", got)
+	}
+	// A refused save runs no check: the port is the one of another service.
+	other := s
+	other.ID, other.Name, other.Ports = 0, "Other", "8090:80"
+	if _, err := SaveService(ctx, db, other); err != nil {
+		t.Fatal(err)
+	}
+	s.Ports = "8090:81"
+	_, err = SaveService(ctx, db, s, func(*sql.Tx) error {
+		t.Error("a check ran for a refused save")
+		return nil
+	})
+	invalid(t, err)
+	s.Ports = "8080:80"
+	checks := 0
+	count := func(*sql.Tx) error { checks++; return nil }
+	if _, err := SaveService(ctx, db, s, count, count); err != nil || checks != 2 || name() != "Renamed" {
+		t.Errorf("save = %v with %d checks, name %q", err, checks, name())
+	}
 }

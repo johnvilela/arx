@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"arx/src/auth"
 	"arx/src/docker"
 	"arx/src/host"
 	"arx/src/proxy"
@@ -55,7 +56,7 @@ func handleDomain(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.
 		return
 	}
 	// The old domain stops now, and with it the page that shows the result.
-	if r.Host == old && name != old {
+	if here(r, old) && name != old {
 		http.Error(w, "open arx at another address to change the domain", http.StatusConflict)
 		return
 	}
@@ -71,11 +72,29 @@ func handleDomain(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.
 			return
 		}
 	}
-	if err := dashboard.SetDomain(r.Context(), name); err != nil {
+	// A browser keeps the session cookie for the name that arx leaves, and
+	// sends it to the server that answers there next: the sessions end with
+	// the name. This one stays: its browser uses another address, see above.
+	err = dashboard.MoveDomain(r.Context(), name, func(tx *sql.Tx) error {
+		return auth.EndOthers(r.Context(), tx, token(r))
+	})
+	if errors.Is(err, proxy.ErrDomainTaken) {
+		showHome(db, dashboard, socket, w, r, http.StatusUnprocessableEntity, homeData{Input: name, Problem: err.Error()})
+		return
+	}
+	if err != nil {
 		internalError(w, err)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// here tells if the browser of the request uses the domain as the address of
+// arx. A browser can write the name with a port or with a last dot: the name
+// is the same, and so is the server that gets its cookies.
+func here(r *http.Request, domain string) bool {
+	host, _, _ := strings.Cut(r.Host, ":")
+	return strings.EqualFold(strings.TrimSuffix(host, "."), domain)
 }
 
 // showHome shows the home page. The page has the input and the problem of a
@@ -94,7 +113,7 @@ func showHome(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.Resp
 			internalError(w, err)
 			return
 		}
-		page.Proxy, page.IP, page.Domain, page.Here = true, dashboard.IP, domain, r.Host == domain
+		page.Proxy, page.IP, page.Domain, page.Here = true, dashboard.IP, domain, here(r, domain)
 		if domain != "" {
 			page.Ready = httpsWorks(r.Context(), domain)
 		}

@@ -3,6 +3,7 @@ package proxy
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -41,6 +42,7 @@ func newDashboard(t *testing.T, db *sql.DB, dir, ip string) *Dashboard {
 
 type router struct {
 	Rule, Service string
+	Priority      int
 	EntryPoints   []string
 	Middlewares   []string
 	TLS           *struct{ CertResolver string }
@@ -96,14 +98,14 @@ func TestRoutesHaveTheIPAndTheDomain(t *testing.T) {
 
 	file, got := rules(t, dir)
 	byIP, byDomain := got["Host(`203.0.113.7`)"], got["Host(`arx.example.com`)"]
-	if len(got) != 2 || byIP.TLS == nil || byIP.TLS.CertResolver != "" || byIP.Middlewares != nil {
+	if len(got) != 2 || byIP.TLS == nil || byIP.TLS.CertResolver != "" || strings.Join(byIP.Middlewares, " ") != "arx-proxy" {
 		t.Errorf("routers = %v, want the IP address with the default certificate and without HSTS", got)
 	}
-	if byDomain.TLS == nil || byDomain.TLS.CertResolver != "domain" || strings.Join(byDomain.Middlewares, " ") != "hsts" {
+	if byDomain.TLS == nil || byDomain.TLS.CertResolver != "domain" || strings.Join(byDomain.Middlewares, " ") != "arx-proxy hsts" {
 		t.Errorf("router of the domain = %v, want its own certificate and HSTS", byDomain)
 	}
 	for _, r := range got {
-		if r.Service != "arx" || strings.Join(r.EntryPoints, " ") != "websecure" {
+		if r.Priority != 1000 || r.Service != "arx" || strings.Join(r.EntryPoints, " ") != "websecure" {
 			t.Errorf("router = %v, want arx, only over HTTPS", r)
 		}
 	}
@@ -305,6 +307,72 @@ func TestFailureKeepsTheDatabaseAndTheFileEqual(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
+}
+
+// Another server can answer at a name that arx left, and a browser sends it
+// what it keeps for the name. The caller ends that in the transaction that
+// saves the domain: the two are one change.
+func TestMoveDomainCallsLeftWhenArxLeavesAName(t *testing.T) {
+	db, dir := openDB(t), t.TempDir()
+	d := newDashboard(t, db, dir, ip)
+	var calls int
+	var failure error
+	left := func(tx *sql.Tx) error {
+		calls++
+		if _, err := tx.Exec("INSERT INTO settings (name, value) VALUES ('left', '') ON CONFLICT (name) DO UPDATE SET value = value || 'x'"); err != nil {
+			t.Fatal(err)
+		}
+		return failure
+	}
+	// move wants the domain and the calls of left after the change, and what
+	// left wrote for each call that the database kept.
+	move := func(name string, moved bool, domain string, kept int) {
+		t.Helper()
+		if err := d.MoveDomain(t.Context(), name, left); (err == nil) != moved {
+			t.Errorf("MoveDomain(%q) = %v, want moved: %t", name, err, moved)
+		}
+		var got, written string
+		if err := db.QueryRow("SELECT (SELECT value FROM settings WHERE name = 'domain'), coalesce((SELECT 'x' || value FROM settings WHERE name = 'left'), '')").Scan(&got, &written); err != nil {
+			t.Fatal(err)
+		}
+		if got != domain || len(written) != kept {
+			t.Errorf("after MoveDomain(%q): domain = %q, left wrote %d times, want %q and %d", name, got, len(written), domain, kept)
+		}
+		if _, routers := rules(t, dir); (routers["Host(`"+domain+"`)"].Rule != "") != (domain != "") || len(routers) != 1+min(len(domain), 1) {
+			t.Errorf("after MoveDomain(%q): routers = %v, want the domain %q", name, routers, domain)
+		}
+	}
+	// arx leaves no name: the first one, and the same one again.
+	move(domain, true, domain, 0)
+	move(domain, true, domain, 0)
+	// A change that arx refuses or cannot make leaves no name.
+	if _, err := db.Exec("INSERT INTO origins VALUES ('app.example.com', 0)"); err != nil {
+		t.Fatal(err)
+	}
+	move("app.example.com", false, domain, 0)
+	move("a.com`) || Host(`b.com", false, domain, 0)
+	block := filepath.Join(dir, "dashboard.yml.tmp")
+	if err := os.Mkdir(block, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	move("new.example.com", false, domain, 0)
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Errorf("left ran %d times for a name that arx did not leave", calls)
+	}
+	// left fails: arx keeps the name, and the database keeps nothing of left.
+	failure = errors.New("full")
+	move("new.example.com", false, domain, 0)
+	move("", false, domain, 0)
+	// arx leaves a name for another one, then for none.
+	failure = nil
+	move("new.example.com", true, "new.example.com", 1)
+	move("", true, "", 2)
+	if calls != 4 {
+		t.Errorf("left ran %d times, want 4", calls)
+	}
 }
 
 func TestErrorsOfTheDatabase(t *testing.T) {

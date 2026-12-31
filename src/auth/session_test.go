@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -86,6 +87,41 @@ func TestSessionEnds(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("sessions = %d, want 1", count)
+	}
+}
+
+// A change that makes the sessions unsafe ends them in its own transaction:
+// all of them end with the change, or none. The session that makes the change
+// stays.
+func TestEndOthersKeepsOnlyOneSession(t *testing.T) {
+	a := withAdmin(t)
+	kept, other := login(t, a), login(t, a)
+	end := func(finish func(*sql.Tx) error) {
+		t.Helper()
+		tx, err := a.db.BeginTx(t.Context(), nil)
+		if err == nil {
+			err = EndOthers(t.Context(), tx, kept)
+		}
+		if err == nil {
+			err = finish(tx)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	end((*sql.Tx).Rollback) // The change failed.
+	wantValid(t, a, other, true)
+	end((*sql.Tx).Commit)
+	wantValid(t, a, kept, true)
+	wantValid(t, a, other, false)
+
+	tx, err := a.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Rollback()
+	if err := EndOthers(t.Context(), tx, kept); err == nil {
+		t.Error("EndOthers after the end of the transaction: want an error")
 	}
 }
 

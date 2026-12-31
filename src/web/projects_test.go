@@ -287,5 +287,7 @@ func TestServiceFormShowsTheSavedSettings(t *testing.T) {
 	if err := pages.ExecuteTemplate(&form, "service", catalog.Service{Kind: "git", Branch: "release/1.2", CPUs: "0.5", Memory: "256"}); err != nil {
 		t.Fatal(err)
 	}
-	wantText(t, form.String(), `name="branch" value="release/1.2"`, `name="cpus" value="0.5"`, `name="memory" value="256"`)
+	wantText(t, form.String(), `name="branch" value="release/1.2"`, `name="cpus" value="0.5"`, `name="memory" value="256"`,
+		// A save with another port or domain withdraws the route at once.
+		"<p>Optional. Point DNS to this server and set the local TCP port above. Deploy to enable HTTPS. A save with another port or another domain takes the domain offline until the next deployment.</p>")
 }

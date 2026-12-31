@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"arx/src/auth"
+	"arx/src/proxy"
 	"arx/src/runner"
 	"arx/src/storage"
 )
@@ -146,7 +147,7 @@ func TestEveryPageNeedsASessionUnlessItIsPublic(t *testing.T) {
 		"POST /github/hook", "POST /github/disconnect",
 		"GET /hooks/1", "POST /hooks", "POST /hooks/", "POST /hooks/1/x", "GET /hooks/github", "POST /hooks/github/", "POST /hooks/github/x"} {
 		method, path, _ := strings.Cut(target, " ")
-		for _, cookie := range []string{"", "arx_session=", "arx_session=x"} {
+		for _, cookie := range []string{"", sessionCookie + "=", sessionCookie + "=x"} {
 			req := httptest.NewRequest(method, path, nil)
 			req.Header.Set("Cookie", cookie)
 			rec := send(db, req)
@@ -158,12 +159,26 @@ func TestEveryPageNeedsASessionUnlessItIsPublic(t *testing.T) {
 }
 
 func TestSessionCookieIsSafe(t *testing.T) {
-	cookie := login(t, openDB(t))
+	db := openDB(t)
+	cookie := login(t, db)
 	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" || cookie.Domain != "" {
 		t.Errorf("cookie = %v, want HttpOnly, Secure, SameSite=Strict, Path=/ and no domain", cookie)
 	}
 	if cookie.MaxAge != 86400 {
 		t.Errorf("max age = %d, want 24 hours", cookie.MaxAge)
+	}
+	// A service on a sibling name, such as app.example.com next to
+	// arx.example.com, can set a cookie for example.com. A browser takes a
+	// __Host- name only from the server itself, and arx reads no other name.
+	if cookie.Name != "__Host-arx_session" {
+		t.Errorf("cookie name = %q, want the prefix __Host-", cookie.Name)
+	}
+	for name, want := range map[string]int{"__Host-arx_session": http.StatusOK, "arx_session": http.StatusSeeOther} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.AddCookie(&http.Cookie{Name: name, Value: cookie.Value})
+		if rec := send(db, req); rec.Code != want {
+			t.Errorf("GET / with the session in the cookie %s = %d, want %d", name, rec.Code, want)
+		}
 	}
 }
 
@@ -227,7 +242,8 @@ func TestLogoutEndsTheSession(t *testing.T) {
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
 		t.Errorf("logout = %d, want a redirect to /login", rec.Code)
 	}
-	if cookies := rec.Result().Cookies(); len(cookies) != 1 || cookies[0].MaxAge >= 0 {
+	// A browser obeys a __Host- cookie only with Secure, Path=/ and no domain.
+	if cookies := rec.Result().Cookies(); len(cookies) != 1 || cookies[0].MaxAge >= 0 || cookies[0].Name != cookie.Name || !cookies[0].Secure || cookies[0].Path != "/" || cookies[0].Domain != "" {
 		t.Errorf("cookies = %v, want one that deletes the session", cookies)
 	}
 	req = httptest.NewRequest("GET", "/", nil)
@@ -431,6 +447,8 @@ func TestServerLimitsSlowClients(t *testing.T) {
 }
 
 func TestLoginLimitUsesTheAddressOfTheVisitor(t *testing.T) {
+	// visitor takes the header from every peer on this computer: the server
+	// deletes the header of a request that the proxy did not send, see below.
 	for name, tc := range map[string]struct {
 		peer, header, want string
 	}{
@@ -455,13 +473,66 @@ func TestLoginLimitUsesTheAddressOfTheVisitor(t *testing.T) {
 		}
 	}
 
-	db := openDB(t)
-	req := loginRequest(email, "wrong")
-	req.RemoteAddr = "127.0.0.1:5"
-	req.Header.Set("X-Real-Ip", "198.51.100.1")
-	send(db, req)
-	var got string
-	if err := db.QueryRow("SELECT ip FROM login_failures").Scan(&got); got != "198.51.100.1" || err != nil {
-		t.Errorf("the failed login counts for %q, %v, want the visitor", got, err)
+	// A failed login counts for the address in the header only when the proxy
+	// sent the request: it is on this computer, and it has the secret of the
+	// routes of the dashboard. Without the secret, a service on this computer
+	// could count its failures for another address, and so have no limit.
+	s := newSite(t, ip)
+	counted := func(dashboard *proxy.Dashboard, peer string, keys ...string) (ips string) {
+		t.Helper()
+		req := loginRequest(email, "wrong")
+		req.RemoteAddr = peer
+		req.Header["X-Arx-Proxy"] = keys
+		req.Header.Set("X-Real-Ip", "198.51.100.1")
+		NewServer(s.db, dashboard, "missing.sock", s.jobs).Handler.ServeHTTP(httptest.NewRecorder(), req)
+		if err := s.db.QueryRow("SELECT group_concat(ip) FROM login_failures").Scan(&ips); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec("DELETE FROM login_failures"); err != nil {
+			t.Fatal(err)
+		}
+		// The server deletes a header that it does not trust: no other part
+		// of arx can take it, also when visitor has its own check.
+		if kept := req.Header.Get("X-Real-Ip") != ""; kept != (ips == "198.51.100.1") {
+			t.Errorf("the peer %s with %d keys: the server kept the header: %t, and the failed login counts for %q", peer, len(keys), kept, ips)
+		}
+		return ips
+	}
+	const local, far = "127.0.0.1:5", "192.0.2.1:5"
+	if got := counted(s.proxy, local, s.proxy.Secret); got != "198.51.100.1" {
+		t.Errorf("the proxy names the visitor 198.51.100.1: the failed login counts for %q", got)
+	}
+	for name, got := range map[string]string{
+		"a request without the secret":         counted(s.proxy, local),
+		"a request with a wrong secret":        counted(s.proxy, local, "x"),
+		"a request with an empty secret":       counted(s.proxy, local, ""),
+		"a request with the secret two times":  counted(s.proxy, local, s.proxy.Secret, s.proxy.Secret),
+		"arx without a proxy, with its secret": counted(nil, local, s.proxy.Secret),
+	} {
+		if got != "127.0.0.1" {
+			t.Errorf("%s names another address: the failed login counts for %q, want the peer 127.0.0.1", name, got)
+		}
+	}
+	if got := counted(s.proxy, far, s.proxy.Secret); got != "192.0.2.1" {
+		t.Errorf("another computer with the secret names another address: the failed login counts for %q, want the peer 192.0.2.1", got)
+	}
+}
+
+func TestForwardedHeadersRequireProxy(t *testing.T) {
+	s := newSite(t, ip)
+	for _, values := range [][]string{nil, {"fake"}, {s.proxy.Secret, s.proxy.Secret}, {s.proxy.Secret}} {
+		req := loginRequest(email, "wrong")
+		req.RemoteAddr = "127.0.0.1:5"
+		req.Header["X-Arx-Proxy"] = values
+		req.Header.Set("X-Real-Ip", "198.51.100.1")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		s.send(req)
+		if (req.Header.Get("X-Forwarded-Proto") == "https") != (len(values) == 1 && values[0] == s.proxy.Secret) || req.Header.Get("X-Arx-Proxy") != "" {
+			t.Fatal("incorrect proxy trust")
+		}
+	}
+	var n int
+	if err := s.db.QueryRow("SELECT count(*) FROM login_failures WHERE ip='198.51.100.1'").Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
 	}
 }

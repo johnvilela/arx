@@ -81,6 +81,36 @@ const jobs = `
 // now, and no page removes that token.
 const oldToken = "DELETE FROM secrets WHERE name = 'github'; DELETE FROM settings WHERE name = 'github'"
 
+// A browser keeps what it got from a name after the name moves to another
+// site: the session of the admin, a service worker, a cache. So a name that
+// arx used never goes to a service, and a name that a service used never
+// goes to arx. The database keeps every name and refuses the other side
+// itself: no code can forget it. A save of the same side changes nothing.
+const origins = `
+	CREATE TABLE origins (
+		domain TEXT PRIMARY KEY,
+		dashboard INTEGER NOT NULL -- 1: arx used the name. 0: a service did.
+	) STRICT, WITHOUT ROWID;
+	INSERT INTO origins SELECT value, 1 FROM settings WHERE name = 'domain' AND value <> '';
+	INSERT OR IGNORE INTO origins SELECT domain, 0 FROM services WHERE domain <> '';
+	CREATE TRIGGER origin_side BEFORE INSERT ON origins BEGIN
+		SELECT RAISE(ABORT, 'the other side used this domain') FROM origins WHERE domain = new.domain AND dashboard <> new.dashboard;
+		SELECT RAISE(IGNORE) FROM origins WHERE domain = new.domain;
+	END;
+	CREATE TRIGGER service_domain_new AFTER INSERT ON services WHEN new.domain <> '' BEGIN
+		INSERT INTO origins VALUES (new.domain, 0);
+	END;
+	CREATE TRIGGER service_domain_changed AFTER UPDATE OF domain ON services WHEN new.domain <> '' BEGIN
+		INSERT INTO origins VALUES (new.domain, 0);
+	END;
+	CREATE TRIGGER dashboard_domain_new AFTER INSERT ON settings WHEN new.name = 'domain' AND new.value <> '' BEGIN
+		INSERT INTO origins VALUES (new.value, 1);
+	END;
+	CREATE TRIGGER dashboard_domain_changed AFTER UPDATE OF value ON settings WHEN new.name = 'domain' AND new.value <> '' BEGIN
+		INSERT INTO origins VALUES (new.value, 1);
+	END
+`
+
 // The host ports that the containers of a service can have: Docker gives a
 // stopped container its port again at the next start, also after an edit of
 // the settings. The containers of a draft have none.
@@ -117,6 +147,10 @@ var migrations = []string{
 	 ) STRICT, WITHOUT ROWID`,
 	"ALTER TABLE services ADD COLUMN resolved BLOB",
 	heldPorts,
+	`ALTER TABLE services ADD COLUMN domain TEXT NOT NULL DEFAULT '';
+ ALTER TABLE services ADD COLUMN published INTEGER NOT NULL DEFAULT 0;
+ CREATE UNIQUE INDEX service_domain ON services(domain) WHERE domain<>''`,
+	origins,
 }
 
 func migrate(db *sql.DB) error {

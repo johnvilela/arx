@@ -134,6 +134,7 @@ func newSite(t *testing.T, ip string) *site {
 	}
 	logs := filepath.Join(t.TempDir(), "logs")
 	jobs := runner.New(db, "/missing/docker.sock", logs)
+	jobs.Proxy = dashboard
 	return &site{db: db, proxy: dashboard, jobs: jobs, cookie: &http.Cookie{Name: sessionCookie, Value: token}, dir: dir, logs: logs}
 }
 
@@ -302,20 +303,93 @@ func TestDomainCannotChangeFromItself(t *testing.T) {
 	if err := s.proxy.SetDomain(t.Context(), domain); err != nil {
 		t.Fatal(err)
 	}
-	home := httptest.NewRequest("GET", "/", nil)
-	home.Host = domain
-	_, body := s.send(home)
-	wantText(t, body, "To change or remove the domain, open arx at", "https://203.0.113.7")
-	if strings.Contains(body, `action="/domain"`) {
-		t.Error("the page has the form of the domain")
-	}
-	for _, name := range []string{"", "new.example.com"} {
-		change := domainRequest(name)
-		change.Host = domain
-		if code, _ := s.send(change); code != http.StatusConflict {
-			t.Errorf("change to %q = %d, want 409", name, code)
+	// A browser can write the name with a port or with a last dot. The name
+	// is the same: the proxy sends it to arx, and the session is at the domain.
+	for _, host := range []string{domain, domain + ":8443", domain + ".", domain + ".:443", "ARX.Example.com"} {
+		home := httptest.NewRequest("GET", "/", nil)
+		home.Host = host
+		_, body := s.send(home)
+		wantText(t, body, "To change or remove the domain, open arx at", "https://203.0.113.7")
+		if strings.Contains(body, `action="/domain"`) {
+			t.Errorf("host %q: the page has the form of the domain", host)
 		}
-		s.wantDomain(t, domain)
+		for _, name := range []string{"", "new.example.com"} {
+			change := domainRequest(name)
+			change.Host = host
+			if code, _ := s.send(change); code != http.StatusConflict {
+				t.Errorf("host %q: change to %q = %d, want 409", host, name, code)
+			}
+			s.wantDomain(t, domain)
+		}
+	}
+	// Another name that has the domain in it is another address.
+	for _, host := range []string{"sub." + domain, domain + ".evil.example", "x" + domain, ip} {
+		home := httptest.NewRequest("GET", "/", nil)
+		home.Host = host
+		_, body := s.send(home)
+		wantText(t, body, `action="/domain"`)
+	}
+}
+
+// A browser keeps the session cookie for a name, and sends it to the server
+// that answers at the name after arx left it. So the sessions end when arx
+// leaves a domain. The session that makes the change stays: its browser is
+// at another address, because arx refuses the change at the domain itself.
+func TestLeavingADomainEndsTheOtherSessions(t *testing.T) {
+	s := newSite(t, ip)
+	// A service used this name: arx refuses it.
+	if _, err := s.db.Exec("INSERT INTO origins VALUES ('waiting.example.org', 0)"); err != nil {
+		t.Fatal(err)
+	}
+	opens := func(cookie *http.Cookie) bool { return s.browser().get("/projects", cookie).Code == http.StatusOK }
+	// The first domain: arx leaves no name.
+	other := s.otherSession(t)
+	if code, _ := s.send(domainRequest(domain)); code != http.StatusSeeOther || !opens(other) {
+		t.Fatalf("the first domain = %d, want 303 and a session that stays", code)
+	}
+	for _, next := range []string{"new.example.com", ""} { // arx moves, then arx has no domain.
+		old, err := s.proxy.Domain(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := s.otherSession(t) // The admin logged in at the old domain.
+		// A change that arx refuses and the same domain again end nothing.
+		atDomain := domainRequest(next)
+		atDomain.Host = old
+		if code, _ := s.send(atDomain); code != http.StatusConflict {
+			t.Errorf("%q to %q at the domain itself = %d, want 409", old, next, code)
+		}
+		for name, status := range map[string]int{"x": 422, "missing.example.com": 422, "waiting.example.org": 422, old: 303} {
+			if code, _ := s.send(domainRequest(name)); code != status {
+				t.Errorf("%q to %q = %d, want %d", old, name, code, status)
+			}
+			s.wantDomain(t, old)
+		}
+		if !opens(other) {
+			t.Errorf("%q: a session ended, but arx did not leave the domain", old)
+		}
+		// arx cannot end the sessions: it keeps the domain.
+		if _, err := s.db.Exec("CREATE TRIGGER full BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'full'); END"); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := s.send(domainRequest(next)); code != http.StatusInternalServerError || body != "internal error\n" {
+			t.Errorf("%q to %q without the end of the sessions = %d %q, want 500 without details", old, next, code, body)
+		}
+		s.wantDomain(t, old)
+		if _, err := s.db.Exec("DROP TRIGGER full"); err != nil {
+			t.Fatal(err)
+		}
+
+		if code, body := s.send(domainRequest(next)); code != http.StatusSeeOther {
+			t.Fatalf("%q to %q = %d, want 303:\n%s", old, next, code, body)
+		}
+		s.wantDomain(t, next)
+		if opens(other) {
+			t.Errorf("a session from %q still opens arx after arx left the domain for %q", old, next)
+		}
+		if !opens(s.cookie) {
+			t.Errorf("%q to %q ended the session that made the change", old, next)
+		}
 	}
 }
 

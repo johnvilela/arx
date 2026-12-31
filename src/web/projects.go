@@ -12,6 +12,7 @@ import (
 
 	"arx/src/catalog"
 	"arx/src/docker"
+	"arx/src/proxy"
 	"arx/src/runner"
 )
 
@@ -131,13 +132,35 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 		if err := jobs.CheckPort(field("ports")); err != nil {
 			return 0, err
 		}
+		domain := strings.ToLower(strings.TrimSpace(field("domain")))
+		if domain != "" {
+			if jobs.Proxy == nil {
+				return 0, fmt.Errorf("%w. A public domain needs the arx proxy.", catalog.ErrInvalid)
+			}
+			if err := proxy.CheckDomain(domain); err != nil {
+				return 0, fmt.Errorf("%w. %s", catalog.ErrInvalid, err)
+			}
+			// A service keeps its domain without a new answer of the DNS
+			// servers: its record can go away, and they take up to 5 seconds.
+			// Without the row, such as for a new service, arx asks them.
+			var old string
+			db.QueryRowContext(ctx, "SELECT domain FROM services WHERE id=?", id).Scan(&old)
+			if domain != old {
+				if _, problem := lookUp(ctx, domain, jobs.Proxy.IP); problem != "" {
+					return 0, fmt.Errorf("%w. %s", catalog.ErrInvalid, problem)
+				}
+			}
+		}
 		project, _ := strconv.ParseInt(field("project"), 10, 64)
-		saved, err = catalog.SaveService(ctx, db, catalog.Service{
-			ID: id, ProjectID: project, Name: field("name"),
-			Kind: field("kind"), Source: field("source"), Branch: field("branch"),
-			Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
-			CPUs: field("cpus"), Memory: field("memory"),
-			OnPush: r.PostForm.Has("on_push"), // A box without a mark sends nothing.
+		// The routes of the proxy change in the transaction of the save.
+		saved, err = jobs.Proxy.Save(ctx, func(routes func(*sql.Tx) error) (int64, error) {
+			return catalog.SaveService(ctx, db, catalog.Service{
+				Domain: domain, ID: id, ProjectID: project, Name: field("name"),
+				Kind: field("kind"), Source: field("source"), Branch: field("branch"),
+				Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
+				CPUs: field("cpus"), Memory: field("memory"),
+				OnPush: r.PostForm.Has("on_push"), // A box without a mark sends nothing.
+			}, routes)
 		})
 	case "delete-service":
 		// Docker can need more time than other answers have.

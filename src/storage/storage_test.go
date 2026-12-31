@@ -462,6 +462,99 @@ func TestOpenRemovesTheOldGitHubToken(t *testing.T) {
 	}
 }
 
+// A browser keeps what it got from a name after the name moves: the session
+// of the admin, a service worker, a cache. The database keeps every name with
+// its side, also the names from before this rule, and refuses the other side.
+func TestOpenKeepsTheSideOfEachDomain(t *testing.T) {
+	all := migrations
+	defer func() { migrations = all }()
+	migrations = all[:slices.Index(all, origins)]
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const service = "INSERT INTO services(project_id,name,kind,source,volumes,ports,domain) VALUES (1,"
+	// The old checks never gave one name to arx and to a service. The upgrade
+	// must work for such a database too: arx keeps the name.
+	if _, err := db.Exec(`INSERT INTO settings VALUES ('domain','arx.example.com'); INSERT INTO projects(name) VALUES ('Site');` +
+		service + `'Web','image','nginx','','8081:80','web.example.com'), (1,'Draft','image','nginx','','',''), (1,'Twin','image','nginx','','8082:80','arx.example.com')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	migrations = all
+	if db, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	want := func(sides string) {
+		t.Helper()
+		var got string
+		if err := db.QueryRow("SELECT group_concat(domain||'='||dashboard, ' ') FROM (SELECT * FROM origins ORDER BY domain)").Scan(&got); err != nil || got != sides {
+			t.Errorf("sides = %q, %v, want %q", got, err, sides)
+		}
+	}
+	want("arx.example.com=1 web.example.com=0")
+	run := func(statements ...string) {
+		t.Helper()
+		for _, statement := range statements {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	refused := func(statements ...string) {
+		t.Helper()
+		for _, statement := range statements {
+			if _, err := db.Exec(statement); err == nil || !strings.Contains(err.Error(), "the other side used this domain") {
+				t.Errorf("%s: %v, want a refusal", statement, err)
+			}
+		}
+	}
+	const dashboard = "INSERT INTO settings VALUES ('domain',"
+	const again = ") ON CONFLICT (name) DO UPDATE SET value = excluded.value"
+	run("UPDATE services SET domain='' WHERE name='Twin'")
+	refused(
+		"UPDATE services SET domain='arx.example.com' WHERE name='Draft'",
+		service+"'New','image','nginx','','','arx.example.com')",
+		"UPDATE settings SET value='web.example.com' WHERE name='domain'",
+		dashboard+"'web.example.com'"+again,
+	)
+	// The same side again is no move: a save of the same name, and a name that
+	// goes from one service to another.
+	run(
+		dashboard+"'arx.example.com'"+again,
+		"UPDATE services SET domain='web.example.com' WHERE name='Web'",
+		"UPDATE services SET domain='' WHERE name='Web'",
+		"UPDATE services SET domain='web.example.com' WHERE name='Draft'",
+	)
+	want("arx.example.com=1 web.example.com=0")
+	// New names get their side, and keep it after arx and the service leave them.
+	run(
+		dashboard+"'new.example.com'"+again,
+		"UPDATE services SET domain='api.example.com' WHERE name='Web'",
+		service+"'Blog','image','nginx','','','blog.example.com')",
+		"UPDATE services SET domain='' WHERE name='Web'",
+		"DELETE FROM services WHERE name='Blog'",
+		"DELETE FROM settings WHERE name='domain'",
+	)
+	want("api.example.com=0 arx.example.com=1 blog.example.com=0 new.example.com=1 web.example.com=0")
+	refused(
+		dashboard+"'api.example.com')",
+		dashboard+"'blog.example.com'"+again,
+		service+"'New','image','nginx','','','new.example.com')",
+		"UPDATE services SET domain='new.example.com' WHERE name='Web'",
+	)
+	run(dashboard+"'arx.example.com')", "UPDATE services SET domain='blog.example.com' WHERE name='Web'")
+	// A refusal changes nothing, and another setting is no domain.
+	run("INSERT INTO settings VALUES ('other','api.example.com')", "UPDATE settings SET value='web.example.com' WHERE name='other'")
+	want("api.example.com=0 arx.example.com=1 blog.example.com=0 new.example.com=1 web.example.com=0")
+	var names string
+	if err := db.QueryRow("SELECT (SELECT value FROM settings WHERE name='domain')||' '||(SELECT group_concat(domain, ' ') FROM (SELECT domain FROM services WHERE domain<>'' ORDER BY domain))").Scan(&names); err != nil || names != "arx.example.com blog.example.com web.example.com" {
+		t.Errorf("names = %q, %v", names, err)
+	}
+}
+
 // The containers that a database from before this rule has keep their host
 // ports: a service with a port that Docker can have holds it after the
 // upgrade. A draft has no container.

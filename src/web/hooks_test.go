@@ -540,6 +540,8 @@ func (s *site) makeHook(t *testing.T, host, proto string) (secret, page string) 
 	req := form("/services/1/hook")
 	req.Host = host
 	req.Header.Set("X-Forwarded-Proto", proto)
+	req.RemoteAddr = "127.0.0.1:5"
+	req.Header.Set("X-Arx-Proxy", s.proxy.Secret)
 	req.AddCookie(s.cookie)
 	rec := httptest.NewRecorder()
 	NewServer(s.db, s.proxy, s.socket, s.jobs).Handler.ServeHTTP(rec, req)

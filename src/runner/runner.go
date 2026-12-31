@@ -17,6 +17,7 @@ import (
 
 	"arx/src/catalog"
 	"arx/src/deploy"
+	"arx/src/proxy"
 )
 
 // Job is one action on one service. The times are in Unix seconds, and 0
@@ -43,7 +44,8 @@ func scan(row interface{ Scan(...any) error }) (job Job, err error) {
 type Runner struct {
 	// Port is the port where arx itself listens, or 0 when there is no check
 	// of the ports. Set it before Run and never change it.
-	Port int
+	Port  int
+	Proxy *proxy.Dashboard
 
 	db          *sql.DB
 	socket, dir string
@@ -247,14 +249,25 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 	}
 	defer file.Close()
 	// Before every action, so that a new one cannot forget it: the address of
-	// arx can change after the save of the service. A stop frees the port.
+	// arx can change after the save of the service. A stop frees the port,
+	// so the route of the domain goes first. Every other action keeps the
+	// route: the containers from before run until the new ones do.
 	var ports string
 	err = r.db.QueryRowContext(ctx, "SELECT ports FROM services WHERE id=?", job.ServiceID).Scan(&ports)
-	if err == nil && job.Action != "stop" {
-		err = r.CheckPort(ports)
+	if err == nil {
+		if job.Action == "stop" {
+			err = r.withdraw(ctx, job.ServiceID)
+		} else {
+			err = r.CheckPort(ports)
+		}
 	}
 	if err == nil {
 		err = actions[job.Action](ctx, r, job.ServiceID, &output{r: r, file: file, left: limit})
+		// Only the end of a job that worked gives the route, and only to
+		// the deployed settings. A failure leaves the route as it was.
+		if err == nil && job.Action != "stop" {
+			err = r.Proxy.Publish(ctx, job.ServiceID, true)
+		}
 	}
 	if err != nil {
 		// The reason, also when Docker did not start. It has no secret.
@@ -262,6 +275,18 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 			log.Printf("the output of the job %d: %v", job.ID, writeErr) // No page can show the reason.
 		}
 	}
+	return err
+}
+
+// withdraw takes the route of the domain of a service away, before Docker
+// frees the port of the service.
+func (r *Runner) withdraw(ctx context.Context, serviceID int64) error {
+	if r.Proxy != nil {
+		return r.Proxy.Publish(ctx, serviceID, false)
+	}
+	// arx runs without the proxy and changes no route. The next run with the
+	// proxy gives a route to each service that the database has as public.
+	_, err := r.db.ExecContext(context.WithoutCancel(ctx), "UPDATE services SET published=0 WHERE id=?", serviceID)
 	return err
 }
 
@@ -495,6 +520,9 @@ func (r *Runner) Remove(ctx context.Context, serviceID int64) error {
 	}
 	// Docker has nothing of a draft.
 	if state == "Deleting" {
+		if err := r.withdraw(ctx, serviceID); err != nil {
+			return err
+		}
 		if err := deploy.Down(ctx, r.socket, docker); err != nil {
 			log.Printf("remove the service %d: %v", serviceID, err) // The page tells less.
 			return ErrDocker

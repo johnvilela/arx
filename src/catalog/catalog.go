@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"arx/src/deploy"
+	"arx/src/proxy"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -22,11 +23,13 @@ type Project struct {
 }
 
 type Service struct {
+	Domain                                                               string
 	references                                                           bool
 	ID, ProjectID, RunID                                                 int64
 	Name, Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory, State string
 	Hook                                                                 bool // The service has a webhook. Its secret is never here.
 	OnPush                                                               bool // A push to its repository on GitHub deploys it.
+	Published                                                            bool // The proxy has the route of its domain.
 }
 
 // Spec returns what Docker needs to run the service, under its Docker ID.
@@ -56,8 +59,9 @@ func invalidName() error {
 
 // SQLite names the columns of the unique rule that refused a row.
 var taken = map[string]string{
-	"projects.name": "Another project has that name. Use another name.",
-	"services.name": "Another service of the project has that name. Use another name.",
+	"projects.name":   "Another project has that name. Use another name.",
+	"services.name":   "Another service of the project has that name. Use another name.",
+	"services.domain": "Another service has that domain. Use another domain.",
 }
 
 func result(row *sql.Row) (int64, error) {
@@ -120,7 +124,7 @@ func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT p.id,p.name,coalesce(s.id,0),coalesce(s.name,''),coalesce(s.kind,''),
 		       coalesce(s.source,''),coalesce(s.branch,''),coalesce(s.env_names,''),coalesce(s.volumes,''),coalesce(s.ports,''),
-		       coalesce(s.cpus,''),coalesce(s.memory,''),coalesce(s.state,''),coalesce(s.run_id,0),s.hook IS NOT NULL,coalesce(s.on_push,0)
+		       coalesce(s.cpus,''),coalesce(s.memory,''),coalesce(s.state,''),coalesce(s.run_id,0),s.hook IS NOT NULL,coalesce(s.on_push,0),coalesce(s.domain,''),coalesce(s.published,0)
 		FROM projects p LEFT JOIN services s ON p.id=s.project_id ORDER BY p.name,s.name`)
 	if err != nil {
 		return nil, err
@@ -130,7 +134,7 @@ func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 	for rows.Next() {
 		var p Project
 		var s Service
-		if err := rows.Scan(&p.ID, &p.Name, &s.ID, &s.Name, &s.Kind, &s.Source, &s.Branch, &s.Env, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.RunID, &s.Hook, &s.OnPush); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &s.ID, &s.Name, &s.Kind, &s.Source, &s.Branch, &s.Env, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.RunID, &s.Hook, &s.OnPush, &s.Domain, &s.Published); err != nil {
 			return nil, err
 		}
 		if len(list) == 0 || list[len(list)-1].ID != p.ID {
@@ -147,8 +151,10 @@ func Projects(ctx context.Context, db *sql.DB) ([]Project, error) {
 
 func lines(s string) string { return strings.Trim(strings.ReplaceAll(s, "\r\n", "\n"), "\n") }
 
-// SaveService keeps the old variables when Env is empty. A single "-" removes them.
-func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
+// SaveService keeps the old variables when Env is empty. A single "-" removes
+// them. Each check runs in the transaction of the save, after its statements
+// and before the commit: a check that fails undoes the save.
+func SaveService(ctx context.Context, db *sql.DB, s Service, checks ...func(*sql.Tx) error) (int64, error) {
 	s.Name = strings.TrimSpace(s.Name)
 	if !validName.MatchString(s.Name) {
 		return 0, invalidName()
@@ -164,6 +170,9 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	s.Env = lines(s.Env)
 	s.Volumes = lines(s.Volumes)
 	s.Ports = strings.TrimSpace(s.Ports)
+	if s.Domain != "" && (proxy.CheckDomain(s.Domain) != nil || s.Ports == "") {
+		return 0, fmt.Errorf("%w. Use a valid domain and a local TCP port.", ErrInvalid)
+	}
 	s.CPUs = strings.TrimSpace(s.CPUs)
 	s.Memory = strings.TrimSpace(s.Memory)
 	replace := s.Env != ""
@@ -183,12 +192,12 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	defer tx.Rollback()
 	if s.ID == 0 {
 		s.ID, err = result(tx.QueryRowContext(ctx, `
-			INSERT INTO services(project_id,name,kind,source,branch,volumes,ports,cpus,memory,on_push)
-			VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id`, s.ProjectID, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush))
+			INSERT INTO services(project_id,name,kind,source,branch,volumes,ports,cpus,memory,on_push,domain)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, s.ProjectID, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.Domain))
 	} else {
 		_, err = result(tx.QueryRowContext(ctx, `
-			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,cpus=?,memory=?,on_push=?,
-			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? AND state<>'Deleting' RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.ID, s.ProjectID))
+			UPDATE services SET name=?,kind=?,source=?,branch=?,volumes=?,ports=?,cpus=?,memory=?,on_push=?,domain=?,published=published AND domain=? AND ports=?,
+			state=CASE WHEN state='Draft' THEN state ELSE 'Changed' END WHERE id=? AND project_id=? AND state<>'Deleting' RETURNING id`, s.Name, s.Kind, s.Source, s.Branch, s.Volumes, s.Ports, s.CPUs, s.Memory, s.OnPush, s.Domain, s.Domain, s.Ports, s.ID, s.ProjectID))
 		// Docker can have a part of a service in deletion: an edit must not
 		// make it a service that waits for a deployment. The update refused
 		// it: this only finds the words.
@@ -196,6 +205,12 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 		if err != nil && tx.QueryRowContext(ctx, "SELECT 1 FROM services WHERE id=? AND project_id=? AND state='Deleting'", s.ID, s.ProjectID).Scan(&deleting) == nil {
 			err = fmt.Errorf("%w. The service is in deletion. Delete the service again.", ErrRefused)
 		}
+	}
+	// The database refuses a name that arx used, also after arx left it: this
+	// only finds the words.
+	var used bool
+	if err != nil && tx.QueryRowContext(ctx, "SELECT 1 FROM origins WHERE domain=? AND dashboard", s.Domain).Scan(&used) == nil {
+		err = fmt.Errorf("%w. arx uses or used this domain. A browser that knows the name keeps the session of the admin for it: use another domain for the service.", ErrInvalid)
 	}
 	if err == nil {
 		err = checkAlias(ctx, tx, s)
@@ -205,6 +220,11 @@ func SaveService(ctx context.Context, db *sql.DB, s Service) (int64, error) {
 	}
 	if err == nil && replace {
 		err = saveEnv(ctx, tx, s)
+	}
+	for _, check := range checks {
+		if err == nil {
+			err = check(tx)
+		}
 	}
 	if err != nil {
 		return 0, err
@@ -221,8 +241,8 @@ func SetState(ctx context.Context, db *sql.DB, id int64, state string) error {
 func Get(ctx context.Context, db queryer, id int64) (Service, error) {
 	s := Service{ID: id}
 	var data []byte
-	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state,hook IS NOT NULL,on_push FROM services WHERE id=?`, id).
-		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.Hook, &s.OnPush)
+	err := db.QueryRowContext(ctx, `SELECT run_id,project_id,name,kind,source,branch,env,volumes,ports,cpus,memory,state,hook IS NOT NULL,on_push,domain,published FROM services WHERE id=?`, id).
+		Scan(&s.RunID, &s.ProjectID, &s.Name, &s.Kind, &s.Source, &s.Branch, &data, &s.Volumes, &s.Ports, &s.CPUs, &s.Memory, &s.State, &s.Hook, &s.OnPush, &s.Domain, &s.Published)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Service{}, fmt.Errorf("%w. Service not found.", ErrRefused)
 	}
