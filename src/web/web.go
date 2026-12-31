@@ -95,6 +95,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 		loginPage.Execute(w, nil)
 	})
 	mux.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) { handleLogin(sessions, w, r) })
+	mux.HandleFunc("POST /hooks/{id}", func(w http.ResponseWriter, r *http.Request) { handleHook(db, jobs, w, r) })
 
 	return &http.Server{
 		// CrossOriginProtection refuses the forms that other sites send (CSRF).
