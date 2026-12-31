@@ -77,7 +77,7 @@
     </label>
     <label>Source<textarea name="source" rows="4" required spellcheck="false" autocapitalize="none">{{.Source}}</textarea></label>
     <p class="image">Docker Hub or GHCR image, e.g. nginx:alpine</p>
-    <p class="git">Public GitHub or GitLab HTTPS URL. The branch must have a Dockerfile at its root.</p>
+    <p class="git">HTTPS URL of a repository on GitHub or GitLab. A private repository of GitHub works when the GitHub App of arx can read it. The branch must have a Dockerfile at its root.</p>
     <label class="git">Branch<input name="branch" value="{{.Branch}}" maxlength="255" autocapitalize="none" spellcheck="false" placeholder="main"></label>
     <p class="git">Optional. Blank builds the default branch.</p>
     <label class="git"><input type="checkbox" name="on_push"{{if or .OnPush (not .ID)}} checked{{end}}> Deploy on push</label>

@@ -925,3 +925,16 @@ func TestGitHubAppFormsHideTheirErrors(t *testing.T) {
 		t.Errorf("arx asked GitHub %v", api.asked[asked+1:])
 	}
 }
+
+// With the App, a repository of GitHub does not have to be public.
+func TestServiceFormTellsAboutPrivateRepositories(t *testing.T) {
+	s := newSite(t, ip)
+	if _, err := s.db.Exec("INSERT INTO projects(name) VALUES ('Site')"); err != nil {
+		t.Fatal(err)
+	}
+	_, form := s.get("/projects")
+	wantText(t, form, `<p class="git">HTTPS URL of a repository on GitHub or GitLab. A private repository of GitHub works when the GitHub App of arx can read it. The branch must have a Dockerfile at its root.</p>`)
+	if strings.Contains(form, "Public GitHub") {
+		t.Errorf("the form still wants a public repository:\n%s", form)
+	}
+}
