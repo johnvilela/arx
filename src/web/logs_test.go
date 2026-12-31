@@ -166,8 +166,10 @@ func TestLogsPageHasFourFollowersAtMost(t *testing.T) {
 	open := waitingDocker(t)
 	server := httptest.NewServer(NewServer(s.db, s.proxy, s.socket, s.jobs).Handler)
 	t.Cleanup(server.Close)
-	// get returns the answer and the page until the text.
-	get := func(until string) (*http.Response, string) {
+	// get returns the answer and the page until the text. It looks at the
+	// status first: a page that follows has no end, and a test that waits
+	// for one leaves its Docker behind when its time is over.
+	get := func(status int, until string) (*http.Response, string) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/services/1/logs", nil)
 		if err != nil {
@@ -179,6 +181,9 @@ func TestLogsPageHasFourFollowersAtMost(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { res.Body.Close() })
+		if res.StatusCode != status {
+			t.Fatalf("status = %d, want %d", res.StatusCode, status)
+		}
 		page := ""
 		for buffer := make([]byte, 4096); !strings.Contains(page, until); {
 			n, err := res.Body.Read(buffer)
@@ -191,13 +196,13 @@ func TestLogsPageHasFourFollowersAtMost(t *testing.T) {
 	}
 	var followers []*http.Response
 	for range 4 {
-		res, _ := get("started\n")
+		res, _ := get(200, "started\n")
 		followers = append(followers, res)
 	}
-	fifth, page := get("</html>")
+	_, page := get(http.StatusTooManyRequests, "</html>")
 	wantText(t, page, "<title>Logs of Web · arx</title>", "Four pages already follow logs", `href="/services/1"`)
-	if fifth.StatusCode != http.StatusTooManyRequests || strings.Contains(page, "<pre>") || strings.Contains(page, "started") {
-		t.Errorf("the fifth follower = %d, want 429 without logs:\n%s", fifth.StatusCode, page)
+	if strings.Contains(page, "<pre>") || strings.Contains(page, "started") {
+		t.Errorf("the fifth follower has logs:\n%s", page)
 	}
 	// The followers end with Docker: the next visitors get the logs again.
 	if err := os.WriteFile(open, nil, 0o600); err != nil {
@@ -211,8 +216,8 @@ func TestLogsPageHasFourFollowersAtMost(t *testing.T) {
 		wantText(t, string(rest), "finished\n</pre>", "The containers stopped.", "</html>")
 	}
 	for range 5 {
-		if res, page := get("</html>"); res.StatusCode != 200 || !strings.Contains(page, "finished\n</pre>") {
-			t.Errorf("after the end of the followers = %d, want 200 with the logs:\n%s", res.StatusCode, page)
+		if _, page := get(200, "</html>"); !strings.Contains(page, "finished\n</pre>") {
+			t.Errorf("after the end of the followers, the page has no logs:\n%s", page)
 		}
 	}
 }

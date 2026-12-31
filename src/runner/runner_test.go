@@ -726,9 +726,10 @@ func TestRunKeepsTheJobsThatDidNotEndAndTheJobThatJustEnded(t *testing.T) {
 	if err := catalog.SetState(ctx, r.db, web, "Deployed"); err != nil {
 		t.Fatal(err)
 	}
-	// Each file lets one Docker continue.
+	// Each file lets one Docker continue. A Docker without its test ends too:
+	// it does not wait forever when the time of the tests is over.
 	gate := filepath.Join(t.TempDir(), "gate")
-	docker(t, `echo started; until rm `+gate+` 2>/dev/null; do sleep 0.01; done; echo finished`)
+	docker(t, `echo started; until rm `+gate+` 2>/dev/null || ! kill -0 $PPID 2>/dev/null; do sleep 0.01; done; echo finished`)
 	stop := run(t, r)
 	add := func(action string) int64 {
 		t.Helper()
