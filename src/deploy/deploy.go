@@ -21,8 +21,9 @@ import (
 type Spec struct {
 	ID                                                      int64
 	Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory string
-	// Token gets the code of a private Git source. No other step has it.
-	Token string
+	// Token gets the code of a private Git source, and no other step has it.
+	// The code goes to a new folder in Dir until the end of the build.
+	Token, Dir string
 }
 
 type project struct {
@@ -117,7 +118,7 @@ func Up(ctx context.Context, socket string, s Spec, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return p.up(ctx, socket, s.ID, s.Token, out)
+	return p.up(ctx, socket, s.ID, s.Token, s.Dir, out)
 }
 
 // limit is the time that a deployment has. The tests make it short. The
@@ -129,10 +130,10 @@ var (
 
 // With a token, arx gets the code of the Git source first and Docker builds
 // a folder: the build has no token that the repository could read.
-func (p project) up(ctx context.Context, socket string, id int64, token string, out io.Writer) error {
+func (p project) up(ctx context.Context, socket string, id int64, token, dir string, out io.Writer) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, errSlow)
 	defer cancel()
-	err := p.run(ctx, socket, id, token, out)
+	err := p.run(ctx, socket, id, token, dir, out)
 	// Docker only says "signal: killed", as when the server has no memory.
 	if err != nil && context.Cause(ctx) == errSlow {
 		return errSlow
@@ -140,11 +141,14 @@ func (p project) up(ctx context.Context, socket string, id int64, token string, 
 	return err
 }
 
-func (p project) run(ctx context.Context, socket string, id int64, token string, out io.Writer) error {
+func (p project) run(ctx context.Context, socket string, id int64, token, dir string, out io.Writer) error {
 	if app := p.Services["app"]; token != "" && app.Build != "" {
-		// shortcut: the temporary folder is memory on some distributions,
-		// use a folder on the disk when a repository is too large for it.
-		dir, err := os.MkdirTemp("", "arx-source-")
+		// The folder of arx on the disk, for arx only: the temporary folder
+		// is memory on some distributions.
+		err := os.MkdirAll(dir, 0o700)
+		if err == nil {
+			dir, err = os.MkdirTemp(dir, "")
+		}
 		if err != nil {
 			return err
 		}

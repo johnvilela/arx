@@ -82,6 +82,8 @@ The following settings apply to the only container or to `app` in a stack.
 
 Arx builds a private repository of GitHub when the GitHub App of arx is installed on it. For each deployment, arx asks GitHub for a token that can only read this one repository and that ends after 1 hour. Arx gets the code with Git on the server, and Docker then builds it. Only Git has the token. It is not in the build: the Dockerfile of the repository cannot read it. It is not in the image, in the output of the job or in the list of the processes of the server.
 
+During the build, the code is on the disk in a folder that only arx can read, next to the output of the jobs (default on the VPS is `/var/lib/arx/arx.db.logs/source`). Arx removes it at the end of the build, also when the build fails, and when arx starts after a crash.
+
 When the App is not installed on a repository, arx builds it as a public one. A private repository then fails, and the output tells you to choose the repository in the App.
 
 A private repository has three limits:

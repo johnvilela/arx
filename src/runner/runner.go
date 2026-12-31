@@ -101,6 +101,10 @@ func (r *Runner) path(job Job) string {
 // dashboard shows what is wrong. The log gets the reason, and the next
 // request tries again.
 func (r *Runner) Run(ctx context.Context) {
+	// A build that arx did not end left the code of a private repository.
+	if err := os.RemoveAll(filepath.Join(r.dir, "source")); err != nil {
+		log.Printf("the code of an old build stays: %v", err)
+	}
 	defer r.stop()
 	for ctx.Err() == nil {
 		job, jobCtx, err := r.take(ctx)
@@ -244,6 +248,7 @@ func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Write
 		spec := s.Spec()
 		var reason error
 		spec.Token, reason = sourceToken(ctx, r.db, s.Source)
+		spec.Dir = filepath.Join(r.dir, "source")
 		if err = deploy.Up(ctx, r.socket, spec, out); err != nil {
 			err = errors.Join(err, reason)
 		}

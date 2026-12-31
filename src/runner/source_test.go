@@ -1,12 +1,14 @@
 package runner
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -122,6 +124,16 @@ func TestRunGetsPrivateCodeWithATokenOfTheApp(t *testing.T) {
 	if !strings.Contains(got, "GIT_CONFIG_VALUE_0=Authorization: Basic "+tokenForms[1]+"\n") || !strings.HasPrefix(got, "clone ") {
 		t.Errorf("Git did not get the token of the App:\n%s", got)
 	}
+	// The code goes to the disk, next to the output of the jobs, and does not
+	// stay there.
+	arguments, _, _ := strings.Cut(got, "\n")
+	folder := filepath.Join(r.dir, "source")
+	if dest := arguments[strings.LastIndex(arguments, " ")+1:]; filepath.Dir(dest) != folder {
+		t.Errorf("the code went to %s, want a folder in %s", dest, folder)
+	}
+	if left, err := os.ReadDir(folder); err != nil || len(left) != 0 {
+		t.Errorf("the code stays on the server: %v, %v", left, err)
+	}
 	// Docker builds the folder with the code, and has no token.
 	if !strings.Contains(output, `"build":"/`) || strings.Contains(output, "github.com") {
 		t.Errorf("Docker did not build the code that Git got:\n%s", output)
@@ -235,5 +247,36 @@ func TestRunTellsWhyItHasNoToken(t *testing.T) {
 			t.Errorf("%s: arx asked the first GitHub %v", name, *asked)
 		}
 		stop()
+	}
+}
+
+// A crash or a power cut in the middle of a build leaves the code of a
+// private repository on the disk: the next start removes it.
+func TestRunRemovesTheCodeThatACrashLeft(t *testing.T) {
+	r, _ := start(t)
+	left := filepath.Join(r.dir, "source", "123", "main.go")
+	if err := os.MkdirAll(filepath.Dir(left), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(left, []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.Run(ctx)
+	if _, err := os.Stat(filepath.Join(r.dir, "source")); !os.IsNotExist(err) {
+		t.Errorf("the code is still on the disk: %v", err)
+	}
+	// arx stays when it cannot remove the code: the log tells it.
+	r, _ = start(t)
+	if err := os.WriteFile(r.dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	r.Run(ctx)
+	if !strings.Contains(logged.String(), "the code of an old build stays") {
+		t.Errorf("the log has no reason: %q", &logged)
 	}
 }

@@ -78,7 +78,7 @@ func main(){
 			c.PullPolicy = "never"
 			p.Services[id] = c
 		}
-		if err := p.up(t.Context(), socket, id, "", nil); err != nil {
+		if err := p.up(t.Context(), socket, id, "", "", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -214,7 +214,7 @@ func main(){
 		c := p.Services["app"]
 		c.Build = strings.Replace(c.Build, "https://github.com/test/app.git", server.URL+"/app.git", 1)
 		p.Services["app"] = c
-		if err := p.up(t.Context(), socket, id, "", nil); err != nil {
+		if err := p.up(t.Context(), socket, id, "", "", nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := docker("inspect", "--format", `{{index .Config.Labels "revision"}}`, list()); got != want {
@@ -251,8 +251,8 @@ func main(){
 		backend.ServeHTTP(w, r)
 	}))
 	defer locked.Close()
+	// The folder of arx for the code.
 	temporary := t.TempDir()
-	t.Setenv("TMPDIR", temporary)
 	private := func(address, branch, token string) (string, error) {
 		t.Helper()
 		p, err := (Spec{Kind: "git", Source: "https://github.com/test/app", Branch: branch}).project()
@@ -263,7 +263,7 @@ func main(){
 		c.Build = strings.Replace(c.Build, "https://github.com/test/app.git", address, 1)
 		p.Services["app"] = c
 		var out strings.Builder
-		err = p.up(t.Context(), socket, id, token, &out)
+		err = p.up(t.Context(), socket, id, token, temporary, &out)
 		for _, secret := range []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))} {
 			if token != "" && strings.Contains(out.String()+fmt.Sprint(err), secret) {
 				t.Errorf("the output or the error shows the token:\n%s\n%v", &out, err)
