@@ -96,7 +96,7 @@ A push can deploy a service without a click, in two ways. Both deploy only the b
 
 The first deployment of a service is yours: before it, a push or a webhook deploys nothing, so you have the time to set the variables and the limits. A push or a webhook also does not start a service that you stopped. The answer of arx tells the reason.
 
-The history shows the commit of the push. Requests while a deployment waits add no second job.
+A deployment builds the newest commit of the branch at the time it runs. The history shows the commit of the push that asked for it: after other pushes, the deployment can build a newer one. Requests while a deployment waits add no second job.
 
 ### GitHub App
 
