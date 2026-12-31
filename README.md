@@ -52,7 +52,7 @@ Cancel the jobs of a service before deleting it: a service with a job that waits
 Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
 
 - **Docker image** pulls a public Docker Hub or GHCR image on deployment. Use a digest to pin a version.
-- **Git + Dockerfile** builds a public HTTPS repository on github.com or gitlab.com. Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch.
+- **Git + Dockerfile** builds a public HTTPS repository on github.com or gitlab.com. Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch. **Deploy on push** deploys the service after a push to this branch on GitHub: see [Deploy on push](#deploy-on-push).
 - **Docker Compose** accepts a small YAML subset with 1–16 image services. Use two spaces per level, with no extra keys, comments or blank lines. Arx builds its own Compose configuration. It rejects privileged settings and host mounts.
 
 ```yaml
@@ -70,19 +70,29 @@ The following settings apply to the only container or to `app` in a stack.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps.
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
 
-## Webhook
+## Deploy on push
 
-A webhook deploys a service without a click, for example after a push. On the page of a service, choose **Make a webhook**. Arx shows the address and a secret one time: copy them. **New secret** replaces the secret, and **Remove** turns the webhook off. Arx encrypts the secret in SQLite with the same key file as the variables.
+A push can deploy a service without a click, in two ways. Both deploy only the branch of the service, or the default branch of the repository when the service has no branch. Arx does nothing for another branch, a tag, a deleted branch or another event. The history shows the commit of the push. Requests while a deployment waits add no second job.
+
+### GitHub App
+
+With the GitHub App, GitHub tells arx about each push to the repositories of the App, at `/hooks/github`. Arx deploys every Git service that builds this repository from github.com, when **Deploy on push** is on in its settings. A new service has it on. A service that is older than this setting has it off: turn it on in its settings.
+
+Arx accepts these events only with the signature of GitHub (`X-Hub-Signature-256`), made with the webhook secret of the App. A token does not work here.
+
+### Webhook of a service
+
+For GitLab, a script or a CI job. On the page of a service, choose **Make a webhook**. Arx shows the address and a secret one time: copy them. **New secret** replaces the secret, and **Remove** turns the webhook off. Arx encrypts the secret in SQLite with the same key file as the variables.
 
 Send a `POST` request to the address, with the secret in one of three ways:
 
-- **GitHub** signs the request (`X-Hub-Signature-256`). In the repository, open **Settings**, **Webhooks** and **Add webhook**. Enter the address as the payload URL, choose the content type `application/json`, enter the secret and keep the push event.
 - **GitLab** sends the secret (`X-Gitlab-Token`). In the project, open **Settings**, **Webhooks** and **Add new webhook**. Enter the address, enter the secret as the secret token and choose **Push events**.
-- **A script or a CI job** sends a bearer token: `curl -X POST -H "Authorization: Bearer SECRET" https://arx.example.com/hooks/123`.
+- **A script or a CI job** sends a bearer token: `curl -X POST -H "Authorization: Bearer SECRET" https://arx.example.com/hooks/123`. This request always deploys.
+- **GitHub without the App** signs the request (`X-Hub-Signature-256`). In the repository, open **Settings**, **Webhooks** and **Add webhook**. Enter the address as the payload URL, choose the content type `application/json`, enter the secret and keep the push event.
 
-A push from GitHub or GitLab deploys only the branch of the service, or the default branch of the repository when the service has no branch. Arx does nothing for another branch, a tag, a deleted branch or another event. A request from a script always deploys. The history shows the commit of the push. Requests while a deployment waits add no second job.
+### Safety
 
-GitHub and GitLab need the public HTTPS address of arx. The secret is never a part of the address. A request without the correct secret, or with a body of more than 1 MiB, gets the same answer as an address that does not exist: 404.
+GitHub and GitLab need the public HTTPS address of arx. A secret is never a part of an address. A request without the correct signature or secret, or with a body of more than 1 MiB, gets the same answer as an address that does not exist: 404.
 
 ## GitHub
 
