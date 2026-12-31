@@ -158,6 +158,7 @@ func TestInvalidService(t *testing.T) {
 		func(s *Service) { s.Name = "bad!" },
 		func(s *Service) { s.ProjectID = 999 },
 		func(s *Service) { s.Source = "--privileged" },
+		func(s *Service) { s.Kind, s.Source, s.Branch = "git", "https://github.com/org/repo", "main:../.." },
 		func(s *Service) { s.Env = "KEY=supersecret\nKEY=again" },
 		func(s *Service) { s.Volumes = "/:/host" },
 		func(s *Service) { s.Ports = "22:22" },
@@ -209,7 +210,7 @@ func TestStorageFailures(t *testing.T) {
 	if _, err := db.Exec("DROP TABLE projects; CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES ('bad','site')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("CREATE TABLE services(id,project_id,name,kind,source,env_names,volumes,ports,state)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE services(id,project_id,name,kind,source,branch,env_names,volumes,ports,state)"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Projects(ctx, db); err == nil {
@@ -378,9 +379,35 @@ func TestSeparateDockerResourcesAcrossDatabases(t *testing.T) {
 }
 
 func TestSpecUsesTheDockerID(t *testing.T) {
-	s := Service{ID: 3, RunID: 77, Kind: "image", Source: "nginx", Env: "A=1", Volumes: "data:/data", Ports: "8080:80"}
-	want := deploy.Spec{ID: 77, Kind: "image", Source: "nginx", Env: "A=1", Volumes: "data:/data", Ports: "8080:80"}
+	s := Service{ID: 3, RunID: 77, Kind: "image", Source: "nginx", Branch: "dev", Env: "A=1", Volumes: "data:/data", Ports: "8080:80"}
+	want := deploy.Spec{ID: 77, Kind: "image", Source: "nginx", Branch: "dev", Env: "A=1", Volumes: "data:/data", Ports: "8080:80"}
 	if got := s.Spec(); got != want {
 		t.Fatalf("spec = %+v, want %+v", got, want)
 	}
+}
+
+func TestBranch(t *testing.T) {
+	db, _ := database(t)
+	ctx := t.Context()
+	s := service(t, db)
+	s.Kind, s.Source, s.Branch = "git", "https://github.com/org/repo", " release/1.2\n"
+	id, err := SaveService(ctx, db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := func(branch string) {
+		t.Helper()
+		got, err := Get(ctx, db, id)
+		list, listErr := Projects(ctx, db)
+		if err != nil || listErr != nil || got.Branch != branch || list[0].Services[0].Branch != branch {
+			t.Fatalf("branch = %q, %v, list = %+v, %v, want %q", got.Branch, err, list, listErr, branch)
+		}
+	}
+	want("release/1.2")
+	// The form also sends the hidden field of another source.
+	s.ID, s.Kind, s.Source, s.Branch = id, "image", "nginx", "main:../.."
+	if _, err := SaveService(ctx, db, s); err != nil {
+		t.Fatal(err)
+	}
+	want("")
 }

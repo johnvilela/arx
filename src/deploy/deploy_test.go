@@ -35,6 +35,15 @@ func TestProject(t *testing.T) {
 			if tc.kind == "git" && app.Build != tc.source+".git" {
 				t.Error("invalid remote context")
 			}
+			// Only a Git source has a branch.
+			s.Branch = "release/1.2"
+			project, err = s.project()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := project.Services[tc.service].Build, map[bool]string{true: tc.source + ".git#release/1.2"}[tc.kind == "git"]; got != want {
+				t.Errorf("build = %q, want %q", got, want)
+			}
 			if tc.kind != "git" && app.PullPolicy != "always" {
 				t.Error("stale image on redeploy")
 			}
@@ -52,6 +61,8 @@ func TestInvalidDeployment(t *testing.T) {
 	for _, s := range []Spec{
 		{ID: 1, Kind: "image", Source: "--help"},
 		{ID: 1, Kind: "image", Source: "nginx", Volumes: "/:/host"},
+		{ID: 1, Kind: "git", Source: "https://github.com/example/demo", Branch: "main:../.."},
+		{ID: 1, Kind: "image", Source: "nginx", Branch: "a#b"},
 		{ID: 1, Kind: "compose", Source: strings.Replace(stack, "app:", "web:", 1), Env: "KEY=abc"},
 	} {
 		if _, err := s.project(); err == nil {

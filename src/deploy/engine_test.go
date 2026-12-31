@@ -182,26 +182,37 @@ func main(){
 	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "local fixture")
 	server := httptest.NewServer(&cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root}})
 	defer server.Close()
-	p, err := (Spec{Kind: "git", Source: "https://github.com/test/app"}).project()
-	if err != nil {
-		t.Fatal(err)
+	// Only the address of the repository changes here: production adds the branch.
+	wantRevision := func(branch, want string) {
+		t.Helper()
+		p, err := (Spec{Kind: "git", Source: "https://github.com/test/app", Branch: branch}).project()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := p.Services["app"]
+		c.Build = strings.Replace(c.Build, "https://github.com/test/app.git", server.URL+"/app.git", 1)
+		p.Services["app"] = c
+		if err := p.up(t.Context(), socket, id, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := docker("inspect", "--format", `{{index .Config.Labels "revision"}}`, list()); got != want {
+			t.Errorf("branch %q has revision %q, want %q", branch, got, want)
+		}
 	}
-	c := p.Services["app"]
-	c.Build = server.URL + "/app.git"
-	p.Services["app"] = c
-	if err := p.up(t.Context(), socket, id, nil); err != nil {
-		t.Fatal(err)
+	revise := func(label string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY app /app\nLABEL revision="+label+"\nENTRYPOINT [\"/app\"]\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qam", label)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY app /app\nLABEL revision=two\nENTRYPOINT [\"/app\"]\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qam", "second revision")
-	if err := p.up(t.Context(), socket, id, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := docker("inspect", "--format", "{{.Config.Labels.revision}}", list()); got != "two" {
-		t.Error("stale Git revision")
-	}
+	wantRevision("", "")
+	revise("two")
+	wantRevision("", "two")
+	run("checkout", "-qb", "release/next")
+	revise("branch")
+	run("checkout", "-q", "-")
+	wantRevision("release/next", "branch")
 	if err := Down(t.Context(), socket, id); err != nil {
 		t.Fatal(err)
 	}

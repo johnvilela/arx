@@ -103,15 +103,20 @@ func TestOpenFailsWhenFileIsNotADatabase(t *testing.T) {
 
 // A database from before the versions has the first tables and version 0.
 func TestOpenUpgradesAnOldDatabase(t *testing.T) {
+	all := migrations
+	defer func() { migrations = all }()
+	migrations = all[:1]
 	path := filepath.Join(t.TempDir(), "arx.db")
 	db, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("DROP TABLE settings; PRAGMA user_version = 0"); err != nil {
+	if _, err := db.Exec(`DROP TABLE settings; PRAGMA user_version = 0; INSERT INTO projects(name) VALUES ('Site');
+		INSERT INTO services(project_id,name,kind,source,volumes,ports) VALUES (1,'Web','image','nginx','','')`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
+	migrations = all
 	db, err = Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +124,11 @@ func TestOpenUpgradesAnOldDatabase(t *testing.T) {
 	defer db.Close()
 	if _, err := db.Exec("INSERT INTO settings (name, value) VALUES ('a', 'b')"); err != nil {
 		t.Errorf("the upgrade did not make the table: %v", err)
+	}
+	// Its services keep working: the settings of later versions are empty.
+	var branch string
+	if err := db.QueryRow("SELECT branch FROM services WHERE name='Web'").Scan(&branch); err != nil || branch != "" {
+		t.Errorf("branch = %q, %v", branch, err)
 	}
 }
 

@@ -49,7 +49,7 @@
         <article>
           <div class="row">
             <h3>{{.Name}}</h3>
-            <span>{{if eq .Kind "compose"}}Compose{{else}}{{.Source}}{{end}}</span>
+            <span>{{if eq .Kind "compose"}}Compose{{else}}{{.Source}}{{end}}{{with .Branch}}, branch {{.}}{{end}}</span>
             {{with .Ports}}<code>127.0.0.1:{{.}}</code>{{end}}
             <span class="state {{if eq .State "Deployed"}}good{{else if eq .State "Failed"}}bad{{else if ne .State "Draft"}}wait{{end}}">{{.State}}</span>
             <form method="post" class="launch">
@@ -100,7 +100,9 @@
     </label>
     <label>Source<textarea name="source" rows="4" required spellcheck="false" autocapitalize="none">{{.Source}}</textarea></label>
     <p class="image">Docker Hub or GHCR image, e.g. nginx:alpine</p>
-    <p class="git">Public GitHub or GitLab HTTPS URL. The default branch must have a Dockerfile at its root.</p>
+    <p class="git">Public GitHub or GitLab HTTPS URL. The branch must have a Dockerfile at its root.</p>
+    <label class="git">Branch<input name="branch" value="{{.Branch}}" maxlength="255" autocapitalize="none" spellcheck="false" placeholder="main"></label>
+    <p class="git">Optional. Blank builds the default branch.</p>
     <div class="compose">Use images only. Settings apply to app or the only service.
       <pre>services:
   app:

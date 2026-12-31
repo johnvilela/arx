@@ -73,7 +73,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, socket st
 		project, _ := strconv.ParseInt(field("project"), 10, 64)
 		_, err = catalog.SaveService(ctx, db, catalog.Service{
 			ID: id, ProjectID: project, Name: field("name"),
-			Kind: field("kind"), Source: field("source"),
+			Kind: field("kind"), Source: field("source"), Branch: field("branch"),
 			Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
 		})
 	case "deploy", "delete-service":

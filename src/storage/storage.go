@@ -59,7 +59,10 @@ const schema = `
 
 // Each start runs the migrations that the database does not have. Never
 // change a migration that is in a release: add a new one at the end.
-var migrations = []string{schema}
+var migrations = []string{
+	schema,
+	"ALTER TABLE services ADD COLUMN branch TEXT NOT NULL DEFAULT ''",
+}
 
 func migrate(db *sql.DB) error {
 	var version int

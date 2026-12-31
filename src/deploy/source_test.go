@@ -58,3 +58,20 @@ func TestSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestBranch(t *testing.T) {
+	for _, branch := range []string{"", "main", "v2", "release/1.2", "feature/my_fix-2", strings.Repeat("x", 255)} {
+		if !ValidBranch(branch) {
+			t.Errorf("rejected %q", branch)
+		}
+	}
+	// BuildKit reads "#ref:folder" and "?ref=" in the address of the build.
+	for _, branch := range []string{
+		"..", "a..b", "a/../b", "main:folder", "main:../..", "a#b", "a?ref=b", "a&b", "a=b", "a b", " main", "main\n", "a\tb", "a\x00b", "a\x7fb",
+		"-b", "--upload-pack=id", "/main", ".git", "$HOME", "${HOME}", "a\\b", "a~1", "a^", "a@{1}", "*", "a;id", "a|id", "`id`", "a%2e%2e", "ramo-é", strings.Repeat("x", 256),
+	} {
+		if ValidBranch(branch) {
+			t.Errorf("accepted %q", branch)
+		}
+	}
+}

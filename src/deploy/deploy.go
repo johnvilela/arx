@@ -18,8 +18,8 @@ import (
 // Spec identifies one Arx service. Its immutable database ID determines
 // project and volume names, so renaming the service preserves its data.
 type Spec struct {
-	ID                                int64
-	Kind, Source, Env, Volumes, Ports string
+	ID                                        int64
+	Kind, Source, Branch, Env, Volumes, Ports string
 }
 
 type project struct {
@@ -41,7 +41,7 @@ type container struct {
 
 // Never interpolate environment values or share them with sidecars.
 func (s Spec) project() (project, error) {
-	if !Valid(s.Kind, s.Source) || !ValidSettings(s.Env, s.Volumes, s.Ports) {
+	if !Valid(s.Kind, s.Source) || !ValidBranch(s.Branch) || !ValidSettings(s.Env, s.Volumes, s.Ports) {
 		return project{}, errors.New("invalid deployment settings")
 	}
 	app := "app"
@@ -50,7 +50,11 @@ func (s Spec) project() (project, error) {
 	case "image":
 		p.Services[app] = container{Image: s.Source}
 	case "git":
-		p.Services[app] = container{Build: strings.TrimSuffix(s.Source, ".git") + ".git"}
+		build := strings.TrimSuffix(s.Source, ".git") + ".git"
+		if s.Branch != "" {
+			build += "#" + s.Branch
+		}
+		p.Services[app] = container{Build: build}
 	case "compose":
 		entries := services(s.Source)
 		for id, e := range entries {

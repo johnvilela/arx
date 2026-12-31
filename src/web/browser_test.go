@@ -174,8 +174,11 @@ func TestProjectsPage(t *testing.T) {
  addEventListener("load",()=>{
  const form=document.querySelector(".editor");
  form.closest("details").open=true;
- form.querySelector("select").value="compose";
- const visible=form.querySelector(".compose").checkVisibility()&&!form.querySelector(".git").checkVisibility();
+ const select=form.querySelector("select"),branch=form.querySelector("[name=branch]");
+ select.value="git";
+ const git=branch.checkVisibility();
+ select.value="compose";
+ const visible=git&&!branch.checkVisibility()&&form.querySelector(".compose").checkVisibility()&&!form.querySelector(".git").checkVisibility();
  document.title=[visible,...[320,768,1280].map(width=>{
  document.body.style.width=width+"px";
  return document.body.scrollWidth<=width;

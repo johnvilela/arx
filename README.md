@@ -46,7 +46,7 @@ Open **Projects**, create a project and choose **New service**. Save the setting
 Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
 
 - **Docker image** pulls a public Docker Hub or GHCR image on deployment. Use a digest to pin a version.
-- **Git + Dockerfile** builds the default branch of a public HTTPS repository on github.com or gitlab.com. Supply the repository URL without credentials. Put the Dockerfile at the repository root.
+- **Git + Dockerfile** builds a public HTTPS repository on github.com or gitlab.com. Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch.
 - **Docker Compose** accepts a small YAML subset with 1–16 image services. Use two spaces per level, with no extra keys, comments or blank lines. Arx builds its own Compose configuration. It rejects privileged settings and host mounts.
 
 ```yaml

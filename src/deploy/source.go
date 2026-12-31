@@ -12,6 +12,7 @@ import (
 var (
 	image  = regexp.MustCompile(`^((docker\.io|ghcr\.io)/)?([a-z0-9][a-z0-9_-]*/)*[a-z0-9][a-z0-9_.-]*(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})?$`)
 	repo   = regexp.MustCompile(`^https://(github\.com|gitlab\.com)/[a-zA-Z0-9][a-zA-Z0-9_-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+	ref    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$`)
 	name   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 	key    = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 	target = regexp.MustCompile(`^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$`)
@@ -28,6 +29,12 @@ func Valid(kind, source string) bool {
 		return len(source) <= 65536 && services(source) != nil
 	}
 	return false
+}
+
+// ValidBranch keeps a branch from changing the build: BuildKit reads
+// "#ref:folder" and "?ref=" in the address. Empty is the default branch.
+func ValidBranch(branch string) bool {
+	return branch == "" || ref.MatchString(branch) && !strings.Contains(branch, "..")
 }
 
 // Parse only service names and images. Never pass submitted YAML to

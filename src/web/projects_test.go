@@ -132,3 +132,35 @@ func TestProjectChangesDoNotOverlap(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestServiceBranch(t *testing.T) {
+	s := newSite(t, ip)
+	if _, err := s.db.Exec("INSERT INTO projects(name) VALUES ('Site')"); err != nil {
+		t.Fatal(err)
+	}
+	// save returns the answer to the form and the page after it.
+	save := func(status int, id, kind, source, branch string) (string, string) {
+		t.Helper()
+		code, answer := s.send(projectPost(url.Values{"action": {"service"}, "id": {id}, "project": {"1"}, "name": {"Web"}, "kind": {kind}, "source": {source}, "branch": {branch}}))
+		if code != status {
+			t.Fatalf("branch %q: got %d, want %d", branch, code, status)
+		}
+		_, page := s.send(httptest.NewRequest("GET", "/projects", nil))
+		return answer, page
+	}
+	const saved = `name="branch" value="release/1.2"`
+	_, page := save(303, "0", "git", "https://github.com/org/repo", "release/1.2")
+	wantText(t, page, saved, "https://github.com/org/repo, branch release/1.2")
+	// A branch cannot add a folder or an option to the address of the build.
+	answer, page := save(422, "1", "git", "https://github.com/org/repo", "main:../..")
+	wantText(t, answer, "Check the deployment source and branch")
+	wantText(t, page, saved)
+	if strings.Contains(answer+page, "main:") {
+		t.Error("the page shows the refused branch")
+	}
+	// Another source has no branch: the form still sends the hidden field.
+	_, page = save(303, "1", "image", "nginx", "release/1.2")
+	if strings.Contains(page, "release/1.2") {
+		t.Errorf("an image has a branch:\n%s", page)
+	}
+}
