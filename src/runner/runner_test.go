@@ -913,3 +913,19 @@ func TestJobsFailOnADamagedRow(t *testing.T) {
 		t.Errorf("jobs = %+v, want an error", jobs)
 	}
 }
+
+func TestJobShowsItsTimes(t *testing.T) {
+	job := Job{QueuedAt: 1798690500, StartedAt: 1798690510, FinishedAt: 1798690575}
+	if got := job.When(); got != "2026-12-31 04:15 UTC" {
+		t.Errorf("when = %q", got)
+	}
+	if got := job.Took(); got != "1m5s" {
+		t.Errorf("took = %q, want 1m5s", got)
+	}
+	// A job that did not start or did not end has no duration.
+	for _, job := range []Job{{QueuedAt: 5, FinishedAt: 9}, {QueuedAt: 5, StartedAt: 7}} {
+		if got := job.Took(); got != "" {
+			t.Errorf("%+v took %q, want nothing", job, got)
+		}
+	}
+}

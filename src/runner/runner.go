@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"time"
 
 	"arx/src/catalog"
 	"arx/src/deploy"
@@ -246,6 +247,18 @@ func (r *Runner) Follow(ctx context.Context, jobID int64, w io.Writer) (Job, err
 
 // Ended tells that the job will not run, or not run more.
 func (j Job) Ended() bool { return j.State != "Queued" && j.State != "Running" }
+
+// When returns the time of the request. The server does not know the time
+// zone of the reader.
+func (j Job) When() string { return time.Unix(j.QueuedAt, 0).UTC().Format("2006-01-02 15:04 UTC") }
+
+// Took returns how long the job ran, or nothing before its end.
+func (j Job) Took() string {
+	if j.StartedAt == 0 || j.FinishedAt == 0 {
+		return ""
+	}
+	return (time.Duration(j.FinishedAt-j.StartedAt) * time.Second).String()
+}
 
 // The actions that a job can run. Each one changes the state of its service
 // and writes the output of Docker to out.
