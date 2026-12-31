@@ -48,12 +48,13 @@ type connection struct {
 // start returns the state for the session. The one that waits stays when the
 // same session opens the page again for the same owner, for example in a
 // second tab after the click that makes the App on GitHub. Its hour is from
-// its first start.
+// its first start. A state that waits again does not stay: it takes only the
+// code that it had, and the admin who starts again makes a new App.
 func (c *connection) start(session, org string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	digest := sha256.Sum256([]byte(session))
-	if c.state == "" || subtle.ConstantTimeCompare(digest[:], c.session[:]) != 1 || org != c.org || time.Since(c.started) >= connectionTime {
+	if c.state == "" || c.code != nil || subtle.ConstantTimeCompare(digest[:], c.session[:]) != 1 || org != c.org || time.Since(c.started) >= connectionTime {
 		c.state, c.session, c.org, c.started, c.code = rand.Text(), digest, org, time.Now(), nil
 		c.turn++
 	}

@@ -1223,6 +1223,37 @@ func TestGitHubAppStateThatWaitsAgainTakesOnlyItsCode(t *testing.T) {
 	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
 }
 
+// After a failure of GitHub the page also offers "Start the connection
+// again": the admin makes a new App on GitHub, and it has another code. The
+// state that waits again takes only its own code, so the page must give a
+// new state.
+func TestGitHubAppStartsAgainAfterGitHubGaveNoAnswer(t *testing.T) {
+	api := fakeAPI(t)
+	api.conversion = http.StatusInternalServerError
+	capture(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	old := b.start(t, s.cookie)
+	if rec := b.get("/github/connect?code=good-code&state="+old, s.cookie); rec.Code != http.StatusBadGateway {
+		t.Fatalf("GitHub fails: status = %d, want 502", rec.Code)
+	}
+	api.Lock()
+	api.conversion = http.StatusCreated
+	api.Unlock()
+	state := b.start(t, s.cookie)
+	if state == old {
+		t.Fatal("the page gave the state that waits for another code")
+	}
+	// The address of "Try again" is of the connection that the admin left.
+	if rec := b.get("/github/connect?code=good-code&state="+old, s.cookie); rec.Code != http.StatusForbidden {
+		t.Errorf("the old address after a new start = %d, want 403", rec.Code)
+	}
+	if rec := b.get("/github/connect?code=other-code&state="+state, s.cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("the new App = %d, want 303:\n%s", rec.Code, rec.Body)
+	}
+	s.wantApp(t, otherApp, appKey(), "the-secret-of-mallory")
+}
+
 // A refusal of GitHub ends the connection: the code is not good.
 func TestGitHubAppConnectionEndsWhenGitHubRefuses(t *testing.T) {
 	api := fakeAPI(t)
