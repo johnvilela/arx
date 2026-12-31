@@ -112,47 +112,18 @@ func (l live) Write(p []byte) (int, error) {
 	return l.ResponseWriter.Write(p)
 }
 
-// pageText writes the output of Docker as the text of a page: without the
-// control characters and the escape sequences of a terminal, which can
-// cross two writes, and with the HTML escaped.
+// pageText writes the output of Docker as the text of a page: without what
+// a terminal obeys, and with the HTML escaped.
 type pageText struct {
-	w        io.Writer
-	flush    func() error
-	sequence int // 0 in the text, 1 after ESC, 2 after ESC [, 3 after ESC ].
+	w     io.Writer
+	flush func() error
+	plain runner.Plain
 }
 
 func (t *pageText) Write(p []byte) (int, error) {
-	text := make([]byte, 0, len(p))
-	for _, b := range p {
-		switch {
-		case b == 0x1b:
-			t.sequence = 1
-		case b < ' ' || b == 0x7f: // A control character ends a sequence.
-			t.sequence = 0
-			if b == '\n' || b == '\t' {
-				text = append(text, b)
-			}
-		case t.sequence == 1: // A byte up to / continues, another one ends.
-			switch {
-			case b == '[':
-				t.sequence = 2
-			case b == ']':
-				t.sequence = 3
-			case b > '/':
-				t.sequence = 0
-			}
-		case t.sequence == 2: // After the parameters, a byte from @ on ends.
-			if b >= '@' {
-				t.sequence = 0
-			}
-		case t.sequence == 3: // A title or a link ends with a control character.
-		default:
-			text = append(text, b)
-		}
-	}
 	// One write: a page that stays open gives each write its own time.
 	var safe bytes.Buffer
-	template.HTMLEscape(&safe, text)
+	template.HTMLEscape(&safe, t.plain.Text(p))
 	t.w.Write(safe.Bytes())
 	t.flush()
 	return len(p), nil

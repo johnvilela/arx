@@ -32,6 +32,7 @@ func TestLogsPageShowsTheLogsAsText(t *testing.T) {
 		printf 'app-1  | 2026-12-31T04:17:28Z <script>alert(1)</script>\n'
 		printf 'app-1  | </pre><img src=x onerror=alert(2)> a & b "c"\n'
 		printf '\r\033[Kapp-1 exited with code 0\n'
+		printf 'cut \033[3'; sleep 0.05; printf '1mlater\033'; sleep 0.05; printf '[0m.\n'
 		printf '\033[1;31mred\033[0m\033]0;x\007\n'`)
 	var project string
 	if err := s.db.QueryRow("SELECT 'arx-s'||run_id FROM services").Scan(&project); err != nil {
@@ -45,11 +46,11 @@ func TestLogsPageShowsTheLogsAsText(t *testing.T) {
 		" --project-name "+project+" --env-file /dev/null logs --follow --tail 200 --timestamps\n",
 		"&lt;script&gt;alert(1)&lt;/script&gt;\n",
 		"&lt;/pre&gt;&lt;img src=x onerror=alert(2)&gt; a &amp; b &#34;c&#34;\n",
-		"\napp-1 exited with code 0\n", "\nred\n</pre>", "The containers stopped.")
+		"\napp-1 exited with code 0\ncut later.\nred\n</pre>", "The containers stopped.")
 	if !strings.HasSuffix(strings.TrimSpace(body), "</html>") {
 		t.Errorf("the page has no end:\n%s", body)
 	}
-	for _, bad := range []string{"<script>alert", "<img src=x", "\x1b", "\a", "\r", "[K", "[1;31m", "[0m", "0;x"} {
+	for _, bad := range []string{"<script>alert", "<img src=x", "\x1b", "\a", "\r", "[K", "[1;31m", "[0m", "31m", "0;x"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the page has %q:\n%q", bad, body)
 		}

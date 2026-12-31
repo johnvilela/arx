@@ -201,11 +201,11 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 		err = r.CheckPort(ports)
 	}
 	if err == nil {
-		err = actions[job.Action](ctx, r, job.ServiceID, &output{r, file, limit})
+		err = actions[job.Action](ctx, r, job.ServiceID, &output{r: r, file: file, left: limit})
 	}
 	if err != nil {
 		// The reason, also when Docker did not start. It has no secret.
-		if _, writeErr := fmt.Fprintf(file, "\n%v\n", err); writeErr != nil {
+		if _, writeErr := fmt.Fprintf(file, "\n%s\n", new(Plain).Text([]byte(err.Error()))); writeErr != nil {
 			log.Printf("the output of the job %d: %v", job.ID, writeErr) // No page can show the reason.
 		}
 	}
@@ -214,9 +214,10 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 
 // output saves the output of Docker and tells the followers about it.
 type output struct {
-	r    *Runner
-	file *os.File
-	left int // The bytes that the file still takes.
+	r     *Runner
+	file  *os.File
+	left  int // The bytes that the file still takes.
+	plain Plain
 }
 
 func (o *output) Write(p []byte) (int, error) {
@@ -226,14 +227,18 @@ func (o *output) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	defer o.r.tell()
+	// The admin reads the file in a terminal, which must obey nothing in it.
+	size := len(p)
+	p = o.plain.Text(p)
 	if len(p) <= o.left {
 		o.left -= len(p)
-		return o.file.Write(p)
+		_, err := o.file.Write(p)
+		return size, err
 	}
 	o.file.Write(p[:o.left])
 	o.file.WriteString("\nThe output is longer than 4 MiB: arx cut it here.\n")
 	o.left = -1
-	return len(p), nil
+	return size, nil
 }
 
 func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Writer) error {

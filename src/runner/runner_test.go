@@ -779,7 +779,7 @@ func TestOutputWakesTheFollowersOnlyWhenTheFileGrows(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	out := &output{r, file, 10}
+	out := &output{r: r, file: file, left: 10}
 	// wakes counts the writes that wake the followers.
 	wakes := func(parts ...string) (count int) {
 		for _, part := range parts {

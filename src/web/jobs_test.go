@@ -303,6 +303,25 @@ func TestJobPageShowsTheOutputAsText(t *testing.T) {
 	}
 }
 
+// The file of a job from before arx cleaned the output, or one that somebody
+// changed, has the sequences of a terminal: the page takes them out.
+func TestJobPageCleansAnOutputFile(t *testing.T) {
+	s := shop(t)
+	page := s.deploy(t)
+	if _, err := s.db.Exec("UPDATE jobs SET state='Done'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.logs, "1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := "\x1b[1;31mred\x1b[0m \x1b]0;x\a<b>\r\b\u009b2Jend\xff\n"
+	if err := os.WriteFile(filepath.Join(s.logs, "1", "1.log"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, body := s.get(page)
+	wantText(t, body, "<pre>red &lt;b&gt;2Jend\n</pre>")
+}
+
 // waitingDocker is a fake Docker that says "started" and then waits for the
 // file that it returns.
 func waitingDocker(t *testing.T) string {
