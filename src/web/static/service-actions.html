@@ -1,11 +1,20 @@
 {{define "service-actions"}}
+{{$deployed := not (eq .Service.State "Draft" "Deploying" "Deleting")}}
 <section class="panel" aria-labelledby="actions">
   <h2 id="actions">Deployment</h2>
   <p class="value">{{template "state" .Service.State}}</p>
   {{with .Service.Ports}}<p>The app listens on <code>127.0.0.1:{{.}}</code>.</p>{{end}}
   <form class="row" method="post" action="/services/{{.Service.ID}}/jobs">
     <button class="primary" name="action" value="deploy">Deploy</button>
+    {{if $deployed}}
+    {{if ne .Service.State "Deployed"}}<button name="action" value="start">Start</button>{{end}}
+    {{if ne .Service.State "Stopped"}}
+    <button name="action" value="restart">Restart</button>
+    <button name="action" value="stop">Stop</button>
+    {{end}}
+    {{end}}
   </form>
-  <p>A deployment waits for the jobs before it, then runs in the background. Its page shows the output of Docker.</p>
+  <p>A job waits for the jobs before it, then runs in the background. Its page shows the output of Docker.</p>
+  {{if $deployed}}<p>Start, stop and restart keep the containers and their settings. Only a deployment uses new settings.</p>{{end}}
 </section>
 {{end}}

@@ -217,7 +217,8 @@ const widths = `[320,768,1280].map(width=>{document.body.style.width=width+"px";
 func TestServicePageInABrowser(t *testing.T) {
 	s := shop(t)
 	name := strings.Repeat("x", 64)
-	if _, err := s.db.Exec("UPDATE services SET name=?", name); err != nil {
+	// After an edit, the page has all the buttons.
+	if _, err := s.db.Exec("UPDATE services SET name=?,state='Changed'", name); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.jobs.Add(t.Context(), 1, "deploy", "webhook", strings.Repeat("y", 80)); err != nil {
@@ -232,7 +233,7 @@ func TestServicePageInABrowser(t *testing.T) {
  open.push(dialog.checkVisibility());
  document.title=[...open,...`+widths+`].join();
  });`, func(http.ResponseWriter) bool { return false }, "/services/1")
-	wantText(t, page, "<title>false,true,false,true,true,true</title>", name, "Queued")
+	wantText(t, page, "<title>false,true,false,true,true,true</title>", name, "Queued", ">Start<", ">Restart<", ">Stop<")
 }
 
 func TestJobPageInABrowser(t *testing.T) {
