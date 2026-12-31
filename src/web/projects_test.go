@@ -55,7 +55,7 @@ func TestProjects(t *testing.T) {
 	page("Shop", "New service")
 	post(303, "service", "0", "project", "1", "name", "Web", "kind", "image", "source", "nginx", "env", "TOKEN=sensitive", "volumes", "data:/app", "ports", "8081:80")
 	// The list has a link to the page of the service, which has its settings.
-	list := page(`<a href="/services/1">Web</a>`, "nginx", "Draft", ">1 service<", "trusted sources", "127.0.0.1:8081:80")
+	list := page(`<a href="/services/1">Web</a>`, "nginx", "Draft", ">1 service<", "trusted sources", "<code>127.0.0.1:8081</code>")
 	for _, moved := range []string{"TOKEN", "data:/app", `value="deploy"`, "delete-service"} {
 		if strings.Contains(list, moved) {
 			t.Errorf("the list has %q of the service page", moved)
@@ -191,17 +191,17 @@ func TestServiceRefusesThePortOfArx(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, list := saveService(t, s, 303, "0", "ports", "8081:80")
-	wantText(t, list, "127.0.0.1:8081:80")
+	wantText(t, list, "<code>127.0.0.1:8081</code>")
 	for _, ports := range []string{"8080:80", " 8080:80 ", "8080:8080", "08080:80", "+8080:80", "8080 :80"} {
 		answer, list := saveService(t, s, 422, "1", "ports", ports)
 		wantText(t, answer, "The port 8080 is the port of arx itself")
-		wantText(t, list, "127.0.0.1:8081:80")
+		wantText(t, list, "<code>127.0.0.1:8081</code>")
 	}
 	// The setting takes no address, and no port of the proxy.
 	for _, ports := range []string{"0.0.0.0:8080:80", "127.0.0.1:8080:80", "[::]:8080:80", ":8080:80", "80:80", "443:443"} {
 		answer, list := saveService(t, s, 422, "1", "ports", ports)
 		wantText(t, answer, "Check variables, volumes, ports and limits")
-		wantText(t, list, "127.0.0.1:8081:80")
+		wantText(t, list, "<code>127.0.0.1:8081</code>")
 	}
 	// The form on the page of the service has another address.
 	form := url.Values{"action": {"service"}, "id": {"1"}, "project": {"1"}, "name": {"Web"}, "kind": {"image"}, "source": {"nginx"}, "ports": {"8080:80"}}
