@@ -51,7 +51,7 @@ A deployment has 10 minutes for the download, the build and the start: arx stops
 
 **Logs** opens a page with the last 200 lines of each container of the service, then the new lines while the page stays open, also without JavaScript. Each line has its time in UTC. The logs are in Docker, not in arx: they go away with the containers. They show what the app prints. Each open page of logs uses about 64 MB of the memory of the server, for the Docker program that reads the logs. So at most two pages can follow logs at the same time. A page of logs or of a job ends when the browser takes none of its text for 30 seconds, and a page of logs also ends after 30 minutes: open it again.
 
-When arx cannot write to its database, for example on a full disk, the dashboard stays and the jobs wait. The log of arx has the reason. Make room, then choose **Cancel** or **Deploy**: arx tries again. A job whose end arx could not save shows as failed.
+When arx cannot write to its database, for example on a full disk, the dashboard stays and the jobs wait. The log of arx has the reason. Make room, then choose **Cancel** or **Deploy**: arx tries again. A job whose end arx could not save shows as failed, and so does the service of a start, a stop or a restart.
 
 The history of a service keeps its last 20 jobs. Arx keeps the output of each job, at most 4 MiB, in a folder next to the database (default on the VPS is `/var/lib/arx/arx.db.logs`) that only arx can read. Arx does not write the values of the variables there, but the output shows what a build prints. The files are plain text: arx takes out the colors and the other control sequences, so a terminal that shows a file obeys nothing in it.
 

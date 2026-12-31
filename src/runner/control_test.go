@@ -148,6 +148,42 @@ func TestCancelRefusesAStartAStopOrARestartThatRuns(t *testing.T) {
 	}
 }
 
+// arx stopped in the middle of a start, a stop or a restart, without the
+// time to save it. Docker ends what it began: nobody knows the state of the
+// containers, and the page must not show the state from before.
+func TestRunFailsTheServiceOfAStartAStopOrARestartOfTheLastRun(t *testing.T) {
+	for _, tc := range [][3]string{
+		{"Deployed", "stop", "Failed"},
+		{"Stopped", "start", "Failed"},
+		{"Deployed", "restart", "Failed"},
+		// A saved edit already asks for a deployment.
+		{"Changed", "stop", "Changed"},
+		// A deployment that saved its state ended.
+		{"Deployed", "deploy", "Deployed"},
+	} {
+		before, action, want := tc[0], tc[1], tc[2]
+		t.Run(action+" of a service that is "+before, func(t *testing.T) {
+			r, web := start(t)
+			docker(t, "echo ran")
+			setState(t, r, web, before)
+			id, err := r.Add(t.Context(), web, action, "manual", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.db.Exec("UPDATE jobs SET state='Running',started_at=unixepoch()"); err != nil {
+				t.Fatal(err)
+			}
+			run(t, r)
+			if output, job := follow(t, r, id); job.State != "Failed" || output != "" {
+				t.Errorf("job = %+v, want a failed job that did not run again:\n%s", job, output)
+			}
+			if got := state(t, r, web); got != want {
+				t.Errorf("state = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // Docker has nothing of a draft. There, stop and restart would end without
 // an error and without a container.
 func TestAddRefusesToControlAServiceWithoutADeployment(t *testing.T) {

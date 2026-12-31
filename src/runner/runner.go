@@ -171,9 +171,12 @@ func (r *Runner) take(ctx context.Context) (Job, context.Context, error) {
 	// The end of ctx does not stop the short work in the database.
 	short := context.WithoutCancel(ctx)
 	// No job runs now. One that the database has as running was lost: arx
-	// stopped in its middle, or could not save its end.
-	if _, err := r.db.ExecContext(short, `UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running';
-		UPDATE services SET state='Failed' WHERE state='Deploying'`); err != nil {
+	// stopped in its middle, or could not save its end. Docker ends a start,
+	// a stop or a restart that it began: its service is not as before. First
+	// the services, which need the jobs that the database has as running.
+	if _, err := r.db.ExecContext(short, `UPDATE services SET state='Failed' WHERE state='Deploying'
+			OR state IN ('Deployed','Stopped') AND id IN (SELECT service_id FROM jobs WHERE state='Running' AND action<>'deploy');
+		UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running'`); err != nil {
 		return Job{}, nil, err
 	}
 	job, err := scan(r.db.QueryRowContext(short, `UPDATE jobs SET state='Running',started_at=unixepoch()
