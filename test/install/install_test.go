@@ -333,8 +333,10 @@ func TestInstall(t *testing.T) {
 			// The certificate expired while the renewal was not possible, like behind a
 			// closed firewall. The installer repairs it.
 			s.ok(t, "sed -i 's/576000 }/15 }/' /pebble/pebble.json && systemctl restart pebble && systemctl stop arx-proxy && rm /var/lib/arx-proxy/acme.json && systemctl start arx-proxy && for i in $(seq 60); do "+byIP+"/healthz 2>/dev/null && exit; sleep 0.5; done; exit 1")
-			s.ok(t, "systemctl stop arx-proxy pebble; sleep 16; systemctl start arx-proxy; sleep 3; sed -i 's/15 }/576000 }/' /pebble/pebble.json; systemctl start pebble")
+			s.ok(t, "systemctl stop arx-proxy pebble; sleep 16; systemctl start arx-proxy; sleep 3")
+			// Check expiry while Pebble is still offline. Traefik can renew immediately.
 			s.fails(t, byIP+"/healthz", "")
+			s.ok(t, "sed -i 's/15 }/576000 }/' /pebble/pebble.json; systemctl start pebble")
 			s.ok(t, pipe)
 			s.want(t, byIP+"/healthz", "ok")
 
