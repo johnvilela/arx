@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// The tests replace the address.
-var api = "https://api.github.com"
+// API is the address of GitHub. The tests replace it.
+var API = "https://api.github.com"
 
 // ErrRefused tells that GitHub does not accept the token, or that the token
 // has no access to the repository.
@@ -39,7 +39,7 @@ var client = &http.Client{
 // or the body of the answer.
 func call(ctx context.Context, token, method, path string, body []byte, result any, want int) error {
 	// The address is fixed and the path is checked: the request is always valid.
-	req, _ := http.NewRequestWithContext(ctx, method, api+path, bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(ctx, method, API+path, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")

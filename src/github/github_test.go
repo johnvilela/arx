@@ -19,10 +19,10 @@ const token = "github_pat_supersecret"
 func fake(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
 	server := httptest.NewServer(handler)
-	old := api
-	api = server.URL
+	old := API
+	API = server.URL
 	t.Cleanup(func() {
-		api = old
+		API = old
 		server.Close()
 	})
 }

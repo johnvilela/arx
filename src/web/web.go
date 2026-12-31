@@ -57,11 +57,12 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string) *http.Serv
 	private := http.NewServeMux()
 	registerProjects(private, db, socket)
 	private.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		showHome(dashboard, socket, w, r, http.StatusOK, "", "")
+		showHome(db, dashboard, socket, w, r, http.StatusOK, homeData{})
 	})
 	if dashboard != nil {
-		private.HandleFunc("POST /domain", func(w http.ResponseWriter, r *http.Request) { handleDomain(dashboard, socket, w, r) })
+		private.HandleFunc("POST /domain", func(w http.ResponseWriter, r *http.Request) { handleDomain(db, dashboard, socket, w, r) })
 	}
+	private.HandleFunc("POST /github", func(w http.ResponseWriter, r *http.Request) { handleGitHub(db, dashboard, socket, w, r) })
 	private.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		if err := sessions.Logout(r.Context(), token(r)); err != nil {
 			internalError(w, err)

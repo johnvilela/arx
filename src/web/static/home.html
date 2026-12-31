@@ -124,6 +124,32 @@
         </section>
       </div>
       {{end}}
+
+      <section class="panel" aria-labelledby="github">
+        <h2 id="github">GitHub</h2>
+        {{if .GitHub}}
+        <p><span class="state good">Connected as {{.GitHub}}</span></p>
+        <button type="button" class="danger" popovertarget="disconnect">Disconnect</button>
+        <div id="disconnect" class="panel" role="dialog" aria-labelledby="sure-disconnect" popover>
+          <h2 id="sure-disconnect">Disconnect GitHub</h2>
+          <p>arx will delete its copy of the token of <strong>{{.GitHub}}</strong>. The token works until you delete it on GitHub.</p>
+          <form class="row" method="post" action="/github">
+            <button class="danger" name="token" value="">Disconnect</button>
+            <button type="button" popovertarget="disconnect" popovertargetaction="hide" autofocus>Cancel</button>
+          </form>
+        </div>
+        {{else}}
+        <form method="post" action="/github">
+          <label for="token">Connect with a token</label>
+          <p id="token-help">Create a <a href="https://github.com/settings/personal-access-tokens/new">fine-grained token</a> for your repositories, with the repository permissions <strong>Contents</strong>: read-only and <strong>Webhooks</strong>: read and write.</p>
+          {{with .TokenProblem}}<p id="token-problem" class="problem" role="alert">{{.}}</p>{{end}}
+          <div class="row">
+            <input id="token" name="token" type="password" placeholder="github_pat_..." required maxlength="255" autocomplete="off" autocapitalize="none" spellcheck="false" {{if .TokenProblem}}aria-invalid="true" aria-describedby="token-problem token-help"{{else}}aria-describedby="token-help"{{end}}>
+            <button class="primary">Connect</button>
+          </div>
+        </form>
+        {{end}}
+      </section>
     </main>
   </body>
 </html>

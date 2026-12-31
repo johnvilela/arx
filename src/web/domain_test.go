@@ -275,7 +275,7 @@ func TestASilentProxyDoesNotStopThePage(t *testing.T) {
 
 func TestServerWithoutAPublicIP(t *testing.T) {
 	s := newSite(t, "")
-	if body := s.home(); strings.Contains(body, `href="https://`) {
+	if body := s.home(); strings.Contains(body, `class="addresses"`) {
 		t.Error("the page has an address that does not exist")
 	}
 	_, body := s.send(domainRequest("missing.example.com"))

@@ -444,7 +444,8 @@ button:hover::before,
   animation: blink 0.8s step-end infinite;
 }
 
-form + .danger {
+form + .danger,
+p + .danger {
   margin-top: 1.25rem;
 }
 

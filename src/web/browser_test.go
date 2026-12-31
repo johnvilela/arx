@@ -186,3 +186,26 @@ func TestProjectsPage(t *testing.T) {
  });`, func(http.ResponseWriter) bool { return false }, "/projects")
 	wantText(t, page, "<title>true,true,true,true</title>")
 }
+
+func TestGitHubPage(t *testing.T) {
+	s := newSite(t, ip)
+	s.proxy = nil
+	s.socket = dockerSocket(t)
+	// The longest login of GitHub.
+	if _, err := s.db.Exec("INSERT INTO settings (name, value) VALUES ('github', ?)", strings.Repeat("W", 39)); err != nil {
+		t.Fatal(err)
+	}
+	page := browse(t, s, `
+		addEventListener("load", () => {
+			const dialog = document.getElementById("disconnect"), open = [dialog.checkVisibility()];
+			document.querySelector("[popovertarget=disconnect]").click();
+			open.push(dialog.checkVisibility());
+			const fits = [320, 768, 1280].map(width => {
+				document.body.style.width = width + "px";
+				return document.body.scrollWidth <= width && dialog.getBoundingClientRect().right <= innerWidth;
+			});
+			dialog.querySelector("[popovertargetaction=hide]").click();
+			document.title = [...open, dialog.checkVisibility(), ...fits].join();
+		});`, func(http.ResponseWriter) bool { return false })
+	wantText(t, page, "<title>false,true,false,true,true,true</title>", `action="/github"`)
+}

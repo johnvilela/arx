@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -34,12 +35,13 @@ type homeData struct {
 	Here       bool // The visitor uses the domain now.
 	Ready      bool // HTTPS works for the domain.
 	Hint       string
+	GitHub     string // The login of the owner of the token, or empty.
 	// The form that was refused.
-	Input, Problem string
+	Input, Problem, TokenProblem string
 }
 
 // handleDomain changes, removes (empty) or tries again (the same) the domain.
-func handleDomain(dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, r *http.Request) {
+func handleDomain(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, r *http.Request) {
 	if !parseForm(w, r) {
 		return
 	}
@@ -62,7 +64,7 @@ func handleDomain(dashboard *proxy.Dashboard, socket string, w http.ResponseWrit
 			_, problem = lookUp(r.Context(), name, dashboard.IP)
 		}
 		if problem != "" {
-			showHome(dashboard, socket, w, r, http.StatusUnprocessableEntity, name, problem)
+			showHome(db, dashboard, socket, w, r, http.StatusUnprocessableEntity, homeData{Input: name, Problem: problem})
 			return
 		}
 	}
@@ -73,10 +75,9 @@ func handleDomain(dashboard *proxy.Dashboard, socket string, w http.ResponseWrit
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// showHome shows the home page, with the input and the problem of a refused
-// form.
-func showHome(dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, r *http.Request, status int, input, problem string) {
-	page := homeData{Input: input, Problem: problem}
+// showHome shows the home page. The page has the input and the problem of a
+// refused form.
+func showHome(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, r *http.Request, status int, page homeData) {
 	page.Name, _ = os.Hostname()
 	if status, err := host.Read(procDir, "/"); err != nil {
 		log.Print(err)
@@ -99,6 +100,11 @@ func showHome(dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, 
 			page.Hint, missing = lookUp(r.Context(), domain, dashboard.IP)
 			page.Hint += missing
 		}
+	}
+	var err error
+	if page.GitHub, err = githubLogin(r.Context(), db); err != nil {
+		internalError(w, err)
+		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
