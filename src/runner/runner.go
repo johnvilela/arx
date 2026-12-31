@@ -53,8 +53,9 @@ type Runner struct {
 	changed chan struct{} // Closed when a job has more output or another state.
 	running int64         // The ID of the job that runs, and the function that stops it.
 	cancel  context.CancelFunc
-	fixed   bool // A cancel cannot stop the job that runs: Docker would end it anyway.
-	stopped bool // The worker ended: the followers must not wait.
+	fixed   bool  // A cancel cannot stop the job that runs: Docker would end it anyway.
+	stopped bool  // The worker ended: the followers must not wait.
+	unsaved int64 // The job whose end the worker could not save. Only the worker uses it.
 	// The calls of Remove that work on each service now.
 	removals map[int64]int
 }
@@ -127,7 +128,12 @@ func (r *Runner) Run(ctx context.Context) {
 		state := "Done"
 		if err := r.work(jobCtx, job); err != nil {
 			state = "Failed"
-			if jobCtx.Err() != nil && ctx.Err() == nil {
+			switch {
+			case ctx.Err() != nil:
+				// Docker only says "signal: killed", as when the server has
+				// no memory.
+				r.note(job, stopped)
+			case jobCtx.Err() != nil:
 				state = "Canceled"
 			}
 		}
@@ -139,6 +145,7 @@ func (r *Runner) Run(ctx context.Context) {
 			// The job that the database still has as running ends as failed
 			// before the next one starts.
 			log.Printf("the end of the job %d (%s): %v", job.ID, state, err)
+			r.unsaved = job.ID
 		}
 		r.tell()
 	}
@@ -174,10 +181,24 @@ func (r *Runner) take(ctx context.Context) (Job, context.Context, error) {
 	// stopped in its middle, or could not save its end. Docker ends a start,
 	// a stop or a restart that it began: its service is not as before. First
 	// the services, which need the jobs that the database has as running.
-	if _, err := r.db.ExecContext(short, `UPDATE services SET state='Failed' WHERE state='Deploying'
-			OR state IN ('Deployed','Stopped') AND id IN (SELECT service_id FROM jobs WHERE state='Running' AND action<>'deploy');
-		UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running'`); err != nil {
+	_, err := r.db.ExecContext(short, `UPDATE services SET state='Failed' WHERE state='Deploying'
+		OR state IN ('Deployed','Stopped') AND id IN (SELECT service_id FROM jobs WHERE state='Running' AND action<>'deploy')`)
+	var lost []Job
+	if err == nil {
+		lost, err = list(r.db.QueryContext(short, "UPDATE jobs SET state='Failed',finished_at=unixepoch() WHERE state='Running' RETURNING "+columns))
+	}
+	if err != nil {
 		return Job{}, nil, err
+	}
+	// No line of Docker tells why the output of these jobs ends there.
+	// shortcut: a page that reads a job between its end and this line shows
+	// the line at its next load, give the line first if a user sees it.
+	for _, job := range lost {
+		reason := stopped
+		if job.ID == r.unsaved {
+			reason = "arx could not save the end of this job."
+		}
+		r.note(job, reason)
 	}
 	job, err := scan(r.db.QueryRowContext(short, `UPDATE jobs SET state='Running',started_at=unixepoch()
 		WHERE id=(SELECT min(id) FROM jobs WHERE state='Queued') RETURNING `+columns))
@@ -189,6 +210,27 @@ func (r *Runner) take(ctx context.Context) (Job, context.Context, error) {
 	r.running, r.fixed = job.ID, job.Action != "deploy"
 	ctx, r.cancel = context.WithCancel(ctx)
 	return job, ctx, nil
+}
+
+// stopped is the last line of the output of a job that arx did not see to
+// its end.
+const stopped = "arx stopped in the middle of this job."
+
+// note adds a line of arx at the end of the output of a job, the way work
+// adds the reason of a failure: the limit of the output does not count.
+func (r *Runner) note(job Job, line string) {
+	path := r.path(job)
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err == nil {
+		var file *os.File
+		if file, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			_, err = file.WriteString("\n" + line + "\n")
+			err = errors.Join(err, file.Close())
+		}
+	}
+	if err != nil {
+		log.Printf("the output of the job %d: %v", job.ID, err) // No page can show the line.
+	}
 }
 
 // work runs the action of a job and keeps its output.
@@ -376,7 +418,11 @@ func (r *Runner) call() {
 
 // Jobs returns the jobs of a service, the newest first.
 func Jobs(ctx context.Context, db *sql.DB, serviceID int64) ([]Job, error) {
-	rows, err := db.QueryContext(ctx, "SELECT "+columns+" FROM jobs WHERE service_id=? ORDER BY id DESC", serviceID)
+	return list(db.QueryContext(ctx, "SELECT "+columns+" FROM jobs WHERE service_id=? ORDER BY id DESC", serviceID))
+}
+
+// list reads the jobs that a query returns.
+func list(rows *sql.Rows, err error) ([]Job, error) {
 	if err != nil {
 		return nil, err
 	}

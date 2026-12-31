@@ -714,6 +714,67 @@ func TestFollowEndsWhenTheWorkerStops(t *testing.T) {
 	}
 }
 
+// Docker only says "signal: killed", as when the server has no memory. The
+// output must tell that arx stopped. A cancel is not a stop of arx.
+func TestRunTellsInTheOutputThatArxStopped(t *testing.T) {
+	r, web := start(t)
+	waiting(t)
+	stop := run(t, r)
+	ctx := t.Context()
+	begin := func() int64 {
+		t.Helper()
+		id, err := r.Add(ctx, web, "deploy", "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, _ := watch(t, r, id)
+		wantLine(t, output, "started\n")
+		return id
+	}
+	saved := func(id int64) string {
+		t.Helper()
+		content, err := os.ReadFile(r.path(Job{ID: id, ServiceID: web}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
+	canceled := begin()
+	if err := r.Cancel(ctx, canceled); err != nil {
+		t.Fatal(err)
+	}
+	stopped := begin() // The worker took it: the canceled job ended.
+	if got := saved(canceled); got != "started\n\nsignal: killed\n" {
+		t.Errorf("the output of the canceled job = %q, want no word about a stop of arx", got)
+	}
+	stop()
+	if got := saved(stopped); got != "started\n\nsignal: killed\n\narx stopped in the middle of this job.\n" {
+		t.Errorf("the output of the job that arx stopped = %q, want the reason at its end", got)
+	}
+}
+
+// A file takes the place of the folder of the output: the log tells why the
+// output has no word about the stop of arx.
+func TestRunLogsTheLineThatTheOutputCannotTake(t *testing.T) {
+	r, web := start(t)
+	lines := logs(t)
+	if _, err := r.Add(t.Context(), web, "deploy", "manual", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec("UPDATE jobs SET state='Running',started_at=unixepoch()"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(r.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(r.dir, strconv.FormatInt(web, 10))
+	if err := os.WriteFile(folder, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, r)
+	lines.want(t, "the output of the job 1: mkdir "+folder+": not a directory")
+}
+
 // arx stopped in the middle of a job, without the time to save it.
 func TestRunFailsTheJobsOfTheLastRun(t *testing.T) {
 	r, web := start(t)
@@ -726,14 +787,23 @@ func TestRunFailsTheJobsOfTheLastRun(t *testing.T) {
 	if _, err := r.db.Exec("UPDATE jobs SET state='Running',started_at=unixepoch(); UPDATE services SET state='Deploying'"); err != nil {
 		t.Fatal(err)
 	}
+	// What Docker said before the stop.
+	path := r.path(Job{ID: old, ServiceID: web})
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("pulling the image\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	api := service(t, r.db, 1, "Api")
 	next, err := r.Add(ctx, api, "deploy", "manual", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	run(t, r)
-	if _, job := follow(t, r, old); job.State != "Failed" || job.FinishedAt == 0 {
-		t.Errorf("job = %+v, want a failed job", job)
+	// No line of Docker tells why the output ends there.
+	if output, job := follow(t, r, old); job.State != "Failed" || job.FinishedAt == 0 || output != "pulling the image\n\narx stopped in the middle of this job.\n" {
+		t.Errorf("job = %+v, want a failed job with the reason at the end of its output:\n%s", job, output)
 	}
 	if output, job := follow(t, r, next); job.State != "Done" || output != "ran\n" {
 		t.Errorf("job = %+v, want a done job:\n%s", job, output)
@@ -1343,13 +1413,42 @@ func TestRunGoesOnWhenTheDatabaseFails(t *testing.T) {
 		room := full(t, r, "UPDATE ON jobs WHEN NEW.state='Done'")
 		run(t, r)
 		// An end that arx could not save is a failure: it never tells more
-		// than it knows. The log has the real end.
-		if output, job := follow(t, r, add(t, r, web)); job.State != "Failed" || output != "ran\n" {
-			t.Errorf("job = %+v, want a failed job with its output:\n%s", job, output)
+		// than it knows. The log has the real end. arx did not stop: the
+		// output tells what happened.
+		if output, job := follow(t, r, add(t, r, web)); job.State != "Failed" || output != "ran\n\narx could not save the end of this job.\n" {
+			t.Errorf("job = %+v, want a failed job with its output and the reason:\n%s", job, output)
 		}
 		lines.want(t, "the end of the job 1 (Done): constraint failed: the disk is full")
 		room()
 		works(t, r, web)
+	})
+	t.Run("at the start, for the service of a stop", func(t *testing.T) {
+		r, web := start(t)
+		docker(t, "echo ran")
+		lines := logs(t)
+		// arx stopped in the middle of this stop, and came back to a full disk.
+		setState(t, r, web, "Deployed")
+		old, err := r.Add(ctx, web, "stop", "manual", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.db.Exec("UPDATE jobs SET state='Running'"); err != nil {
+			t.Fatal(err)
+		}
+		room := full(t, r, "UPDATE ON services")
+		run(t, r)
+		lines.want(t, "the disk is full")
+		// The job stays as it is: the next try finds the service with it.
+		if job, err := Get(ctx, r.db, old); err != nil || job.State != "Running" || state(t, r, web) != "Deployed" {
+			t.Fatalf("job = %+v, %v, want the job and the service that the worker could not end", job, err)
+		}
+		room()
+		if err := r.Cancel(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		if _, job := follow(t, r, old); job.State != "Failed" || state(t, r, web) != "Failed" {
+			t.Errorf("job = %+v, state = %s, want a failed job and a failed service", job, state(t, r, web))
+		}
 	})
 	t.Run("at the end of a deployment", func(t *testing.T) {
 		r, web := start(t)

@@ -174,7 +174,8 @@ func TestRunFailsTheServiceOfAStartAStopOrARestartOfTheLastRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			run(t, r)
-			if output, job := follow(t, r, id); job.State != "Failed" || output != "" {
+			// Docker did not run again: the output has only the word of arx.
+			if output, job := follow(t, r, id); job.State != "Failed" || output != "\narx stopped in the middle of this job.\n" {
 				t.Errorf("job = %+v, want a failed job that did not run again:\n%s", job, output)
 			}
 			if got := state(t, r, web); got != want {
