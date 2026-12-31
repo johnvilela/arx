@@ -137,7 +137,9 @@ func Open(path string) (*sql.DB, error) {
 		err = errors.Join(file.Chmod(0o600), file.Close())
 	}
 	if err == nil {
-		err = migrate(db)
+		if err = migrate(db); err != nil {
+			db.Close()
+		}
 	}
 	if err != nil {
 		return nil, err

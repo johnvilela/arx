@@ -3,6 +3,7 @@ package storage
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -207,6 +208,25 @@ func TestOpenWaitsForAnotherMigration(t *testing.T) {
 	for range cap(errs) {
 		if err := <-errs; err != nil {
 			t.Error(err)
+		}
+	}
+}
+
+// The caller gets no database to close after a failure.
+func TestOpenLeavesNoOpenFileWhenAMigrationFails(t *testing.T) {
+	defer func(old []string) { migrations = old }(migrations)
+	migrations = append(migrations[:len(migrations):len(migrations)], "this is not SQL")
+	path := filepath.Join(t.TempDir(), "arx.db")
+	if _, err := Open(path); err == nil {
+		t.Fatal("want an error")
+	}
+	files, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if target, _ := os.Readlink("/proc/self/fd/" + file.Name()); strings.HasPrefix(target, path) {
+			t.Errorf("open after the failure: %s", target)
 		}
 	}
 }
