@@ -20,7 +20,12 @@
         <a href="/github">Connect another App</a>
         {{else if .Trouble}}
         <p class="problem" role="alert">{{.Trouble}}</p>
+        {{if .Again}}
+        <p>GitHub keeps the new App for arx for one hour from the start of the connection. <a href="">Try again</a></p>
+        <p>If it fails again, delete the App on GitHub.</p>
+        {{else}}
         {{with .Delete}}<p><a href="{{.}}">Open the App on GitHub</a></p>{{else}}<p>If GitHub made an App, delete it on GitHub: arx does not use it.</p>{{end}}
+        {{end}}
         <a href="/github">Start the connection again</a>
         {{else if .Open}}
         <p>GitHub sends you back to arx at the end, and your session must be there. Open this page at <a href="{{.Open}}">{{.Open}}</a></p>

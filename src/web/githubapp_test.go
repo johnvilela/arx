@@ -191,6 +191,9 @@ type gitHubAPI struct {
 	used       bool
 	status     int      // Of the answer to a new webhook address.
 	asked      []string // The method, the path and the body of each request.
+	// A conversion takes one value when it arrives, and it answers when it
+	// gets a second one or when the channel closes. Nil: it answers at once.
+	hold chan struct{}
 }
 
 func fakeAPI(t *testing.T) *gitHubAPI {
@@ -200,16 +203,24 @@ func fakeAPI(t *testing.T) *gitHubAPI {
 	}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api.Lock()
-		defer api.Unlock()
 		body, _ := io.ReadAll(r.Body)
 		api.asked = append(api.asked, r.Method+" "+r.URL.Path+" "+string(body))
+		hold := api.hold
+		api.Unlock()
+		if hold != nil && strings.HasSuffix(r.URL.Path, "/conversions") {
+			<-hold
+			<-hold
+		}
+		api.Lock()
+		defer api.Unlock()
 		switch r.Method + " " + r.URL.Path {
 		case "POST /app-manifests/good-code/conversions":
 			if api.used {
 				http.NotFound(w, r)
 				return
 			}
-			api.used = true
+			// A failure of GitHub does not use the code.
+			api.used = api.conversion == http.StatusCreated
 			w.WriteHeader(api.conversion)
 			json.NewEncoder(w).Encode(api.app)
 		case "PATCH /app/hook/config":
@@ -479,10 +490,14 @@ func TestGitHubAppThatArxCannotUse(t *testing.T) {
 		}
 		wantText(t, rec.Body.String(), tc.text, `<a href="/github">Start the connection again</a>`)
 		// The admin deletes the App that arx does not use: arx gives the link
-		// when it knows the App.
+		// when it knows the App. After an answer that arx cannot read, the
+		// admin tries again first.
 		hint := "If GitHub made an App, delete it on GitHub: arx does not use it."
-		if name == "no webhook secret" {
+		switch {
+		case name == "no webhook secret":
 			hint = `<a href="https://github.com/settings/apps/arx-test">`
+		case tc.text == "GitHub did not answer as arx expects.":
+			hint = "If it fails again, delete the App on GitHub."
 		}
 		wantText(t, rec.Body.String(), hint)
 		s.wantApp(t, "", "", "")
@@ -989,14 +1004,134 @@ func TestGitHubAppStateHasOneHourFromItsStart(t *testing.T) {
 	if later == state || time.Since(c.started) > time.Minute {
 		t.Errorf("after 61 minutes: state %q started %v, want a new one", later, c.started)
 	}
-	if _, ok := c.end("session", state); ok {
+	if _, _, ok := c.end("session", state); ok {
 		t.Error("the old state ended a connection")
 	}
-	if _, ok := c.end("session", later); !ok {
+	if _, _, ok := c.end("session", later); !ok {
 		t.Error("the new state did not end the connection")
 	}
 	// A state that ended a connection waits no more.
 	if next := c.start("session", ""); !connectionState.MatchString(next) || next == later {
 		t.Errorf("after the end: state %q, want a new one", next)
+	}
+}
+
+// GitHub keeps the App for the code for one hour. When GitHub gives no
+// answer, the connection waits again: the admin loads the page again.
+func TestGitHubAppConnectionWaitsAgainWhenGitHubGivesNoAnswer(t *testing.T) {
+	api := fakeAPI(t)
+	api.conversion = http.StatusInternalServerError
+	capture(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	target := "/github/connect?code=good-code&state=" + b.start(t, s.cookie)
+	rec := b.get(target, s.cookie)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("GitHub fails: status = %d, want 502", rec.Code)
+	}
+	wantText(t, rec.Body.String(), "GitHub did not answer as arx expects.", `<a href="">Try again</a>`)
+	if strings.Contains(rec.Body.String(), "arx does not use it") {
+		t.Errorf("the page tells to delete an App that arx can still take:\n%s", rec.Body)
+	}
+	// The attack: the state still belongs to the session that started it.
+	if rec := b.get(target, s.otherSession(t)); rec.Code != http.StatusForbidden {
+		t.Errorf("another session after a failure of GitHub = %d, want 403", rec.Code)
+	}
+	api.Lock()
+	api.conversion = http.StatusCreated
+	api.Unlock()
+	if rec := b.get(target, s.cookie); rec.Code != http.StatusSeeOther {
+		t.Fatalf("the same page again = %d, want 303:\n%s", rec.Code, rec.Body)
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+	// The state that connected the App is used.
+	if rec := b.get(target, s.cookie); rec.Code != http.StatusForbidden {
+		t.Errorf("the state after the connection = %d, want 403", rec.Code)
+	}
+}
+
+// A refusal of GitHub ends the connection: the code is not good.
+func TestGitHubAppConnectionEndsWhenGitHubRefuses(t *testing.T) {
+	api := fakeAPI(t)
+	s := newSite(t, ip)
+	b := s.browser()
+	state := b.start(t, s.cookie)
+	if rec := b.get("/github/connect?code=bad-code&state="+state, s.cookie); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("a code that GitHub refuses = %d, want 422", rec.Code)
+	}
+	if rec := b.get("/github/connect?code=good-code&state="+state, s.cookie); rec.Code != http.StatusForbidden || len(api.asked) != 1 {
+		t.Errorf("the state after a refusal = %d, want 403; arx asked GitHub %v", rec.Code, api.asked)
+	}
+	s.wantApp(t, "", "", "")
+}
+
+// Two requests with the same state at the same time: only one of them asks
+// GitHub.
+func TestGitHubAppConnectionIsForOneRequestAtATime(t *testing.T) {
+	api := fakeAPI(t)
+	api.hold = make(chan struct{})
+	s := newSite(t, ip)
+	b := s.browser()
+	target := "/github/connect?code=good-code&state=" + b.start(t, s.cookie)
+	first := make(chan int)
+	go func() { first <- b.get(target, s.cookie).Code }()
+	api.hold <- struct{}{} // The first request waits for GitHub now.
+	if rec := b.get(target, s.cookie); rec.Code != http.StatusForbidden {
+		t.Errorf("a second request while the first one waits for GitHub = %d, want 403", rec.Code)
+	}
+	close(api.hold)
+	if code := <-first; code != http.StatusSeeOther {
+		t.Errorf("the first request = %d, want 303", code)
+	}
+	if len(api.asked) != 2 || !strings.HasPrefix(api.asked[0], "POST /app-manifests/") || !strings.HasPrefix(api.asked[1], "PATCH ") {
+		t.Errorf("arx asked GitHub %v, want one conversion and one address", api.asked)
+	}
+	s.wantApp(t, storedApp, appKey(), "the-hook-secret")
+}
+
+// The attack on a state that waits again: it keeps its session and its
+// hour, and it does not take the place of a newer connection.
+func TestGitHubAppStateThatWaitsAgainKeepsItsLimits(t *testing.T) {
+	c := new(connection)
+	state := c.start("session", "acme")
+	almost := time.Now().Add(-59 * time.Minute)
+	c.started = almost
+	org, turn, ok := c.end("session", state)
+	if org != "acme" || !ok {
+		t.Fatalf("end = %q, %v", org, ok)
+	}
+	c.again(state, turn)
+	if _, _, ok := c.end("other", state); ok {
+		t.Error("another session ended the connection that waits again")
+	}
+	if !c.started.Equal(almost) {
+		t.Errorf("the connection that waits again started at %v, want the first start %v", c.started, almost)
+	}
+	if org, same, ok := c.end("session", state); org != "acme" || same != turn || !ok {
+		t.Errorf("the session of the connection: end = %q, %d, %v, want acme, %d, true", org, same, ok, turn)
+	}
+	c.again(state, turn)
+	c.started = time.Now().Add(-61 * time.Minute)
+	if _, _, ok := c.end("session", state); ok {
+		t.Error("the connection that waits again ended after its hour")
+	}
+
+	// A newer connection stays, also when it ended.
+	c = new(connection)
+	state = c.start("session", "")
+	_, turn, _ = c.end("session", state)
+	newer := c.start("other", "")
+	c.again(state, turn)
+	if _, _, ok := c.end("session", state); ok {
+		t.Error("the old state took the place of a newer connection")
+	}
+	if _, _, ok := c.end("other", newer); !ok {
+		t.Error("the newer connection is gone")
+	}
+	c.again(state, turn)
+	for _, session := range []string{"session", "other"} {
+		if _, _, ok := c.end(session, state); ok {
+			t.Errorf("the old state waits again for %q after a newer connection ended", session)
+		}
 	}
 }

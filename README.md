@@ -88,7 +88,7 @@ Arx uses a GitHub App of your own. GitHub makes it for you, and only its owner c
 4. GitHub sends you back to arx. Arx gets the key of the App and its webhook secret from GitHub, one time. It encrypts them in SQLite with the same key file as the variables, and never shows them.
 5. On the home page, choose **Choose the repositories on GitHub** and install the App on the repositories that arx can use.
 
-Arx takes an App only from a connection that you started in the same session of the browser, in the last hour, and one time. It refuses an App without a webhook secret. When a connection fails after step 3, delete the new App on GitHub: arx does not use it.
+Arx takes an App only from a connection that you started in the same session of the browser, in the last hour, and one time. It refuses an App without a webhook secret. When GitHub gives arx no answer in step 4, the page says so: choose **Try again**, in the same hour. When a connection fails in another way after step 3, delete the new App on GitHub: arx does not use it.
 
 The part **GitHub** shows the App, its owner and the address where GitHub sends each push. It is the public IP address of the server, or the domain when the server has no public IP address. When this address changes, or when GitHub did not confirm it, the page says so: choose **Send the address to GitHub**.
 

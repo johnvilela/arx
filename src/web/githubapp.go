@@ -38,6 +38,7 @@ type connection struct {
 	session [32]byte // The digest of the session that started it.
 	org     string   // The organization that owns the App, or empty for a user.
 	started time.Time
+	turn    int // The number of the connection: a new state has a new one.
 }
 
 // start returns the state for the session. The one that waits stays when the
@@ -50,24 +51,36 @@ func (c *connection) start(session, org string) string {
 	digest := sha256.Sum256([]byte(session))
 	if c.state == "" || subtle.ConstantTimeCompare(digest[:], c.session[:]) != 1 || org != c.org || time.Since(c.started) >= connectionTime {
 		c.state, c.session, c.org, c.started = rand.Text(), digest, org, time.Now()
+		c.turn++
 	}
 	return c.state
 }
 
 // end tells if state is the one of the connection that this session started,
-// and returns its organization. It is true one time: another site can send
-// the browser of the admin here with the code of another App, but it does
-// not know the state.
-func (c *connection) end(session, state string) (org string, ok bool) {
+// and returns its organization and its number. It is true one time: another
+// site can send the browser of the admin here with the code of another App,
+// but it does not know the state.
+func (c *connection) end(session, state string) (org string, turn int, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	digest := sha256.Sum256([]byte(session))
 	same := subtle.ConstantTimeCompare([]byte(state), []byte(c.state)) & subtle.ConstantTimeCompare(digest[:], c.session[:])
 	if c.state == "" || same != 1 || time.Since(c.started) >= connectionTime {
-		return "", false
+		return "", 0, false
 	}
 	c.state = ""
-	return c.org, true
+	return c.org, c.turn, true
+}
+
+// again makes the state that ended the connection with this number wait
+// again, for the same session and in the same hour: GitHub gave no answer,
+// and it keeps the App for the code. A newer connection stays.
+func (c *connection) again(state string, turn int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.turn == turn {
+		c.state = state
+	}
 }
 
 // The code and the state go into an address: they have only these letters.
@@ -85,6 +98,7 @@ type gitHubPage struct {
 	// The input, the organization that owns the App, the problem of the input.
 	Org, Owner, Problem string
 	Trouble             string // Why the connection did not end.
+	Again               bool   // The same page can end it: the connection waits again.
 	Delete              string // The address of an App that arx does not use.
 	App                 string // The name of the App that arx is connected to.
 	Gone                string // The name of the App that arx was connected to.
@@ -177,7 +191,8 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
-		org, ok := pending.end(token(r), r.FormValue("state"))
+		state := r.FormValue("state")
+		org, turn, ok := pending.end(token(r), state)
 		if !ok {
 			w.WriteHeader(http.StatusForbidden)
 			pages.ExecuteTemplate(w, "github.html", gitHubPage{Trouble: "arx did not start this connection in this session of your browser, or it is older than one hour."})
@@ -204,7 +219,8 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			status, page.Trouble = http.StatusUnprocessableEntity, "GitHub no longer accepts this code."
 		case err != nil:
 			log.Print(err) // A fixed text, without the code and the key: see github.Convert.
-			page.Trouble = "GitHub did not answer as arx expects."
+			page.Trouble, page.Again = "GitHub did not answer as arx expects.", true
+			pending.again(state, turn)
 		case app.HookSecret == "":
 			// arx could not tell a push of GitHub from a false one.
 			page.Trouble = "GitHub made the App without a webhook secret. Delete the App on GitHub: arx does not use it."
