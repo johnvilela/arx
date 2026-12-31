@@ -67,7 +67,7 @@ func main(){
 			c.PullPolicy = "never"
 			p.Services[id] = c
 		}
-		if err := p.up(t.Context(), socket, id); err != nil {
+		if err := p.up(t.Context(), socket, id, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,14 +126,14 @@ func main(){
 	c := p.Services["app"]
 	c.Build = server.URL + "/app.git"
 	p.Services["app"] = c
-	if err := p.up(t.Context(), socket, id); err != nil {
+	if err := p.up(t.Context(), socket, id, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY app /app\nLABEL revision=two\nENTRYPOINT [\"/app\"]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qam", "second revision")
-	if err := p.up(t.Context(), socket, id); err != nil {
+	if err := p.up(t.Context(), socket, id, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := docker("inspect", "--format", "{{.Config.Labels.revision}}", list()); got != "two" {

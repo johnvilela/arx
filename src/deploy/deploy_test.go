@@ -57,7 +57,7 @@ func TestInvalidDeployment(t *testing.T) {
 		if _, err := s.project(); err == nil {
 			t.Fatal("invalid deployment accepted")
 		}
-		if err := Up(t.Context(), "/nonexistent", s); err == nil {
+		if err := Up(t.Context(), "/nonexistent", s, nil); err == nil {
 			t.Fatal("deployed invalid source")
 		}
 	}
@@ -66,8 +66,13 @@ func TestInvalidDeployment(t *testing.T) {
 func TestDockerFailure(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "missing.sock")
 	s := Spec{ID: 7, Kind: "image", Source: "nginx", Env: "SECRET=never-show-this"}
-	if err := Up(t.Context(), socket, s); err == nil || strings.Contains(err.Error(), "never-show-this") {
+	var out strings.Builder
+	if err := Up(t.Context(), socket, s, &out); err == nil || strings.Contains(err.Error(), "never-show-this") {
 		t.Error("unexpected deployment result")
+	}
+	// The output of Docker goes to the build log.
+	if !strings.Contains(out.String(), "missing.sock") || strings.Contains(out.String(), "never-show-this") {
+		t.Errorf("unexpected output: %q", out.String())
 	}
 	if err := Down(t.Context(), socket, 0); err == nil {
 		t.Error("accepted zero service ID")

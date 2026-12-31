@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,28 +95,29 @@ func (s Spec) project() (project, error) {
 }
 
 // Up builds Git sources and waits for the project's containers to start.
-func Up(ctx context.Context, socket string, s Spec) error {
+// The output of Docker goes to out, which can be nil.
+func Up(ctx context.Context, socket string, s Spec, out io.Writer) error {
 	p, err := s.project()
 	if err != nil {
 		return err
 	}
-	return p.up(ctx, socket, s.ID)
+	return p.up(ctx, socket, s.ID, out)
 }
 
-func (p project) up(ctx context.Context, socket string, id int64) error {
+func (p project) up(ctx context.Context, socket string, id int64, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	return compose(ctx, socket, id, p, "up", "--build", "--wait", "--wait-timeout", "90", "--remove-orphans")
+	return compose(ctx, socket, id, p, out, "up", "--build", "--wait", "--wait-timeout", "90", "--remove-orphans")
 }
 
 // Down removes containers and their private network, preserving named volumes.
 func Down(ctx context.Context, socket string, id int64) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	return compose(ctx, socket, id, project{Services: map[string]container{}}, "down", "--remove-orphans")
+	return compose(ctx, socket, id, project{Services: map[string]container{}}, nil, "down", "--remove-orphans")
 }
 
-func compose(ctx context.Context, socket string, id int64, p project, args ...string) error {
+func compose(ctx context.Context, socket string, id int64, p project, out io.Writer, args ...string) error {
 	if id <= 0 || !filepath.IsAbs(socket) {
 		return errors.New("invalid Docker target")
 	}
@@ -124,7 +126,7 @@ func compose(ctx context.Context, socket string, id int64, p project, args ...st
 		return err
 	}
 	defer os.RemoveAll(dir)
-	opts := []string{"--host", "unix://" + socket, "compose", "--project-name", "arx-s" + strconv.FormatInt(id, 10), "--env-file", "/dev/null", "--file", "-"}
+	opts := []string{"--host", "unix://" + socket, "compose", "--progress", "plain", "--ansi", "never", "--project-name", "arx-s" + strconv.FormatInt(id, 10), "--env-file", "/dev/null", "--file", "-"}
 	cmd := exec.CommandContext(ctx, "docker", append(opts, args...)...)
 	ownGroup(cmd)
 	cmd.Dir = dir
@@ -133,6 +135,7 @@ func compose(ctx context.Context, socket string, id int64, p project, args ...st
 	// secrets off disk and out of the command line, logs and error messages.
 	data, _ := json.Marshal(p)
 	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout, cmd.Stderr = out, out
 	return cmd.Run()
 }
 
