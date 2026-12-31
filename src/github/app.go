@@ -92,7 +92,7 @@ func Convert(ctx context.Context, code string) (App, error) {
 	if err != nil || answer.ID <= 0 || !slug.MatchString(answer.Slug) || !login.MatchString(answer.Owner.Login) {
 		return App{}, errAnswer
 	}
-	return App{answer.ID, answer.Slug, answer.Owner.Login, answer.Key, answer.HookSecret}, nil
+	return App{ID: answer.ID, Slug: answer.Slug, Owner: answer.Owner.Login, Key: answer.Key, HookSecret: answer.HookSecret}, nil
 }
 
 // ErrNoAccess tells that the App is not installed on the repository.
