@@ -486,7 +486,8 @@ func TestGitHubAppThatArxCannotUse(t *testing.T) {
 		}
 		wantText(t, rec.Body.String(), hint)
 		s.wantApp(t, "", "", "")
-		if len(api.asked) != 1 || strings.Contains(rec.Body.String()+logged.String(), "PRIVATE KEY") || strings.Contains(rec.Body.String()+logged.String(), "the-hook-secret") {
+		// The code opens the key for one hour: it is a secret too.
+		if told := rec.Body.String() + logged.String(); len(api.asked) != 1 || strings.Contains(told, "PRIVATE KEY") || strings.Contains(told, "the-hook-secret") || strings.Contains(told, "good-code") {
 			t.Errorf("%s: arx asked GitHub %v, or a secret is in the page or the log:\n%s", name, api.asked, logged)
 		}
 	}
@@ -500,7 +501,7 @@ func TestGitHubAppIsKeptAsAWholeOrNotAtAll(t *testing.T) {
 		"CREATE TRIGGER broken BEFORE INSERT ON settings WHEN NEW.name='github-app' BEGIN SELECT RAISE(ABORT,'broken'); END",
 	} {
 		api := fakeAPI(t)
-		capture(t)
+		logged := capture(t)
 		s := newSite(t, ip)
 		b := s.browser()
 		state := b.start(t, s.cookie)
@@ -514,8 +515,8 @@ func TestGitHubAppIsKeptAsAWholeOrNotAtAll(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.wantApp(t, "", "", "")
-		if len(api.asked) != 1 {
-			t.Errorf("%s: arx asked GitHub %v, want only the code", breakIt, api.asked)
+		if told := logged.String(); len(api.asked) != 1 || strings.Contains(told, "PRIVATE KEY") || strings.Contains(told, "the-hook-secret") || strings.Contains(told, "good-code") || strings.Contains(told, state) {
+			t.Errorf("%s: arx asked GitHub %v, want only the code, or a secret is in the log:\n%s", breakIt, api.asked, told)
 		}
 	}
 }
@@ -633,7 +634,7 @@ func TestGitHubAppHidesDatabaseErrors(t *testing.T) {
 			t.Errorf("%s = %d %q, want 500 without details", target, rec.Code, rec.Body)
 		}
 	}
-	if len(api.asked) != 0 || !strings.Contains(logged.String(), "no such table") {
+	if len(api.asked) != 0 || !strings.Contains(logged.String(), "no such table") || strings.Contains(logged.String(), "good-code") || strings.Contains(logged.String(), state) {
 		t.Errorf("arx asked GitHub %v, log:\n%s", api.asked, logged)
 	}
 }
