@@ -51,7 +51,7 @@ type Runner struct {
 
 	mu      sync.Mutex
 	changed chan struct{} // Closed when a job has more output or another state.
-	running int64         // The ID of the job that runs, and the function that stops it.
+	running int64         // The ID of the last job that the worker took, and the function that stops it.
 	cancel  context.CancelFunc
 	stopped bool // The worker ended: the followers must not wait.
 }
@@ -124,10 +124,7 @@ func (r *Runner) Run(ctx context.Context) {
 				state = "Canceled"
 			}
 		}
-		r.mu.Lock()
-		r.running = 0
-		r.cancel()
-		r.mu.Unlock()
+		r.cancel() // The context of the job ends with it.
 		if err := r.finish(context.WithoutCancel(ctx), job, state); err != nil {
 			// The job that the database still has as running ends as failed
 			// before the next one starts.
