@@ -470,7 +470,7 @@ func TestAnswerWithoutAToken(t *testing.T) {
 		// arx puts the token in a command and in a header.
 		`{"token":"ghs_supersecret token"}`, `{"token":"ghs_supersecret\n"}`, `{"token":"ghs_supersecret\r\nX-Evil: 1"}`, `{"token":"ghs_supersecret\u0000"}`,
 		`{"token":"ghs_supersecret@evil.example"}`, `{"token":"ghs_supersecret/../a"}`, `{"token":"ghs_supersecret:a"}`, `{"token":"ghs_supersecret'"}`,
-		`{"token":"ghs_supersecret\""}`, `{"token":"ghs_supersecret$(id)"}`, `{"token":"--upload-pack=a"}`, `{"token":"ghs_supersecret é"}`,
+		`{"token":"ghs_supersecret\""}`, `{"token":"ghs_supersecret$(id)"}`, `{"token":"--upload-pack=a"}`, `{"token":"-ghs_supersecret"}`, `{"token":"ghs_supersecreté"}`,
 		// GitHub tells what the token can do: more than arx asked is a danger.
 		`{"token":"ghs_supersecret","permissions":{"contents":"write"}}`,
 		`{"token":"ghs_supersecret","permissions":{"contents":"read","metadata":"write"}}`,
