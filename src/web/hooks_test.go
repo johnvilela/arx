@@ -133,12 +133,31 @@ func TestSignatureOfGitHub(t *testing.T) {
 	// The example in the documentation of GitHub.
 	const secret, body = "It's a Secret to Everybody", "Hello, World!"
 	header := http.Header{"X-Hub-Signature-256": {"sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"}}
+	ok := func(header http.Header, secret, body string, tokens bool) bool {
+		_, ok := authentic(header, secret, []byte(body), tokens)
+		return ok
+	}
 	for _, tokens := range []bool{false, true} {
-		if !authentic(header, secret, []byte(body), tokens) {
-			t.Error("the signature of GitHub is refused")
+		if signature, ok := authentic(header, secret, []byte(body), tokens); !ok || signature != header.Get("X-Hub-Signature-256") {
+			t.Errorf("the signature of GitHub is refused, or it is %q", signature)
 		}
-		if authentic(header, secret, []byte(body+"!"), tokens) || authentic(header, secret+"!", []byte(body), tokens) || authentic(http.Header{}, secret, []byte(body), tokens) {
+		if ok(header, secret, body+"!", tokens) || ok(header, secret+"!", body, tokens) || ok(http.Header{}, secret, body, tokens) {
 			t.Error("a wrong signature is accepted")
+		}
+	}
+	// The secret itself counts only where a token can open the webhook, and
+	// then the request has no signature that somebody else can send again.
+	for _, name := range []string{"X-Gitlab-Token", "Authorization"} {
+		header := http.Header{name: {map[string]string{"X-Gitlab-Token": secret, "Authorization": "Bearer " + secret}[name]}, "X-Hub-Signature-256": header["X-Hub-Signature-256"]}
+		if signature, ok := authentic(header, secret, []byte(body), true); !ok || signature != "" {
+			t.Errorf("%s with the secret: %v with the signature %q, want a caller with the secret itself", name, ok, signature)
+		}
+		if signature, ok := authentic(header, secret, []byte(body), false); !ok || signature == "" {
+			t.Errorf("%s where only the signature counts: %v with the signature %q", name, ok, signature)
+		}
+		header.Del("X-Hub-Signature-256")
+		if ok(header, secret, body, false) || !ok(header, secret, body, true) {
+			t.Errorf("%s opens a webhook without tokens, or not one with tokens", name)
 		}
 	}
 }
@@ -225,6 +244,41 @@ func TestWebhookDeploysOnlyAPushToTheBranch(t *testing.T) {
 	s.wantJobs(t, 0)
 	s.wantDeploy(t, github("push", githubPush("refs/heads/trunk", "x")), 1)
 	s.wantDeploy(t, gitlab("Push Hook", gitlabPush("refs/heads/trunk", "x")), 2)
+}
+
+// GitHub signs the body, not the event. Somebody who saw a delivery can
+// send it again without the event: this is not the request of a script.
+func TestWebhookSignatureDeploysOnlyAPush(t *testing.T) {
+	s, path, secret := hooked(t)
+	const ignored = "arx deploys only on a push to the branch of the service.\n"
+	push := githubPush("refs/heads/main", "x")
+	for name, body := range map[string]string{
+		"a ping":                   `{"zen":"Keep it logically awesome.","hook_id":1}`,
+		"a push to another branch": githubPush("refs/heads/dev", "x"),
+		"a tag":                    githubPush("refs/tags/main", "x"),
+		"a push to the branch":     push,
+		"an empty object":          `{}`,
+	} {
+		for _, headers := range [][]string{nil, {"X-GitHub-Event", ""}, {"X-Gitlab-Event", ""}, {"Authorization", "Bearer wrong"}, {"X-Gitlab-Token", "wrong"}} {
+			rec := s.call(path, body, append(headers, "X-Hub-Signature-256", signed(secret, body))...)
+			if rec.Code != http.StatusOK || rec.Body.String() != ignored {
+				t.Errorf("%s with a signature, without an event, with %v = %d %q, want 200 and no deployment", name, headers, rec.Code, rec.Body)
+			}
+		}
+	}
+	for name, body := range map[string]string{"no body": "", "a text": "deploy", "a form": "payload=%7B%7D"} {
+		rec := s.call(path, body, "X-Hub-Signature-256", signed(secret, body))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s with a signature, without an event = %d %q, want 400", name, rec.Code, rec.Body)
+		}
+	}
+	s.wantJobs(t, 0)
+	// With the event, the push to the branch deploys.
+	s.wantDeploy(t, s.call(path, push, "X-GitHub-Event", "push", "X-Hub-Signature-256", signed(secret, push)), 1)
+	// A caller with the secret itself is a script, with a signature or not.
+	s.wantDeploy(t, s.call(path, "deploy", "Authorization", "Bearer "+secret, "X-Hub-Signature-256", signed(secret, "deploy")), 2)
+	s.wantDeploy(t, s.call(path, "deploy", "X-Gitlab-Token", secret, "X-Hub-Signature-256", signed(secret, "deploy")), 3)
+	s.wantDeploy(t, s.call(path, "deploy", "X-Gitlab-Token", secret, "X-Hub-Signature-256", "sha256=wrong"), 4)
 }
 
 // The commit message comes from somebody who can push: it stays a short text.

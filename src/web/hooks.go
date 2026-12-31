@@ -118,14 +118,16 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	body, ok := hookBody(w, r, secret, true)
+	body, signature, ok := hookBody(w, r, secret, true)
 	if !ok {
 		return
 	}
-	// Without the event of GitHub or GitLab, the caller is a script or a CI
-	// job: the request itself asks for the deployment.
+	// A caller that sends the secret itself, without the event of GitHub or
+	// GitLab, is a script or a CI job: the request asks for the deployment.
+	// A signature only tells that GitHub sent this body one time, and
+	// somebody else can send it again: it must be a push to the branch.
 	note := ""
-	if event := cmp.Or(r.Header.Get("X-GitHub-Event"), r.Header.Get("X-Gitlab-Event")); event != "" {
+	if event := cmp.Or(r.Header.Get("X-GitHub-Event"), r.Header.Get("X-Gitlab-Event")); event != "" || signature != "" {
 		push, ok := readPush(w, body)
 		if !ok {
 			return
@@ -160,7 +162,7 @@ func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	body, ok := hookBody(w, r, secret, false)
+	body, _, ok := hookBody(w, r, secret, false)
 	if !ok {
 		return
 	}
@@ -196,10 +198,11 @@ func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "Deployments in the queue: %d.\n", count)
 }
 
-// hookBody returns the body of a request that has the secret. Every other
+// hookBody returns the body of a request that has the secret, and the
+// signature of a caller that did not send the secret itself. Every other
 // request gets the same answer, also when there is no secret: then nobody
 // reads its body.
-func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool) ([]byte, bool) {
+func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool) (body []byte, signature string, ok bool) {
 	if secret != "" {
 		// A slow caller does not keep its slot. After that time the server
 		// closes the connection: what comes later is no new request.
@@ -209,25 +212,30 @@ func hookBody(w http.ResponseWriter, r *http.Request, secret string, tokens bool
 		if err == nil {
 			// The time was for the body, not for the work of arx.
 			connection.SetReadDeadline(time.Time{})
-		}
-		if err == nil && authentic(r.Header, secret, body, tokens) {
-			return body, true
+			if signature, ok = authentic(r.Header, secret, body, tokens); ok {
+				return body, signature, true
+			}
 		}
 	}
 	http.NotFound(w, r)
-	return nil, false
+	return nil, "", false
 }
 
-// authentic tells if the request has the secret: as the signature of the
-// body (GitHub) or, where tokens count, as a token (GitLab) or as a bearer
-// token (a script). The time of the answer does not tell how much of a wrong
+// authentic tells if the request has the secret. Where tokens count, the
+// caller can send the secret itself: as a token (GitLab) or as a bearer token
+// (a script). Else it has the signature of the body (GitHub), which
+// authentic returns: it tells that GitHub sent this body one time, not who
+// sends it now. The time of the answer does not tell how much of a wrong
 // value is correct.
-func authentic(header http.Header, secret string, body []byte, tokens bool) bool {
+func authentic(header http.Header, secret string, body []byte, tokens bool) (signature string, ok bool) {
+	equal := func(name, want string) bool { return hmac.Equal([]byte(header.Get(name)), []byte(want)) }
+	if tokens && (equal("X-Gitlab-Token", secret) || equal("Authorization", "Bearer "+secret)) {
+		return "", true
+	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
-	equal := func(name, want string) bool { return hmac.Equal([]byte(header.Get(name)), []byte(want)) }
-	return equal("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil))) ||
-		tokens && (equal("X-Gitlab-Token", secret) || equal("Authorization", "Bearer "+secret))
+	signature = "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return signature, equal("X-Hub-Signature-256", signature)
 }
 
 // readPush reads the event in a body. When it returns false, the caller
