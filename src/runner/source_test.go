@@ -1,0 +1,239 @@
+package runner
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"arx/src/catalog"
+	"arx/src/github"
+)
+
+const repoToken = "ghs_never-show-this-token"
+
+// The two forms of the token that a program can show.
+var tokenForms = []string{repoToken, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + repoToken))}
+
+var appKey = sync.OnceValue(func() string {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+})
+
+// connect gives arx a GitHub App, and a fake of GitHub where the App is
+// installed on the repository acme/shop only. asked has the paths of the
+// requests that the fake got.
+func connect(t *testing.T, r *Runner) (asked *[]string) {
+	t.Helper()
+	asked = new([]string)
+	var lock sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		lock.Lock()
+		*asked = append(*asked, req.Method+" "+req.URL.Path)
+		lock.Unlock()
+		switch req.Method + " " + req.URL.Path {
+		case "GET /repos/acme/shop/installation":
+			w.Write([]byte(`{"id":5}`))
+		case "POST /app/installations/5/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]any{"token": repoToken, "permissions": map[string]string{"contents": "read", "metadata": "read"}, "repositories": []map[string]string{{"name": "shop"}}})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(server.Close)
+	old := github.API
+	github.API = server.URL
+	t.Cleanup(func() { github.API = old })
+	if _, err := r.db.Exec("INSERT INTO settings (name, value) VALUES ('github-app', '42'), ('github-slug', 'arx-test')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SetSecret(t.Context(), r.db, "github-key", appKey()); err != nil {
+		t.Fatal(err)
+	}
+	return asked
+}
+
+// tools puts a fake Git and a fake Docker first in PATH: no test talks to
+// the real GitHub. Git writes its arguments and its environment to the file
+// that tools returns, and makes a Dockerfile. Docker prints the Compose file.
+func tools(t *testing.T, script string) (git string) {
+	t.Helper()
+	docker(t, "cat; echo\n"+script)
+	git = filepath.Join(t.TempDir(), "git")
+	fake := "#!/bin/sh\n{ echo \"$@\"; env; } > " + git + "\nfor dest; do :; done\necho FROM scratch > \"$dest/Dockerfile\"\necho Cloning\n"
+	if err := os.WriteFile(filepath.Join(filepath.SplitList(os.Getenv("PATH"))[0], "git"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return git
+}
+
+// source makes the service a Git service with this source.
+func source(t *testing.T, r *Runner, service int64, source string) {
+	t.Helper()
+	if _, err := catalog.SaveService(t.Context(), r.db, catalog.Service{ID: service, ProjectID: 1, Name: "Web", Kind: "git", Source: source}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deployed runs one deployment and returns its output and what Git got.
+func deployed(t *testing.T, r *Runner, service int64, git string) (output, got string, job Job) {
+	t.Helper()
+	id, err := r.Add(t.Context(), service, "deploy", "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, job = follow(t, r, id)
+	data, err := os.ReadFile(git)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	for _, form := range tokenForms {
+		if strings.Contains(output, form) {
+			t.Errorf("the output shows the token:\n%s", output)
+		}
+	}
+	return output, string(data), job
+}
+
+func TestRunGetsPrivateCodeWithATokenOfTheApp(t *testing.T) {
+	r, web := start(t)
+	asked := connect(t, r)
+	git := tools(t, "")
+	// A source can end with .git.
+	source(t, r, web, "https://github.com/acme/shop.git")
+	run(t, r)
+	output, got, job := deployed(t, r, web, git)
+	if job.State != "Done" || state(t, r, web) != "Deployed" {
+		t.Errorf("job = %+v, state = %s:\n%s", job, state(t, r, web), output)
+	}
+	if !strings.Contains(got, "GIT_CONFIG_VALUE_0=Authorization: Basic "+tokenForms[1]+"\n") || !strings.HasPrefix(got, "clone ") {
+		t.Errorf("Git did not get the token of the App:\n%s", got)
+	}
+	// Docker builds the folder with the code, and has no token.
+	if !strings.Contains(output, `"build":"/`) || strings.Contains(output, "github.com") {
+		t.Errorf("Docker did not build the code that Git got:\n%s", output)
+	}
+	if len(*asked) != 2 {
+		t.Errorf("arx asked GitHub %v, want the two requests of a token", *asked)
+	}
+}
+
+// Only a Git source on GitHub gets the token of GitHub: another server must
+// never see it, and arx asks GitHub for nothing that it does not need.
+func TestRunGivesTheTokenOnlyToGitHub(t *testing.T) {
+	for _, s := range []catalog.Service{
+		{Kind: "git", Source: "https://gitlab.com/acme/shop"},
+		{Kind: "image", Source: "acme/shop"},
+		{Kind: "compose", Source: "services:\n  app:\n    image: acme/shop"},
+	} {
+		r, web := start(t)
+		asked := connect(t, r)
+		// The build fails: arx has nothing to say about the App.
+		git := tools(t, "exit 1")
+		s.ID, s.ProjectID, s.Name = web, 1, "Web"
+		if _, err := catalog.SaveService(t.Context(), r.db, s); err != nil {
+			t.Fatal(err)
+		}
+		stop := run(t, r)
+		output, got, job := deployed(t, r, web, git)
+		if job.State != "Failed" || got != "" || len(*asked) != 0 || strings.Contains(output, "GitHub App") {
+			t.Errorf("%s: job = %+v, Git ran: %t, arx asked GitHub %v:\n%s", s.Kind, job, got != "", *asked, output)
+		}
+		if s.Kind == "git" && !strings.Contains(output, `"build":"https://gitlab.com/acme/shop.git"`) {
+			t.Errorf("Docker did not get the public address:\n%s", output)
+		}
+		stop()
+	}
+}
+
+// The App is not installed on every repository: a public one builds without
+// a token. When the build fails, the output tells the admin what to do.
+func TestRunBuildsWithoutATokenWhenTheAppCannotReadTheRepository(t *testing.T) {
+	const advice = "The GitHub App of arx cannot read acme/other. Open the App on GitHub and choose this repository: https://github.com/apps/arx-test/installations/new\n"
+	for script, want := range map[string]string{"": "Done", "echo no access; exit 1": "Failed"} {
+		r, web := start(t)
+		asked := connect(t, r)
+		git := tools(t, script)
+		source(t, r, web, "https://github.com/acme/other.git")
+		stop := run(t, r)
+		output, got, job := deployed(t, r, web, git)
+		if job.State != want || got != "" || !strings.Contains(output, `"build":"https://github.com/acme/other.git"`) {
+			t.Errorf("job = %+v, Git ran: %t, want a %s build by Docker:\n%s", job, got != "", want, output)
+		}
+		if strings.HasSuffix(output, advice) != (want == "Failed") {
+			t.Errorf("%s job: the output must end with the advice only after a failure:\n%s", want, output)
+		}
+		if len(*asked) != 1 {
+			t.Errorf("arx asked GitHub %v, want one request", *asked)
+		}
+		stop()
+	}
+}
+
+// A build that fails without a token says why arx had none. The reason has
+// no secret.
+func TestRunTellsWhyItHasNoToken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		breaks func(t *testing.T, r *Runner)
+		want   string
+	}{
+		"GitHub fails": {func(t *testing.T, r *Runner) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				http.Error(w, "the secret answer of GitHub", http.StatusInternalServerError)
+			}))
+			t.Cleanup(server.Close)
+			github.API = server.URL
+		}, "exit status 1\nThe GitHub App of arx got no token for acme/shop: GitHub answered with the status 500\n"},
+		"no settings": {func(t *testing.T, r *Runner) {
+			if _, err := r.db.Exec("DROP TABLE settings"); err != nil {
+				t.Fatal(err)
+			}
+		}, "exit status 1\nThe GitHub App of arx got no token for acme/shop: SQL logic error: no such table: settings (1)\n"},
+		"no key": {func(t *testing.T, r *Runner) {
+			// The service itself has no secret to read.
+			if _, err := r.db.Exec("UPDATE services SET env=NULL"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(filepath.Dir(r.dir), "arx.db.key")); err != nil {
+				t.Fatal(err)
+			}
+		}, "arx.db.key: no such file or directory\n"},
+		// Without an App, arx asks nothing and has nothing to tell.
+		"no App": {func(t *testing.T, r *Runner) {
+			if _, err := r.db.Exec("DELETE FROM settings; DELETE FROM secrets"); err != nil {
+				t.Fatal(err)
+			}
+		}, "no access\n\nexit status 1\n"},
+	} {
+		r, web := start(t)
+		asked := connect(t, r)
+		tc.breaks(t, r)
+		git := tools(t, "echo no access; exit 1")
+		source(t, r, web, "https://github.com/acme/shop")
+		stop := run(t, r)
+		output, got, job := deployed(t, r, web, git)
+		if job.State != "Failed" || got != "" || !strings.Contains(output, `"build":"https://github.com/acme/shop.git"`) {
+			t.Errorf("%s: job = %+v, Git ran: %t, want a failed build by Docker:\n%s", name, job, got != "", output)
+		}
+		if !strings.HasSuffix(output, tc.want) || name != "no App" && !strings.Contains(output, "exit status 1\nThe GitHub App of arx got no token for acme/shop: ") || strings.Contains(output, "secret answer") || strings.Contains(output, "PRIVATE KEY") {
+			t.Errorf("%s: the output must end with %q:\n%s", name, tc.want, output)
+		}
+		if len(*asked) != 0 {
+			t.Errorf("%s: arx asked the first GitHub %v", name, *asked)
+		}
+		stop()
+	}
+}

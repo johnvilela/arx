@@ -281,7 +281,33 @@ func main(){
 	if out, err := private(locked.URL+"/app.git", "private", "another-token"); err == nil {
 		t.Fatalf("the server gave the code with another token:\n%s", out)
 	}
-	if out, err := private(locked.URL+"/app.git", "private", token); err != nil {
+	// Every user of the server can read the arguments of all processes.
+	forms := []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))}
+	watch, shown := make(chan struct{}), make(chan string)
+	go func() {
+		for {
+			select {
+			case <-watch:
+				shown <- ""
+				return
+			default:
+			}
+			commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+			for _, command := range commands {
+				data, _ := os.ReadFile(command)
+				if strings.Contains(string(data), forms[0]) || strings.Contains(string(data), forms[1]) {
+					shown <- strings.ReplaceAll(string(data), "\x00", " ")
+					return
+				}
+			}
+		}
+	}()
+	out, err := private(locked.URL+"/app.git", "private", token)
+	close(watch)
+	if command := <-shown; command != "" {
+		t.Errorf("a process had the token in its arguments: %s", command)
+	}
+	if err != nil {
 		t.Fatalf("private repository: %v:\n%s", err, out)
 	}
 	if got := docker("inspect", "--format", `{{index .Config.Labels "revision"}}`, list()); got != "private" {
@@ -296,9 +322,10 @@ func main(){
 	if !strings.Contains(string(loot), "PATH=") {
 		t.Errorf("the build did not try to read the token: %q", loot)
 	}
-	for _, secret := range []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))} {
-		if strings.Contains(string(loot)+docker("history", "--no-trunc", project+"-app")+docker("inspect", project+"-app")+docker("inspect", list()), secret) {
-			t.Errorf("the build or the image has the token: the build read %q", loot)
+	// Docker never had the token: not the build, the image or the build cache.
+	for _, secret := range forms {
+		if strings.Contains(string(loot)+docker("history", "--no-trunc", project+"-app")+docker("inspect", project+"-app")+docker("inspect", list())+docker("buildx", "du", "--verbose"), secret) {
+			t.Errorf("the build, the image or the build cache has the token: the build read %q", loot)
 		}
 	}
 	// Git must not follow a redirect: it sends the token to the new address.

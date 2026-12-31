@@ -205,7 +205,12 @@ func deployService(ctx context.Context, r *Runner, serviceID int64, out io.Write
 	}
 	s, err := catalog.Get(ctx, r.db, serviceID)
 	if err == nil {
-		err = deploy.Up(ctx, r.socket, s.Spec(), out)
+		spec := s.Spec()
+		var reason error
+		spec.Token, reason = sourceToken(ctx, r.db, s.Source)
+		if err = deploy.Up(ctx, r.socket, spec, out); err != nil {
+			err = errors.Join(err, reason)
+		}
 	}
 	state := "Deployed"
 	if err != nil {

@@ -54,7 +54,7 @@ Cancel the jobs of a service before deleting it: a service with a job that waits
 Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
 
 - **Docker image** pulls a public Docker Hub or GHCR image on deployment. Use a digest to pin a version.
-- **Git + Dockerfile** builds a public HTTPS repository on github.com or gitlab.com. Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch. **Deploy on push** deploys the service after a push to this branch on GitHub: see [Deploy on push](#deploy-on-push).
+- **Git + Dockerfile** builds an HTTPS repository on github.com or gitlab.com: a public one, or a private one on GitHub that the GitHub App of arx can read (see [Private repositories](#private-repositories)). Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch. **Deploy on push** deploys the service after a push to this branch on GitHub: see [Deploy on push](#deploy-on-push).
 - **Docker Compose** accepts a small YAML subset with 1–16 image services. Use two spaces per level, with no extra keys, comments or blank lines. Arx builds its own Compose configuration. It rejects privileged settings and host mounts.
 
 ```yaml
@@ -71,6 +71,18 @@ The following settings apply to the only container or to `app` in a stack.
 - **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and network but leaves volumes in Docker. A new service gets its own volumes.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. Use an SSH tunnel or configure your own proxy for access. The dashboard domain does not publish apps.
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
+
+## Private repositories
+
+Arx builds a private repository of GitHub when the GitHub App of arx is installed on it. For each deployment, arx asks GitHub for a token that can only read this one repository and that ends after 1 hour. Arx gets the code with Git on the server, and Docker then builds it. Only Git has the token. It is not in the build: the Dockerfile of the repository cannot read it. It is not in the image, in the output of the job or in the list of the processes of the server.
+
+When the App is not installed on a repository, arx builds it as a public one. A private repository then fails, and the output tells you to choose the repository in the App.
+
+A private repository has three limits:
+
+- Arx does not get its submodules.
+- `Dockerfile`, `.dockerignore` and each file with a name that starts with `Dockerfile` must be files, not links: the Docker CLI can follow a link to a file of the server.
+- Arx follows no redirect of GitHub. After a new name of the repository, enter the new address in the service.
 
 ## Deploy on push
 
