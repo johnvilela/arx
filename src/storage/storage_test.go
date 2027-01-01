@@ -416,6 +416,31 @@ func TestOpenWaitsForAnotherMigration(t *testing.T) {
 	}
 }
 
+// After a failed update the older arx comes back, and the database has the
+// schema of the newer one: tables and columns that the older arx does not know.
+func TestOpenRefusesTheDatabaseOfANewerArx(t *testing.T) {
+	defer func(old []string) { migrations = old }(migrations)
+	older := migrations
+	migrations = append(older[:len(older):len(older)], "ALTER TABLE settings ADD COLUMN extra TEXT")
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	newer, _ := files(t, path)
+	migrations = older
+	if db, err = Open(path); err == nil {
+		db.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "from a newer arx") {
+		t.Fatalf("the older arx opened the database: %v, want a refusal", err)
+	}
+	if now, _ := files(t, path); !bytes.Equal(now, newer) {
+		t.Error("the older arx changed the database")
+	}
+}
+
 // The caller gets no database to close after a failure.
 func TestOpenLeavesNoOpenFileWhenAMigrationFails(t *testing.T) {
 	defer func(old []string) { migrations = old }(migrations)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net/url"
 	"os"
@@ -168,6 +169,9 @@ func migrate(db *sql.DB) error {
 		_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
 		if err == nil {
 			err = conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+		}
+		if err == nil && version > len(migrations) {
+			err = fmt.Errorf("the database is from a newer arx: it has schema version %d, and this arx knows %d", version, len(migrations))
 		}
 		if err == nil && version < len(migrations) {
 			_, err = conn.ExecContext(ctx, migrations[version]+";PRAGMA user_version = "+strconv.Itoa(version+1))

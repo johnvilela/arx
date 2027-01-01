@@ -44,6 +44,8 @@ Arx runs as the service `arx`, with its own user. It can use Docker, which is th
 
 Run the install command again to update. It keeps your data in `/var/lib/arx` and the settings that you change with `systemctl edit arx` and `systemctl edit arx-proxy`.
 
+An older arx does not start with the database of a newer one: it tells that the database is from a newer arx.
+
 ### Open the dashboard
 
 After the install, open `https://` and the IP address of the server, for example `https://203.0.113.10`. The certificate is from [Let's Encrypt](https://letsencrypt.org), and you accept its terms when you install arx.
