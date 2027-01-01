@@ -212,13 +212,14 @@ func TestLoginStopsAfterFiveFailures(t *testing.T) {
 	login(t, a)
 }
 
-// Many requests at the same time must not pass the limit.
+// Many requests at the same time must not pass the limit. The SSH tunnel has
+// the most places, and the same limit of failures as every address.
 func TestLoginLimitHoldsForParallelRequests(t *testing.T) {
 	a := withAdmin(t)
 	a.login.Lock() // They all pass the count of the failures before the first hash.
-	var results [6]<-chan error
+	var results [8]<-chan error
 	for i := range results {
-		results[i] = start(t.Context(), a, ip, "wrong")
+		results[i] = start(t.Context(), a, Local, "wrong")
 	}
 	a.login.Unlock()
 	wrong, tooMany := 0, 0
@@ -230,8 +231,11 @@ func TestLoginLimitHoldsForParallelRequests(t *testing.T) {
 			tooMany++
 		}
 	}
-	if wrong != 5 || tooMany != 1 {
-		t.Errorf("%d passwords were checked and %d logins were refused after the wait, want 5 and 1", wrong, tooMany)
+	if wrong != 5 || tooMany != 3 {
+		t.Errorf("%d passwords were checked and %d logins were refused after the wait, want 5 and 3", wrong, tooMany)
+	}
+	if _, err := a.Login(t.Context(), Local, email, password); !errors.Is(err, ErrTooMany) {
+		t.Errorf("Login through the tunnel after 5 failures = %v, want ErrTooMany", err)
 	}
 }
 
@@ -278,7 +282,8 @@ func TestLoginWithAnEmptyFieldDoesNotWait(t *testing.T) {
 
 // The attack: many addresses, each one below its own limit. 6 logins wait
 // for the hash, and every other login gets the answer at once. 2 more places
-// are only for the addresses of good logins: the admin is not kept out.
+// are only for the addresses of good logins and for the SSH tunnel: the
+// admin is not kept out.
 func TestLoginRefusesAtOnceWhenThePlacesAreTaken(t *testing.T) {
 	a := withAdmin(t)
 	login(t, a)    // The address of the admin is known now.
@@ -303,11 +308,15 @@ func TestLoginRefusesAtOnceWhenThePlacesAreTaken(t *testing.T) {
 	for i := range 10 {
 		refused(fmt.Sprintf("203.0.113.%d", i), "wrong")
 	}
-	refused("203.0.113.10", password) // The correct password opens no place.
-	for range 2 {
-		waiting = append(waiting, start(t.Context(), a, ip, password))
+	// The correct password opens no place, and the loopback address is an
+	// address like the others: only the name Local is the tunnel.
+	refused("203.0.113.10", password)
+	refused("127.0.0.1", password)
+	for _, address := range []string{ip, Local} {
+		waiting = append(waiting, start(t.Context(), a, address, password))
 	}
 	refused(ip, password)
+	refused(Local, password)
 
 	a.login.Unlock()
 	for i, result := range waiting {
@@ -321,7 +330,7 @@ func TestLoginRefusesAtOnceWhenThePlacesAreTaken(t *testing.T) {
 
 // The attack without a queue: many addresses, one after the other. They get
 // 15 of the 20 hashes of one minute. The other 5 are only for the addresses
-// of good logins, and nobody gets hash 21.
+// of good logins and for the SSH tunnel, and nobody gets hash 21.
 func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 	a := withAdmin(t)
 	a.since = time.Now().Add(time.Hour) // The minute does not end in this test.
@@ -335,8 +344,9 @@ func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 		t.Fatalf("hash 15 of the minute, for the flood = %v, want ErrWrong", err)
 	}
 	// A wrong password does not make an address known, and the correct
-	// password from a new address gets no hash.
-	for address, password := range map[string]string{"198.51.100.2": "wrong", "198.51.100.1": password, "203.0.113.1": password} {
+	// password from a new address gets no hash. The loopback address is an
+	// address like the others: only the name Local is the tunnel.
+	for address, password := range map[string]string{"198.51.100.2": "wrong", "198.51.100.1": password, "203.0.113.1": password, "127.0.0.1": password} {
 		if err := try(address, password); !errors.Is(err, ErrBusy) {
 			t.Errorf("hash 16 of the minute, for %s = %v, want ErrBusy", address, err)
 		}
@@ -347,11 +357,16 @@ func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 		t.Errorf("failures = %d, %v, want 1", failures, err)
 	}
 
-	login(t, a)   // Hash 16, for the known address.
+	// Nobody logged in through the tunnel before: it needs no good login.
+	if err := try(Local, password); err != nil {
+		t.Errorf("hash 16 of the minute, for the tunnel = %v, want nil", err)
+	}
 	a.hashes = 19 // The known addresses had 3 more.
 	login(t, a)
-	if err := try(ip, password); !errors.Is(err, ErrBusy) {
-		t.Errorf("hash 21 of the minute, for the known address = %v, want ErrBusy", err)
+	for _, address := range []string{ip, Local} {
+		if err := try(address, password); !errors.Is(err, ErrBusy) {
+			t.Errorf("hash 21 of the minute, for %s = %v, want ErrBusy", address, err)
+		}
 	}
 
 	a.since = time.Now().Add(-time.Minute) // A minute later.

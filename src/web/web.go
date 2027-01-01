@@ -140,6 +140,12 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 				r.Header.Del("X-Forwarded-Proto")
 				r.Header.Del("X-Real-Ip")
 			}
+			// The proxy puts its key in every request, and its visitors cannot
+			// take it out. So a request to the loopback address without any
+			// key comes from this server itself: the SSH tunnel.
+			if peer.Addr().IsLoopback() && len(keys) == 0 {
+				r = r.WithContext(context.WithValue(r.Context(), tunnel{}, true))
+			}
 			mux.ServeHTTP(w, r)
 		}))),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -166,10 +172,18 @@ func parseForm(w http.ResponseWriter, r *http.Request) bool {
 	return err == nil
 }
 
-// visitor returns the address that the limit of failed logins counts. Only
-// the proxy, on this server, can name another address. One IPv6 user has at
-// least a /64 network, so it counts as one address.
+// tunnel marks a request that came to the loopback address without the
+// proxy: see NewServer.
+type tunnel struct{}
+
+// visitor returns the address that the limits of the logins count. Only the
+// proxy, on this server, can name another address. One IPv6 user has at
+// least a /64 network, so it counts as one address. The SSH tunnel has a
+// name that is no address: no header gives it to a visitor of the proxy.
 func visitor(r *http.Request) string {
+	if r.Context().Value(tunnel{}) != nil {
+		return auth.Local
+	}
 	peer, _ := netip.ParseAddrPort(r.RemoteAddr)
 	ip := peer.Addr().Unmap()
 	if real, err := netip.ParseAddr(r.Header.Get("X-Real-Ip")); err == nil && ip.IsLoopback() {

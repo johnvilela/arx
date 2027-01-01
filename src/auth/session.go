@@ -19,12 +19,23 @@ const (
 
 	// The limits for all addresses together: an attacker with many addresses
 	// stays below the limit of each one. A part is only for the known
-	// addresses, the ones of the good logins of the last 30 days: a flood
-	// from other addresses does not keep the admin out.
+	// addresses, the ones of the good logins of the last 30 days, and for
+	// Local: a flood from other addresses does not keep the admin out.
+	//
+	// The owner kept the 15 hashes of the other addresses on 2027-01-01.
+	// Review this number if admins get "Too many logins" from a new address
+	// in normal use. A higher number makes it cost an attacker more to keep
+	// such an admin out, and it protects the CPU of a small VPS less.
 	maxWaiting, strangerWaiting = 8, 6   // logins that wait for the hash or run it
 	maxHashes, strangerHashes   = 20, 15 // in one minute
 	knownTime                   = 30 * 24 * time.Hour
 )
+
+// Local is the name, in the place of an address, of a login that came to this
+// server itself and not through the proxy: the SSH tunnel that the installer
+// shows. It always has the part of the known addresses, so this way in stays
+// open during a flood. It is no address: no visitor of the proxy can have it.
+const Local = "local"
 
 var (
 	ErrWrong   = errors.New("the email or the password is wrong")
@@ -45,7 +56,7 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 	if err != nil {
 		return "", err
 	}
-	if !a.enter(known) {
+	if !a.enter(known || ip == Local) {
 		return "", ErrBusy
 	}
 	defer a.leave()

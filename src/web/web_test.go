@@ -205,52 +205,79 @@ func TestLoginShowsTheProblem(t *testing.T) {
 	}
 }
 
-// A flood of wrong logins from many addresses, each one below its own limit:
-// arx checks some passwords and refuses the other logins at once, with a
-// page that tells why. The admin still logs in from the address of a good
-// login.
+// A flood of wrong logins through the proxy, from many addresses, each one
+// below its own limit: arx checks 15 passwords in one minute and refuses the
+// other logins at once, with a page that tells why. The admin still logs in
+// from the address of a good login, and always through the SSH tunnel. A
+// visitor who claims to be on this server stays a stranger.
 func TestLoginDuringAFlood(t *testing.T) {
-	db := openDB(t)
-	login(t, db) // The address of the admin is known now.
+	s := newSite(t, ip)
+	login(t, s.db) // The address 192.0.2.1 of the admin is known now.
 	var output bytes.Buffer
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	server := NewServer(db, nil, "missing.sock", runner.New(db, "missing.sock", "missing")).Handler
-	answers := make(chan *httptest.ResponseRecorder, 40)
-	for i := range cap(answers) {
-		go func() {
-			req := loginRequest(email, "Wr0ng-password")
-			req.RemoteAddr = fmt.Sprintf("198.51.100.%d:5", i)
-			rec := httptest.NewRecorder()
-			server.ServeHTTP(rec, req)
-			answers <- rec
-		}()
+	server := NewServer(s.db, s.proxy, "missing.sock", s.jobs).Handler
+	// post sends a login to the loopback address, as the proxy and the SSH
+	// tunnel do. The proxy sends its key and names the address of the visitor.
+	post := func(password, real string, keys ...string) *httptest.ResponseRecorder {
+		req := loginRequest(email, password)
+		req.RemoteAddr = "127.0.0.1:5"
+		req.Header["X-Arx-Proxy"] = keys
+		if real != "" {
+			req.Header.Set("X-Real-Ip", real)
+		}
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		return rec
 	}
-	rec := httptest.NewRecorder()
-	server.ServeHTTP(rec, loginRequest(email, password))
-	if rec.Code != http.StatusSeeOther || len(rec.Result().Cookies()) != 1 {
-		t.Errorf("the login of the admin during the flood = %d, want a redirect with a session", rec.Code)
+	key := s.proxy.Secret
+	if rec := post(password, ""); rec.Code != http.StatusSeeOther {
+		t.Fatalf("a login through the tunnel = %d, want 303", rec.Code)
 	}
 
-	refused := 0
-	for range cap(answers) {
-		rec := <-answers
+	checked := 0
+	for ; checked < 30; checked++ {
+		rec := post("Wr0ng-password", fmt.Sprintf("198.51.100.%d", checked), key)
 		body := rec.Body.String()
-		if rec.Code == http.StatusServiceUnavailable {
-			refused++
-			if !strings.Contains(body, "Too many logins at the moment. Try again in a minute.") || !strings.Contains(body, `action="/login"`) || rec.Header().Get("Retry-After") != "60" {
-				t.Errorf("a refused login = %v %q, want Retry-After and the login page with the reason", rec.Header(), body)
-			}
-		} else if rec.Code != http.StatusUnauthorized {
-			t.Errorf("a login of the flood = %d, want 401 or 503", rec.Code)
-		}
 		if len(rec.Result().Cookies()) != 0 || strings.Contains(body, "Wr0ng-password") {
 			t.Error("a login of the flood has a cookie, or the page has the password from the request")
 		}
+		if rec.Code == http.StatusServiceUnavailable {
+			if !strings.Contains(body, "Too many logins at the moment. Try again in a minute.") || !strings.Contains(body, `action="/login"`) || rec.Header().Get("Retry-After") != "60" {
+				t.Errorf("a refused login = %v %q, want Retry-After and the login page with the reason", rec.Header(), body)
+			}
+			break
+		}
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("login %d of the flood = %d, want 401 or 503", checked+1, rec.Code)
+		}
 	}
-	// The other addresses have 15 hashes in one minute.
-	if checked := cap(answers) - refused; checked > 15 {
-		t.Errorf("arx checked %d passwords of the flood, want 15 at the most", checked)
+	// One of the 15 hashes of the minute was the login through the tunnel.
+	if checked != 14 {
+		t.Errorf("arx checked %d passwords of the flood, want 14", checked)
+	}
+
+	// The attack: the correct password, and a request that claims to be on
+	// this server. Only a request without any key is the tunnel, and the
+	// proxy puts its key in every request.
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"the proxy names the loopback address":         post(password, "127.0.0.1", key),
+		"the proxy names the loopback address of IPv6": post(password, "::1", key),
+		"the proxy names no address":                   post(password, "", key),
+		"a second key next to the key of the proxy":    post(password, "127.0.0.1", key, "x"),
+		"a wrong key":  post(password, "", "x"),
+		"an empty key": post(password, "", ""),
+	} {
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s: the login = %d, want 503", name, rec.Code)
+		}
+	}
+
+	if rec := post(password, "192.0.2.1", key); rec.Code != http.StatusSeeOther {
+		t.Errorf("the login from the known address during the flood = %d, want 303", rec.Code)
+	}
+	if rec := post(password, ""); rec.Code != http.StatusSeeOther || len(rec.Result().Cookies()) != 1 {
+		t.Errorf("the login through the tunnel during the flood = %d, want 303 with a session", rec.Code)
 	}
 	if output.Len() != 0 {
 		t.Errorf("the flood wrote to the log: %q", output.String())
@@ -555,8 +582,20 @@ func TestLoginLimitUsesTheAddressOfTheVisitor(t *testing.T) {
 	if got := counted(s.proxy, local, s.proxy.Secret); got != "198.51.100.1" {
 		t.Errorf("the proxy names the visitor 198.51.100.1: the failed login counts for %q", got)
 	}
+	// The proxy puts its key in every request, and its visitors cannot take
+	// it out. So a request to the loopback address without any key comes from
+	// this server itself: the SSH tunnel. Its logins count for a name that is
+	// no address: no visitor of the proxy can use them up.
 	for name, got := range map[string]string{
-		"a request without the secret":         counted(s.proxy, local),
+		"a request to the loopback address without a key": counted(s.proxy, local),
+		"the same request over IPv6":                      counted(s.proxy, "[::1]:5"),
+		"the same request to arx without a proxy":         counted(nil, local),
+	} {
+		if got != auth.Local {
+			t.Errorf("%s is the SSH tunnel: the failed login counts for %q, want %q", name, got, auth.Local)
+		}
+	}
+	for name, got := range map[string]string{
 		"a request with a wrong secret":        counted(s.proxy, local, "x"),
 		"a request with an empty secret":       counted(s.proxy, local, ""),
 		"a request with the secret two times":  counted(s.proxy, local, s.proxy.Secret, s.proxy.Secret),
@@ -568,6 +607,9 @@ func TestLoginLimitUsesTheAddressOfTheVisitor(t *testing.T) {
 	}
 	if got := counted(s.proxy, far, s.proxy.Secret); got != "192.0.2.1" {
 		t.Errorf("another computer with the secret names another address: the failed login counts for %q, want the peer 192.0.2.1", got)
+	}
+	if got := counted(s.proxy, far); got != "192.0.2.1" {
+		t.Errorf("another computer without a key is not the SSH tunnel: the failed login counts for %q, want the peer 192.0.2.1", got)
 	}
 }
 
