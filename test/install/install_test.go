@@ -26,6 +26,16 @@ const ip = "127.0.0.2"
 // The dashboard, by the address of the server and by its domain.
 const byIP, byDomain = "curl -sS -m 5 https://" + ip, "curl -sS -m 5 --resolve arx.example.com:443:127.0.0.1 https://arx.example.com"
 
+// The proxy renews the certificate of a domain 30 days before its end, at its
+// start and then one time each day. Let's Encrypt gives 90 days to an order
+// without a profile. Pebble gives 90 days or 160 hours by chance, and the
+// proxy renews the short one at each start. So long starts the proxy again
+// after each short certificate that it got, and waits for the next one, until
+// the certificate has more than 30 days: that one stays.
+const long = `for i in $(seq 600); do if out=$(` + byDomain + `/healthz -fv 2>&1); then at() { date -d "$(echo "$out" | sed -n "s/.*$1 date: //p")" +%s; }; ` +
+	`[ "$(at expire)" -gt "$(($(date +%s) + 2592000))" ] && exit; ` +
+	`[ "$(at start)" -ge "$(date -d "$(systemctl show -p ActiveEnterTimestamp --value arx-proxy)" +%s)" ] && systemctl restart arx-proxy; fi; sleep 0.25; done; exit 1`
+
 // The proxy answers 404 until the arx that started gives it the routes of the
 // dashboard. On a slow server it follows the routes of the arx from before
 // for a moment more, then none, then the new ones. So online asks until the
@@ -400,6 +410,7 @@ func TestInstall(t *testing.T) {
 			serials := func() string {
 				return s.ok(t, "for name in "+ip+" arx.example.com; do curl -sv --connect-to ::127.0.0.1: https://$name/healthz 2>&1 | grep 'start date'; done")
 			}
+			s.ok(t, long)
 			before := serials()
 			s.ok(t, "touch /run/before-reboot")
 			docker(t, "restart", "-t", "30", s.id)
@@ -424,7 +435,7 @@ func TestInstall(t *testing.T) {
 			s.want(t, byIP+"/healthz", "ok")
 
 			// The port of the new settings is in use.
-			s.ok(t, "systemctl stop arx && rm -r /etc/systemd/system/arx.service.d /etc/systemd/system/arx.socket.d && printf '[Service]\\nEnvironment=ARX_DB=/var/lib/other.db ARX_ADDR=127.0.0.1:8080\\nExecStart=/usr/local/bin/arx\\n' > /etc/systemd/system/other.service && systemctl daemon-reload && systemctl start other && sleep 1 && curl -fsS http://127.0.0.1:8080/healthz")
+			s.ok(t, "systemctl stop arx && rm -r /etc/systemd/system/arx.service.d /etc/systemd/system/arx.socket.d && printf '[Service]\\nEnvironment=ARX_DB=/var/lib/other.db ARX_ADDR=127.0.0.1:8080\\nExecStart=/usr/local/bin/arx\\n' > /etc/systemd/system/other.service && systemctl daemon-reload && systemctl start other && for i in $(seq 60); do curl -fsS -m 5 http://127.0.0.1:8080/healthz 2>/dev/null && exit; sleep 0.5; done; exit 1")
 			s.fails(t, pipe, "Address already in use")
 			// The other program would get the password of the admin: without
 			// the routes, the proxy sends it no request.
