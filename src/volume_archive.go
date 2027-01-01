@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -36,7 +37,7 @@ func archiveVolume(w io.Writer, dir, name string) error {
 			}
 		}
 		if err != nil || !fs.ValidPath(path) {
-			return errVolumeArchive
+			return fmt.Errorf("%w: %q", errVolumeArchive, path)
 		}
 		stat := info.Sys().(*syscall.Stat_t)
 		h := &tar.Header{Name: filepath.Join(name, path), Uid: int(stat.Uid), Gid: int(stat.Gid), Mode: int64(stat.Mode & 07777), ModTime: info.ModTime(), Format: tar.FormatPAX}
@@ -46,6 +47,9 @@ func archiveVolume(w io.Writer, dir, name string) error {
 		case fs.ModeSymlink:
 			h.Typeflag = tar.TypeSymlink
 			h.Linkname, err = root.Readlink(path)
+			if err == nil && !safeVolumeLink(root, path, h.Linkname) {
+				err = errVolumeArchive
+			}
 		case 0:
 			h.Typeflag, h.Size = tar.TypeReg, info.Size()
 			if stat.Nlink > 1 {
@@ -55,10 +59,10 @@ func archiveVolume(w io.Writer, dir, name string) error {
 				links[stat.Ino] = h.Name
 			}
 		default:
-			return errVolumeArchive
+			return fmt.Errorf("%w: %q", errVolumeArchive, path)
 		}
 		if err != nil || !safeVolumeHeader(h) {
-			return errVolumeArchive
+			return fmt.Errorf("%w: %q", errVolumeArchive, path)
 		}
 		if err := tw.WriteHeader(h); err != nil || h.Typeflag != tar.TypeReg {
 			return err
@@ -70,8 +74,27 @@ func archiveVolume(w io.Writer, dir, name string) error {
 }
 
 func safeVolumeHeader(h *tar.Header) bool {
-	return h.Mode >= 0 && h.Mode <= 0777 && h.Uid >= 0 && h.Gid >= 0 && h.Uid < 1<<32-1 && h.Gid < 1<<32-1 &&
-		(h.Typeflag != tar.TypeSymlink || filepath.IsLocal(h.Linkname) && !strings.Contains("/"+h.Linkname+"/", "/../"))
+	mode := int64(0777)
+	if h.Typeflag == tar.TypeDir {
+		mode |= 03000 // sticky and setgid directories
+	}
+	return h.Mode&^mode == 0 && h.Uid >= 0 && h.Gid >= 0 && h.Uid < 1<<32-1 && h.Gid < 1<<32-1
+}
+
+func safeVolumeLink(root *os.Root, path, target string) bool {
+	parent := filepath.Dir(path)
+	if target == "" || filepath.IsAbs(target) || !filepath.IsLocal(filepath.Join(parent, target)) {
+		return false
+	}
+	// Resolve through the last parent component without cleaning the path:
+	// a preceding symlink can change which directory ".." refers to.
+	// The remaining suffix may name a file that does not exist yet.
+	unclean := parent + "/" + target + "/"
+	if i := strings.LastIndex(unclean, "/../"); i >= 0 {
+		_, err := root.Stat(unclean[:i+3])
+		return err == nil
+	}
+	return true
 }
 
 // dir is a new, private staging directory. Even a link followed by a
@@ -93,6 +116,8 @@ func extractVolume(r io.Reader, dir, name string) error {
 		return errVolumeArchive
 	}
 	directory := h
+	directories := map[string]bool{".": true}
+	links := map[string]string{}
 	for {
 		h, err = tr.Next()
 		if err == io.EOF {
@@ -101,18 +126,30 @@ func extractVolume(r io.Reader, dir, name string) error {
 			if _, err = io.ReadFull(r, b[:]); err != io.EOF {
 				return errVolumeArchive
 			}
+			// A link may refer to another link that appears later in the tar.
+			for path, target := range links {
+				if !safeVolumeLink(root, path, target) {
+					return fmt.Errorf("%w: %q", errVolumeArchive, path)
+				}
+			}
 			return volumeMetadata(root, ".", directory)
 		}
 		if err != nil {
 			return err
 		}
 		path, ok := strings.CutPrefix(h.Name, name+"/")
-		if !ok || path == "." || !fs.ValidPath(path) || !safeVolumeHeader(h) || h.Size > free {
-			return errVolumeArchive
+		if !ok || path == "." || !fs.ValidPath(path) || !safeVolumeHeader(h) || h.Size > free || !directories[filepath.Dir(path)] {
+			return fmt.Errorf("%w: %q", errVolumeArchive, h.Name)
 		}
 		free -= h.Size
 		if err := extractEntry(root, path, name, h, tr); err != nil {
-			return err
+			return fmt.Errorf("%q: %w", path, err)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			directories[path] = true
+		case tar.TypeSymlink:
+			links[path] = h.Linkname
 		}
 	}
 }
@@ -136,6 +173,12 @@ func extractEntry(root *os.Root, path, name string, h *tar.Header, r io.Reader) 
 		if !ok || !fs.ValidPath(target) {
 			return errVolumeArchive
 		}
+		// A hard link to a symlink could move the same relative target to a
+		// shallower directory and make it point outside the volume.
+		info, err := root.Lstat(target)
+		if err != nil || !info.Mode().IsRegular() {
+			return errVolumeArchive
+		}
 		return root.Link(target, path)
 	default:
 		return errVolumeArchive
@@ -150,5 +193,5 @@ func volumeMetadata(root *os.Root, path string, h *tar.Header) error {
 	if err := root.Lchown(path, h.Uid, h.Gid); err != nil || h.Typeflag == tar.TypeSymlink {
 		return err
 	}
-	return errors.Join(root.Chmod(path, fs.FileMode(h.Mode)), root.Chtimes(path, h.ModTime, h.ModTime))
+	return errors.Join(root.Chmod(path, h.FileInfo().Mode()), root.Chtimes(path, h.ModTime, h.ModTime))
 }

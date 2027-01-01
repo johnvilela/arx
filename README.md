@@ -266,7 +266,7 @@ sudo env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup
 
 Start Arx with `sudo systemctl start arx`. Start the service again after a backup. After recovery, deploy the services and check their data before you send traffic to them.
 
-Only local Docker volumes with standard storage and UTF-8 filenames are supported. A failed restore can leave a new, empty volume. You can retry the restore. Allow space for the uncompressed files. The archive keeps numeric owners, permissions, directories, regular files, hard links and safe relative symbolic links. It excludes ACLs and extended attributes. Directory modification times can change. Special files, special permission bits and unsafe links cause the backup to fail.
+Only local Docker volumes with standard storage and UTF-8 filenames are supported. A failed restore can leave a new, empty volume. You can retry the restore. Allow space for the uncompressed files. The archive keeps numeric owners, permissions, directories, regular files, hard links and safe relative symbolic links. A relative link can contain `..` when its parent path resolves inside the volume. Sticky and setgid permission bits are preserved on directories. The archive excludes ACLs and extended attributes. Directory modification times can change. Special files, other special permission bits and unsafe links cause the backup to fail with the name of the entry.
 
 ## Development
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -77,7 +78,8 @@ func TestVolumeArchive(t *testing.T) {
 func TestVolumeRejectsUnsafeEntries(t *testing.T) {
 	for _, h := range []tar.Header{
 		{Name: "../outside"}, {Name: "/absolute"}, {Name: "a/../b"},
-		{Name: "setuid", Mode: 04755}, {Name: "device", Typeflag: tar.TypeBlock},
+		{Name: "setuid", Mode: 04755}, {Name: "setgid", Mode: 02755}, {Name: "sticky", Mode: 01755},
+		{Name: "setuid-directory", Typeflag: tar.TypeDir, Mode: 04755}, {Name: "device", Typeflag: tar.TypeBlock},
 		{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "../outside"},
 		{Name: "link", Typeflag: tar.TypeLink, Linkname: "/etc/shadow"},
 		{Name: "missing/file"}, {Name: "dir/sub", Typeflag: tar.TypeDir},
@@ -144,5 +146,118 @@ func TestVolumeRejectsParentAfterLink(t *testing.T) {
 	}
 	if err := archiveVolume(io.Discard, dir, "test"); err == nil {
 		t.Fatal("backup accepted a link outside the volume")
+	}
+}
+
+func TestVolumeSafeParentLinksAndDirectoryModes(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	for _, path := range []string{"data", "nested"} {
+		if err := os.Mkdir(filepath.Join(src, path), 0750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mode := os.ModeSticky | os.ModeSetgid | 0770
+	if err := os.Chmod(src, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(src+"/nested", mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src+"/data/db", []byte("rows"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	links := map[string]string{
+		"alias": "data", "nested/link": "../data/db", "nested/indirect": "../alias/../data/db", "nested/dangling": "../missing",
+		"linked-link": "nested/link",
+	}
+	for path, target := range links {
+		if err := os.Symlink(target, filepath.Join(src, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := archiveVolume(&buf, src, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractVolume(&buf, dst, "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dst, dst + "/nested"} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode() != os.ModeDir|mode {
+			t.Fatalf("directory mode not restored: %v %v", info, err)
+		}
+	}
+	for path, target := range links {
+		if got, err := os.Readlink(filepath.Join(dst, path)); err != nil || got != target {
+			t.Errorf("link %s = %q, %v; want %q", path, got, err, target)
+		}
+	}
+}
+
+func TestVolumeUnsupportedEntryNames(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(string) error
+	}{
+		{"fifo", func(path string) error { return syscall.Mkfifo(path, 0600) }},
+		{"absolute-link", func(path string) error { return os.Symlink("/etc/passwd", path) }},
+		{"escaping-link", func(path string) error { return os.Symlink("../outside", path) }},
+		{"setuid-file", func(path string) error {
+			if err := os.WriteFile(path, nil, 0600); err != nil {
+				return err
+			}
+			return os.Chmod(path, os.ModeSetuid|0600)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := tc.make(filepath.Join(dir, tc.name)); err != nil {
+				t.Fatal(err)
+			}
+			if err := archiveVolume(io.Discard, dir, "test"); err == nil || !strings.Contains(err.Error(), tc.name) {
+				t.Fatalf("missing failing entry name: %v", err)
+			}
+		})
+	}
+}
+
+func TestVolumeRejectsSymlinkAliases(t *testing.T) {
+	for name, entries := range map[string][]tar.Header{
+		"forward link chain": {
+			{Name: "test/ref", Typeflag: tar.TypeSymlink, Linkname: "link"},
+			{Name: "test/link", Typeflag: tar.TypeSymlink, Linkname: "same/../outside"},
+			{Name: "test/same", Typeflag: tar.TypeSymlink, Linkname: "."},
+		},
+		"entry under alias": {
+			{Name: "test/alias", Typeflag: tar.TypeSymlink, Linkname: "."},
+			{Name: "test/alias/link", Typeflag: tar.TypeSymlink, Linkname: "../outside"},
+		},
+		"hard link to symlink": {
+			{Name: "test/nested", Typeflag: tar.TypeDir, Mode: 0700},
+			{Name: "test/nested/link", Typeflag: tar.TypeSymlink, Linkname: "../outside"},
+			{Name: "test/link", Typeflag: tar.TypeLink, Linkname: "test/nested/link"},
+		},
+		"duplicate entry": {
+			{Name: "test/file", Typeflag: tar.TypeReg},
+			{Name: "test/file", Typeflag: tar.TypeReg},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tw := tar.NewWriter(&buf)
+			for _, h := range append([]tar.Header{{Name: "test", Typeflag: tar.TypeDir, Mode: 0700}}, entries...) {
+				h.Uid, h.Gid = os.Getuid(), os.Getgid()
+				if err := tw.WriteHeader(&h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractVolume(&buf, t.TempDir(), "test"); err == nil {
+				t.Fatal("accepted unsafe archive")
+			}
+		})
 	}
 }
