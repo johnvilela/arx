@@ -25,7 +25,7 @@ func withAdmin(t *testing.T) *Auth {
 
 func login(t *testing.T, a *Auth) string {
 	t.Helper()
-	token, err := a.Login(t.Context(), ip, email, password)
+	token, err := a.Login(t.Context(), ip, email, password, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func start(ctx context.Context, a *Auth, address, password string) <-chan error 
 	a.places.Unlock()
 	result := make(chan error, 1)
 	go func() {
-		_, err := a.Login(ctx, address, email, password)
+		_, err := a.Login(ctx, address, email, password, "")
 		result <- err
 	}()
 	for {
@@ -165,7 +165,7 @@ func TestNewPasswordEndsTheSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantValid(t, a, token, false)
-	if _, err := a.Login(t.Context(), ip, email, password); !errors.Is(err, ErrWrong) {
+	if _, err := a.Login(t.Context(), ip, email, password, ""); !errors.Is(err, ErrWrong) {
 		t.Errorf("Login with the old password = %v, want ErrWrong", err)
 	}
 }
@@ -184,7 +184,7 @@ func TestLoginRefusesAnOldPasswordAfterTheChange(t *testing.T) {
 		END`); err != nil {
 		t.Fatal(err)
 	}
-	if token, err := a.Login(t.Context(), ip, email, password); token != "" || !errors.Is(err, ErrWrong) {
+	if token, err := a.Login(t.Context(), ip, email, password, ""); token != "" || !errors.Is(err, ErrWrong) {
 		t.Errorf("Login with the old password = %q, %v, want ErrWrong", token, err)
 	}
 	var sessions, known int
@@ -200,16 +200,16 @@ func TestLoginRefusesAnOldPasswordAfterTheChange(t *testing.T) {
 func TestLoginRefusesWrongInput(t *testing.T) {
 	for _, input := range [][2]string{{email, "Wr0ng-password"}, {"other@example.com", password}, {"", ""}} {
 		a := withAdmin(t)
-		if token, err := a.Login(t.Context(), ip, input[0], input[1]); token != "" || !errors.Is(err, ErrWrong) {
+		if token, err := a.Login(t.Context(), ip, input[0], input[1], ""); token != "" || !errors.Is(err, ErrWrong) {
 			t.Errorf("Login(%q) = %q, %v, want ErrWrong", input, token, err)
 		}
 	}
 	// A server without an admin accepts nobody.
-	if token, err := New(openDB(t)).Login(t.Context(), ip, email, password); token != "" || !errors.Is(err, ErrWrong) {
+	if token, err := New(openDB(t)).Login(t.Context(), ip, email, password, ""); token != "" || !errors.Is(err, ErrWrong) {
 		t.Errorf("Login without an admin = %q, %v, want ErrWrong", token, err)
 	}
 	// Email addresses do not depend on the case.
-	if _, err := withAdmin(t).Login(t.Context(), ip, "Admin@Example.com", password); err != nil {
+	if _, err := withAdmin(t).Login(t.Context(), ip, "Admin@Example.com", password, ""); err != nil {
 		t.Errorf("Login with another case = %v, want nil", err)
 	}
 }
@@ -218,7 +218,7 @@ func TestLoginStopsAfterFiveFailures(t *testing.T) {
 	a := withAdmin(t)
 	fail := func(times int) {
 		for range times {
-			if _, err := a.Login(t.Context(), ip, email, "wrong"); !errors.Is(err, ErrWrong) {
+			if _, err := a.Login(t.Context(), ip, email, "wrong", ""); !errors.Is(err, ErrWrong) {
 				t.Fatalf("Login = %v, want ErrWrong", err)
 			}
 		}
@@ -226,10 +226,10 @@ func TestLoginStopsAfterFiveFailures(t *testing.T) {
 	fail(4)
 	login(t, a) // A good login starts the count again.
 	fail(5)
-	if _, err := a.Login(t.Context(), ip, email, password); !errors.Is(err, ErrTooMany) {
+	if _, err := a.Login(t.Context(), ip, email, password, ""); !errors.Is(err, ErrTooMany) {
 		t.Errorf("Login after 5 failures = %v, want ErrTooMany", err)
 	}
-	if _, err := a.Login(t.Context(), "192.0.2.2", email, password); err != nil {
+	if _, err := a.Login(t.Context(), "192.0.2.2", email, password, ""); err != nil {
 		t.Errorf("Login from another address = %v, want nil", err)
 	}
 
@@ -269,7 +269,7 @@ func TestLoginLimitHoldsForParallelRequests(t *testing.T) {
 	if wrong != 5 || tooMany != 3 {
 		t.Errorf("%d passwords were checked and %d logins were refused after the wait, want 5 and 3", wrong, tooMany)
 	}
-	if _, err := a.Login(t.Context(), Local, email, password); !errors.Is(err, ErrTooMany) {
+	if _, err := a.Login(t.Context(), Local, email, password, ""); !errors.Is(err, ErrTooMany) {
 		t.Errorf("Login through the tunnel after 5 failures = %v, want ErrTooMany", err)
 	}
 }
@@ -305,11 +305,11 @@ func TestLoginCountsAVisitorWhoWentAway(t *testing.T) {
 	}
 	// After its 5 failures the address gets no place and no hash.
 	for range 2 * maxHashes {
-		if _, err := a.Login(t.Context(), ip, email, password); !errors.Is(err, ErrTooMany) {
+		if _, err := a.Login(t.Context(), ip, email, password, ""); !errors.Is(err, ErrTooMany) {
 			t.Fatalf("Login after 5 failures = %v, want ErrTooMany", err)
 		}
 	}
-	if _, err := a.Login(t.Context(), "192.0.2.2", email, password); err != nil {
+	if _, err := a.Login(t.Context(), "192.0.2.2", email, password, ""); err != nil {
 		t.Errorf("Login from another address = %v, want nil", err)
 	}
 }
@@ -321,7 +321,7 @@ func TestLoginWithAnEmptyFieldDoesNotWait(t *testing.T) {
 	a.login.Lock() // A hash that does not end.
 	a.db.Close()
 	for _, input := range [][2]string{{"", password}, {email, ""}} {
-		if _, err := a.Login(t.Context(), ip, input[0], input[1]); !errors.Is(err, ErrWrong) {
+		if _, err := a.Login(t.Context(), ip, input[0], input[1], ""); !errors.Is(err, ErrWrong) {
 			t.Errorf("Login(%q) = %v, want ErrWrong", input, err)
 		}
 	}
@@ -386,7 +386,7 @@ func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 	// not end the minute: each step starts from here.
 	used := func(n int) { a.since, a.hashes = time.Now().Add(-30*time.Second), n }
 	try := func(address, password string) error {
-		_, err := a.Login(t.Context(), address, email, password)
+		_, err := a.Login(t.Context(), address, email, password, "")
 		return err
 	}
 	used(14)
@@ -449,7 +449,7 @@ func TestKnownAddress(t *testing.T) {
 		}
 		return state.known
 	}
-	if _, err := a.Login(t.Context(), ip, email, "wrong"); !errors.Is(err, ErrWrong) {
+	if _, err := a.Login(t.Context(), ip, email, "wrong", ""); !errors.Is(err, ErrWrong) {
 		t.Fatalf("Login = %v, want ErrWrong", err)
 	}
 	if known(ip) {
@@ -469,7 +469,7 @@ func TestKnownAddress(t *testing.T) {
 	// A good login deletes the old addresses.
 	for _, want := range []string{"192.0.2.2", "192.0.2.1,192.0.2.2"} {
 		address, _, _ := strings.Cut(want, ",")
-		if _, err := a.Login(t.Context(), address, email, password); err != nil {
+		if _, err := a.Login(t.Context(), address, email, password, ""); err != nil {
 			t.Fatal(err)
 		}
 		var addresses string
@@ -493,11 +493,11 @@ func TestLoginFailsWhenItCannotWrite(t *testing.T) {
 		CREATE TRIGGER b BEFORE INSERT ON login_failures BEGIN SELECT RAISE(ABORT, 'full'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if token, err := a.Login(t.Context(), ip, email, password); token != "" || err == nil {
+	if token, err := a.Login(t.Context(), ip, email, password, ""); token != "" || err == nil {
 		t.Errorf("Login = %q, %v, want an error", token, err)
 	}
 	// Without the count of the failures there is no limit.
-	if _, err := a.Login(t.Context(), ip, email, "wrong"); err == nil || errors.Is(err, ErrWrong) {
+	if _, err := a.Login(t.Context(), ip, email, "wrong", ""); err == nil || errors.Is(err, ErrWrong) {
 		t.Errorf("Login = %v, want the error of the database", err)
 	}
 }
@@ -505,7 +505,7 @@ func TestLoginFailsWhenItCannotWrite(t *testing.T) {
 func TestSessionErrorsOfTheDatabase(t *testing.T) {
 	a := New(openDB(t))
 	a.db.Close()
-	if _, err := a.Login(t.Context(), ip, email, password); err == nil || errors.Is(err, ErrWrong) {
+	if _, err := a.Login(t.Context(), ip, email, password, ""); err == nil || errors.Is(err, ErrWrong) {
 		t.Errorf("Login = %v, want the error of the database", err)
 	}
 	if ok, err := a.Valid(t.Context(), "x"); ok || err == nil {
@@ -525,16 +525,16 @@ func TestLoginWritesTheJournal(t *testing.T) {
 	tokens := []string{login(t, a), login(t, a)}
 	const stranger, evil = "198.51.100.1", "mallory@example.com\n2027/01/01 00:00:00 login from 203.0.113.9: ok"
 	for range maxFailures {
-		if _, err := a.Login(t.Context(), stranger, evil, "Wr0ng-password"); !errors.Is(err, ErrWrong) {
+		if _, err := a.Login(t.Context(), stranger, evil, "Wr0ng-password", ""); !errors.Is(err, ErrWrong) {
 			t.Fatalf("Login = %v, want ErrWrong", err)
 		}
 	}
 	// Anybody can send these without an end, and arx checks no password for
 	// them: they make no line here. The server counts the refused logins.
-	if _, err := a.Login(t.Context(), stranger, email, password); !errors.Is(err, ErrTooMany) {
+	if _, err := a.Login(t.Context(), stranger, email, password, ""); !errors.Is(err, ErrTooMany) {
 		t.Fatalf("Login from a blocked address = %v, want ErrTooMany", err)
 	}
-	if _, err := a.Login(t.Context(), ip, evil, ""); !errors.Is(err, ErrWrong) {
+	if _, err := a.Login(t.Context(), ip, evil, "", ""); !errors.Is(err, ErrWrong) {
 		t.Fatalf("Login without a password = %v, want ErrWrong", err)
 	}
 	// The line is true after the update too: the table of the good logins is
@@ -562,7 +562,7 @@ func TestLoginWritesTheJournal(t *testing.T) {
 	if err := a.SetAdmin(t.Context(), email, changed); err != nil {
 		t.Fatal(err)
 	}
-	token, err := a.Login(t.Context(), "192.0.2.2", email, changed)
+	token, err := a.Login(t.Context(), "192.0.2.2", email, changed, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +573,7 @@ func TestLoginWritesTheJournal(t *testing.T) {
 	if _, err := a.db.Exec("UPDATE login_successes SET at = at - 31 * 86400"); err != nil {
 		t.Fatal(err)
 	}
-	again, err := a.Login(t.Context(), "192.0.2.2", email, changed)
+	again, err := a.Login(t.Context(), "192.0.2.2", email, changed, "")
 	if err != nil {
 		t.Fatal(err)
 	}

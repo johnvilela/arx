@@ -137,6 +137,29 @@ const loginSuccesses = `
 	END
 `
 
+// The second factor of the admin. Its secret is in secrets with the name
+// second-factor, which only the key file can open: a login needs a code
+// while it is there. The row here keeps what the logins change. A new secret
+// ends the sessions and forgets the addresses of the good logins: they had
+// only the password, or the old secret. A new password ends the wait after
+// too many wrong codes: the person who tried them knew the old one.
+const secondFactor = `
+	CREATE TABLE second_factor (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		step INTEGER NOT NULL, -- the time step of the newest code that a login used: a code works one time
+		wrong INTEGER NOT NULL, -- the wrong codes of the 24 hours that started at since
+		since INTEGER NOT NULL
+	) STRICT;
+	CREATE TRIGGER second_factor_on AFTER INSERT ON secrets WHEN new.name = 'second-factor' BEGIN
+		DELETE FROM sessions;
+		DELETE FROM login_successes;
+		REPLACE INTO second_factor VALUES (1, 0, 0, 0);
+	END;
+	CREATE TRIGGER admin_changed_codes AFTER UPDATE ON admin BEGIN
+		UPDATE second_factor SET wrong = 0;
+	END
+`
+
 // Each start runs the migrations that the database does not have. Never
 // change a migration that is in a release: add a new one at the end.
 var migrations = []string{
@@ -167,6 +190,7 @@ var migrations = []string{
 	origins,
 	"ALTER TABLE services ADD COLUMN health_path TEXT NOT NULL DEFAULT ''",
 	loginSuccesses,
+	secondFactor,
 }
 
 // lastCopy ends the name of the copy of the database from before its last

@@ -82,6 +82,26 @@ This has a cost. During a flood of wrong logins, and 15 a minute are a flood, an
 
 Arx records the logins and the dangerous changes in the journal of systemd: read it with `sudo journalctl -u arx`. It has a line, with the address of the visitor, for each login whose password arx checked, each block of an address, each logout, each change of the domain, each connection or disconnection of GitHub, each new or changed service, each new webhook secret, and each deletion of a project, a service or a webhook. A deployment, a stop and a start make no line: they are in the history of the service. A visitor through the SSH tunnel has the name `local` in the place of an address, here and on the home page. The line of a good login tells when it is the first one that arx knows: the admin is new, or the command above changed it. The same line also comes one time after the update to the first version with this record, with no change of the admin: arx had no logins to compare then. The logins that arx refuses without a check of the password, and the webhooks that it refuses, are only a count for each minute: arx writes it with its next line, or when it stops. The record holds no secret: no password, no email of the login form, no token, no session and no webhook secret. The home page shows the last good login from each address in the last 30 days, and the wrong logins of the last 15 minutes.
 
+### Second factor
+
+The login can ask for a second factor: a code of 6 digits from an authenticator app (TOTP), such as Aegis, 2FAS or Google Authenticator. It is off until you turn it on. Only a command on the server turns it on and off, never the dashboard: a stolen session cannot turn it off.
+
+```sh
+sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin second-factor on
+```
+
+The command shows a secret, one time only, as text and as an `otpauth://` link. Type the text in the app, or give the link to a tool that draws a QR code on your own computer. Give it to no web site: who has the secret makes your codes. Then type the code that the app shows. The second factor starts only with a correct code, so a typing error does not keep you out. From then on, the login asks for the email, the password and a code. The command ends all sessions and makes arx forget the addresses of your good logins. Arx keeps the secret encrypted with the key file, and the [configuration backup](#platform-configuration) has it. Run the command again for a new secret: the old one stops working.
+
+The codes depend on the time. The clock of the server and the clock of the phone must be correct: arx accepts the code of this moment, the one of 30 seconds before and the one of 30 seconds after. Check the clock of the server with `timedatectl`. A code works one time: for a second login, wait for the next code.
+
+If you lose the phone, turn the second factor off on the server, log in with the password, and turn it on again with the new phone. There are no recovery codes: the access to the server is the recovery.
+
+```sh
+sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin second-factor off
+```
+
+A person who knows your password can try codes from many addresses. So after 5 wrong codes in 24 hours, from all addresses together, arx accepts no code until 24 hours after the first of them. Only a wrong code with the correct password counts: a stranger cannot close your login. Only a login with the correct password and a correct code gets a page that says that the login is closed. Every other login gets the same answer as before, so nobody learns from it that a password is correct. If the wrong codes were not yours, somebody knows your password: set a new one with [the command of the admin](#admin). It opens the login at once. If they were yours, wait, or turn the second factor on again.
+
 ## Projects and services
 
 Open **Projects**, create a project and choose **New service**. Save the settings: arx opens the page of the new service. Later, choose the name of a service in the list to open its page. Each service has its own page with its state, its history, its webhook, its settings and its deletion. The state shows the result of the last deployment, stop or start, or a saved edit that waits for a deployment (Changed). Next to it, the page shows what Docker says about each container at this moment: see [Monitoring](#monitoring).
@@ -296,7 +316,7 @@ sudo systemctl stop arx
 sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass /usr/local/bin/arx restore /var/lib/arx/config.age
 ```
 
-Check that you still control the saved domains. Restore the volumes before deployment. Run `sudo systemctl start arx` and sign in with the admin credentials from the backup. Restore clears sessions, login failures and jobs. Services return to Draft with their original settings. Review credentials and webhooks, then deploy each service to publish it again.
+Check that you still control the saved domains. Restore the volumes before deployment. Run `sudo systemctl start arx` and sign in with the admin credentials from the backup. A [second factor](#second-factor) that was on stays on, with the same secret. Restore clears sessions, login failures and jobs. Services return to Draft with their original settings. Review credentials and webhooks, then deploy each service to publish it again.
 
 ### Daily configuration backups
 

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"arx/src/catalog"
 )
 
 // SessionTime is how long a session lives after the login.
@@ -45,12 +47,14 @@ var (
 
 // Login returns the token of a new session. After 5 failures in 15 minutes
 // it refuses the address ip, also with the correct password. It waits for 7
-// hashes at the most: without a place it returns ErrBusy at once.
+// hashes at the most: without a place it returns ErrBusy at once. The code
+// is the one of the second factor: without a second factor it counts for
+// nothing.
 // The journal gets a line for each password that Login checked, also when
 // the visitor went away: the hashes of a minute limit them. A login that it
 // refused before makes no line here, because anybody can send such logins
 // without an end. The SSH tunnel has its name, Local, in the lines.
-func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, error) {
+func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (string, error) {
 	// Before the wait, the checks that cost little. Nobody has an empty email
 	// or an empty password.
 	if email == "" || password == "" {
@@ -78,11 +82,44 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 		return "", err
 	}
 
+	// Before the password: an error of the key file does not tell if the
+	// password is right.
+	secret, err := catalog.Secret(ctx, a.db, factorName)
+	if err != nil {
+		return "", err
+	}
+
 	now := time.Now()
+	codesSince := now.Add(-wrongCodeTime).Unix()
 	// Always check the password: the time must not tell if the email is right.
-	if correct := matches(s.password, password); !correct || !strings.EqualFold(email, s.email) {
+	correct := matches(s.password, password) && strings.EqualFold(email, s.email)
+	// The second factor. Nobody must learn which one was wrong, the password
+	// or the code: the answer is the same, and a wrong password does the same
+	// work in the database as a wrong code.
+	var wrongCode, closed bool
+	if secret != "" {
+		var step int64 // 0: no code is good.
+		if correct {
+			step = codeStep([]byte(secret), code, now)
+		}
+		// A code works one time: of the logins with one code, also when they
+		// come together, only the first one finds an older step. The code
+		// counts as used also when the login is closed: a person who guessed
+		// it then cannot keep it for later.
+		err := a.db.QueryRowContext(ctx, `UPDATE second_factor SET step = ?1 WHERE step < ?1
+			RETURNING wrong >= ?2 AND since > ?3`, step, maxWrongCodes, codesSince).Scan(&closed)
+		if errors.Is(err, sql.ErrNoRows) {
+			wrongCode, correct = correct, false
+		} else if err != nil {
+			return "", err
+		}
+	}
+	if !correct {
+		// The 24 hours of the wrong codes start with the first one.
 		if _, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE at <= ?1;
-			INSERT INTO login_failures (ip, at) VALUES (?2, ?3)`, now.Add(-failureTime).Unix(), ip, now.Unix()); err != nil {
+			INSERT INTO login_failures (ip, at) VALUES (?2, ?3);
+			UPDATE second_factor SET wrong = iif(since > ?4, wrong, 0) + ?5, since = iif(since > ?4 OR NOT ?5, since, ?3)`,
+			now.Add(-failureTime).Unix(), ip, now.Unix(), codesSince, wrongCode); err != nil {
 			return "", err
 		}
 		a.Note("login from %s: wrong email or password, %d of %d", ip, s.failures+1, maxFailures)
@@ -92,6 +129,11 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 			a.Note("%s is blocked: %d wrong logins in 15 minutes", ip, maxFailures)
 		}
 		return "", ErrWrong
+	}
+	// Only the correct password with a correct code gets this answer: it
+	// tells a stranger nothing.
+	if closed {
+		return "", ErrClosed
 	}
 
 	token := rand.Text()

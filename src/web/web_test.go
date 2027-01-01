@@ -367,6 +367,8 @@ func TestDatabaseErrorsAreHidden(t *testing.T) {
 	home.AddCookie(cookie)
 	check(home)
 	check(loginRequest(email, password))
+	// The login page reads if the form needs a code.
+	check(httptest.NewRequest("GET", "/login", nil))
 }
 
 // A visitor that went away is no problem of arx. Without a session, anybody

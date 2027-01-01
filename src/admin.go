@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"io"
@@ -88,4 +89,56 @@ func admin(ctx context.Context, db *sql.DB, in *os.File, out io.Writer, ifMissin
 		fmt.Fprintln(out, "\n  The admin is ready.")
 	}
 	return err
+}
+
+// secondFactor turns the second factor of the admin on or off. Only this
+// command does it, on the server: a stolen session cannot turn it off, and
+// the admin who lost the phone can.
+func secondFactor(ctx context.Context, db *sql.DB, in io.Reader, out io.Writer, on bool) error {
+	accounts := auth.New(db)
+	if !on {
+		err := accounts.SecondFactorOff(ctx)
+		if err == nil {
+			fmt.Fprintln(out, "\n  The second factor is off: the password is enough to log in.")
+		}
+		return err
+	}
+
+	secret := auth.NewSecret()
+	// The text form that the apps take. The link is for a tool that draws a
+	// QR code: it has the values that every app uses, SHA-1, 6 digits and 30
+	// seconds.
+	fmt.Fprintf(out, `
+  Add this secret to an authenticator app. arx shows it only now:
+
+    %[1]s
+
+  The same secret as a link, for a tool that draws a QR code on your own
+  computer. Give it to no web site: who has the link has the secret.
+
+    otpauth://totp/arx?secret=%[1]s&issuer=arx
+
+  The second factor starts with a correct code of the app.
+
+`, base32.StdEncoding.EncodeToString(secret))
+	// Without this, Ctrl+C ends nothing: the command waits for a line.
+	defer context.AfterFunc(ctx, func() { exit(130) })()
+	lines := bufio.NewReader(in)
+	for {
+		fmt.Fprint(out, "  Code of the app: ")
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("read the answer: %w", err)
+		}
+		// Some apps show the code in two parts.
+		err = accounts.SecondFactorOn(ctx, secret, strings.Join(strings.Fields(line), ""))
+		if errors.Is(err, auth.ErrCode) {
+			fmt.Fprintln(out, "  This is not the code of this moment. Check the secret in the app and the clock of the server.")
+			continue
+		}
+		if err == nil {
+			fmt.Fprintln(out, "\n  The second factor is on. All sessions ended: log in with the password and a code.")
+		}
+		return err
+	}
 }

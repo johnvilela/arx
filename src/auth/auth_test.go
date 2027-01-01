@@ -98,7 +98,7 @@ func TestLoginWithOldPassword(t *testing.T) {
 	if err := a.SetAdmin(t.Context(), email, old); err == nil {
 		t.Fatal("accepted the short password on reset")
 	}
-	if _, err := a.Login(t.Context(), ip, email, old); err != nil {
+	if _, err := a.Login(t.Context(), ip, email, old, ""); err != nil {
 		t.Fatal(err)
 	}
 }

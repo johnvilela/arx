@@ -50,9 +50,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 		return verifyBackup(ctx, args[1])
 	}
 	ifMissing := slices.Equal(args, []string{"admin", "--if-missing"})
-	isAdmin := ifMissing || slices.Equal(args, []string{"admin"})
+	factor := len(args) == 3 && args[0] == "admin" && args[1] == "second-factor" && (args[2] == "on" || args[2] == "off")
+	isAdmin := ifMissing || factor || slices.Equal(args, []string{"admin"})
 	if len(args) > 0 && !isAdmin {
-		return errors.New("usage: arx [admin [--if-missing] | backup FILE | restore FILE | verify FILE | volume backup|restore SERVICE_ID NAME FILE]")
+		return errors.New("usage: arx [admin [--if-missing | second-factor on|off] | backup FILE | restore FILE | verify FILE | volume backup|restore SERVICE_ID NAME FILE]")
 	}
 	routes := getenv("ARX_ROUTES")
 	if !isAdmin {
@@ -84,6 +85,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 		return fmt.Errorf("open the database: %w", err)
 	}
 	defer db.Close()
+	if factor {
+		return secondFactor(ctx, db, in, out, args[2] == "on")
+	}
 	if isAdmin {
 		return admin(ctx, db, in, out, ifMissing)
 	}

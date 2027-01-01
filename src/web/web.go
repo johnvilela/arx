@@ -141,7 +141,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
-		loginPage.Execute(w, nil)
+		showLogin(sessions, w, r, http.StatusOK, "")
 	})
 	mux.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) { handleLogin(sessions, record, w, r) })
 	hooks := newHooks(db, jobs, record)
@@ -220,31 +220,50 @@ func handleLogin(sessions *auth.Auth, record *journal, w http.ResponseWriter, r 
 		return
 	}
 
-	page := struct{ Email, Problem string }{Email: r.PostForm.Get("email")}
-	token, err := sessions.Login(r.Context(), visitor(r), page.Email, r.PostForm.Get("password"))
+	form := r.PostForm.Get
+	token, err := sessions.Login(r.Context(), visitor(r), form("email"), form("password"), form("code"))
 	switch {
 	case err == nil:
 		setSession(w, token, int(auth.SessionTime.Seconds()))
 		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
 	case errors.Is(err, auth.ErrWrong):
-		w.WriteHeader(http.StatusUnauthorized)
-		page.Problem = "The email or the password is wrong."
+		showLogin(sessions, w, r, http.StatusUnauthorized, "The email or the password is wrong.")
 	case errors.Is(err, auth.ErrTooMany):
 		record.count("refused logins from blocked addresses")
-		w.WriteHeader(http.StatusTooManyRequests)
-		page.Problem = "Too many attempts. Try again in 15 minutes."
+		showLogin(sessions, w, r, http.StatusTooManyRequests, "Too many attempts. Try again in 15 minutes.")
+	case errors.Is(err, auth.ErrClosed):
+		// Only the admin gets this answer: the password and the code were
+		// correct.
+		showLogin(sessions, w, r, http.StatusForbidden, "Too many wrong codes in 24 hours: arx accepts no code now. If they were not yours, somebody knows your password. Set a new password on the server: it opens the login at once.")
 	case errors.Is(err, auth.ErrBusy):
 		// Not 429: the limit is the one of the server, for all addresses.
 		record.count("refused logins, too many at the same time")
 		w.Header().Set("Retry-After", "60")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		page.Problem = "Too many logins at the moment. Try again in a minute."
+		showLogin(sessions, w, r, http.StatusServiceUnavailable, "Too many logins at the moment. Try again in a minute.")
 	default:
+		internalError(w, err)
+	}
+}
+
+// showLogin sends the login page. Its form asks for a code only when the
+// second factor is on.
+func showLogin(sessions *auth.Auth, w http.ResponseWriter, r *http.Request, status int, problem string) {
+	code, err := sessions.HasSecondFactor(r.Context())
+	if err != nil {
 		internalError(w, err)
 		return
 	}
-	loginPage.Execute(w, page)
+	// One text for a wrong password and for a wrong code: a stranger must not
+	// learn which one was wrong.
+	if code && status == http.StatusUnauthorized {
+		problem = "The email, the password or the code is wrong."
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	loginPage.Execute(w, struct {
+		Email, Problem string
+		Code           bool
+	}{r.PostForm.Get("email"), problem, code})
 }
 
 // stranger tells that a request for a page of the admin gets no answer, with
