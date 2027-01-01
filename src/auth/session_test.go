@@ -571,3 +571,66 @@ func TestLoginWritesTheJournal(t *testing.T) {
 		}
 	}
 }
+
+// The home page shows the logins: the last good login of each address of the
+// last 30 days, and the wrong logins of the last 15 minutes, from the newest.
+func TestLogins(t *testing.T) {
+	a := New(openDB(t))
+	if logins, err := Logins(t.Context(), a.db); err != nil || len(logins) != 0 {
+		t.Errorf("Logins of a new database = %v, %v, want none", logins, err)
+	}
+	now := time.Now().Unix()
+	if _, err := a.db.Exec(`INSERT INTO login_successes (ip, at) VALUES ('192.0.2.1', ?1 - 60), ('2001:db8:1:2::/64', ?1 - 30 * 86400 + 60), ('192.0.2.3', ?1 - 30 * 86400);
+		INSERT INTO login_failures (ip, at) VALUES ('198.51.100.1', ?1 - 50), ('198.51.100.1', ?1 - 40), ('198.51.100.2', ?1 - 900),
+			('198.51.100.3', ?1 - 34), ('198.51.100.3', ?1 - 33), ('198.51.100.3', ?1 - 32), ('198.51.100.3', ?1 - 31), ('198.51.100.3', ?1 - 30)`, now); err != nil {
+		t.Fatal(err)
+	}
+	logins, err := Logins(t.Context(), a.db)
+	if want := []Login{
+		{"198.51.100.3", now - 30, 5},
+		{"198.51.100.1", now - 40, 2},
+		{"192.0.2.1", now - 60, 0},
+		{"2001:db8:1:2::/64", now - 30*86400 + 60, 0},
+	}; err != nil || !slices.Equal(logins, want) {
+		t.Fatalf("Logins = %v, %v, want %v", logins, err, want)
+	}
+	if !logins[0].Blocked() || logins[1].Blocked() || logins[2].Blocked() {
+		t.Error("Blocked: want it only for the address with 5 wrong logins")
+	}
+	if got := (Login{At: 1798761600}).When(); got != "2027-01-01 00:00 UTC" {
+		t.Errorf("When = %q, want the time in UTC", got)
+	}
+
+	// The attack: wrong logins from many addresses. They do not push the good
+	// logins out of the list, and the list stays short.
+	for i := range 40 {
+		if _, err := a.db.Exec(`INSERT INTO login_failures (ip, at) VALUES (?1, ?3 - ?2); INSERT INTO login_successes (ip, at) VALUES (?1, ?3 - 100 - ?2)`,
+			fmt.Sprintf("203.0.113.%d", i), i, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logins, err = Logins(t.Context(), a.db)
+	good, wrong := 0, 0
+	for _, login := range logins {
+		if login.Failures == 0 {
+			good++
+		} else {
+			wrong++
+		}
+	}
+	if err != nil || good != 10 || wrong != 10 || logins[0] != (Login{"203.0.113.0", now, 1}) || !slices.Contains(logins, Login{"192.0.2.1", now - 60, 0}) {
+		t.Errorf("Logins during a flood = %v, %v, want the 10 newest of each kind", logins, err)
+	}
+
+	// A row that arx cannot read, then no table.
+	if _, err := a.db.Exec("DROP TABLE login_failures; CREATE TABLE login_failures (ip, at); INSERT INTO login_failures VALUES (NULL, ?)", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Logins(t.Context(), a.db); err == nil {
+		t.Error("Logins with a row without an address: want an error")
+	}
+	a.db.Close()
+	if _, err := Logins(t.Context(), a.db); err == nil {
+		t.Error("Logins without a database: want an error")
+	}
+}

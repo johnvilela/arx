@@ -678,8 +678,8 @@ select {
   gap: 0.75rem;
 }
 
-/* Its history: a list like the addresses, with the parts of a job at the
-   start of the line */
+/* Its history, and the logins of the home page: a list like the addresses,
+   with the parts of a job at the start of the line */
 .jobs li {
   justify-content: flex-start;
 }

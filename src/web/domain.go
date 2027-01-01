@@ -38,6 +38,7 @@ type homeData struct {
 	Ready      bool // HTTPS works for the domain.
 	Hint       string
 	App        *gitHubApp // Nil when arx is not connected to a GitHub App.
+	Logins     []auth.Login
 	// Where GitHub must send the pushes, or empty when arx has no HTTPS address.
 	HookAddress string
 	// The form that was refused.
@@ -127,7 +128,10 @@ func showHome(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.Resp
 		}
 	}
 	var err error
-	if page.App, err = readApp(r.Context(), db); err != nil {
+	if page.App, err = readApp(r.Context(), db); err == nil {
+		page.Logins, err = auth.Logins(r.Context(), db)
+	}
+	if err != nil {
 		internalError(w, err)
 		return
 	}

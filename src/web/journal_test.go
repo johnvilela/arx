@@ -1,6 +1,7 @@
 package web
 
 import (
+	"html/template"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -327,4 +328,67 @@ func TestJournalHasTheDangerousChanges(t *testing.T) {
 		`192.0.2.1 deleted the service "Web" of the project "Shop"`,
 		`192.0.2.1 deleted the project "Shop"`,
 	}, s.cookie.Value, secret, appKey(), "the-hook-secret", "good-code", "sensitive", s.proxy.Secret)
+}
+
+// The home page shows the logins: the admin sees a login from an address
+// that is not its own, and an address that tries passwords now.
+func TestHomeShowsTheLastLogins(t *testing.T) {
+	s := newSite(t, ip)
+	s.socket = dockerSocket(t)
+	wantText(t, s.home(), `<h2 id="last-logins">Logins</h2>`, "No logins in the last 30 days.", "journalctl -u arx")
+
+	// A login of the admin, and a wrong one of a stranger.
+	if err := auth.New(s.db).SetAdmin(t.Context(), email, password); err != nil {
+		t.Fatal(err)
+	}
+	stranger := loginRequest(forgedEmail, "Wr0ng-password")
+	stranger.RemoteAddr = "198.51.100.1:5"
+	if code, _ := s.send(stranger); code != http.StatusUnauthorized {
+		t.Fatalf("a wrong login = %d, want 401", code)
+	}
+	if code, _ := s.send(loginRequest(email, password)); code != http.StatusSeeOther {
+		t.Fatalf("login = %d, want 303", code)
+	}
+	// A login through the SSH tunnel: it has its name in the place of an
+	// address.
+	tunnel := loginRequest(email, password)
+	tunnel.RemoteAddr = "127.0.0.1:5"
+	if code, _ := s.send(tunnel); code != http.StatusSeeOther {
+		t.Fatalf("a login through the tunnel = %d, want 303", code)
+	}
+	// What the tables have goes on the page as text, and the old rows do not.
+	const evil = `<script>alert(1)</script>`
+	if _, err := s.db.Exec(`INSERT INTO login_successes (ip, at) VALUES (?1, unixepoch() - 86400), ('203.0.113.99', unixepoch() - 31 * 86400);
+		INSERT INTO login_failures (ip, at) VALUES ('198.51.100.9', unixepoch() - 901),
+			(?1, unixepoch()), (?1, unixepoch()), (?1, unixepoch()), (?1, unixepoch()), (?1, unixepoch())`, evil); err != nil {
+		t.Fatal(err)
+	}
+	body := s.home()
+	// The time that the table has, in UTC.
+	row := func(state, table, address string) string {
+		t.Helper()
+		var at int64
+		if err := s.db.QueryRow("SELECT max(at) FROM "+table+" WHERE ip = ?", address).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return state + "</span>\n            <span>" + template.HTMLEscapeString(address) + "</span>\n            <span>" + time.Unix(at, 0).UTC().Format("2006-01-02 15:04 UTC") + "</span>"
+	}
+	wantText(t, body, `<section class="panel" id="logins" data-live aria-labelledby="last-logins">`,
+		row(`<span class="state good">Good`, "login_successes", "192.0.2.1"),
+		row(`<span class="state good">Good`, "login_successes", auth.Local), "The name <code>local</code> is the SSH tunnel.",
+		row(`<span class="state pending">1 wrong`, "login_failures", "198.51.100.1"),
+		row(`<span class="state bad">Blocked`, "login_failures", evil),
+		row(`<span class="state good">Good`, "login_successes", evil))
+	for _, text := range []string{evil, "203.0.113.99", "198.51.100.9", "No logins", "mallory", "203.0.113.9:", password, "Wr0ng-password", s.cookie.Value} {
+		if strings.Contains(body, text) {
+			t.Errorf("the page has %q:\n%s", text, body)
+		}
+	}
+
+	if _, err := s.db.Exec("DROP TABLE login_failures"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := s.get("/"); code != http.StatusInternalServerError || strings.Contains(body, "login_failures") {
+		t.Errorf("the home page without the table = %d %q, want 500 without details", code, body)
+	}
 }

@@ -177,6 +177,43 @@ func (a *Auth) leave() {
 	a.places.Unlock()
 }
 
+// Login is what the home page shows of the logins of one address.
+type Login struct {
+	Address  string
+	At       int64 // The last one, in seconds since 1970.
+	Failures int   // The wrong logins of the last 15 minutes. 0: a good login.
+}
+
+// When returns the time of the login. The server does not know the time
+// zone of the reader.
+func (l Login) When() string { return time.Unix(l.At, 0).UTC().Format("2006-01-02 15:04 UTC") }
+
+// Blocked tells that arx refuses the logins of the address now.
+func (l Login) Blocked() bool { return l.Failures >= maxFailures }
+
+// Logins returns what arx keeps of the logins, from the newest: the last
+// good login of each address of the last 30 days, and the wrong logins of
+// each address of the last 15 minutes. It returns 10 of each kind at the
+// most: a flood of wrong logins does not push the good ones out.
+func Logins(ctx context.Context, db *sql.DB) (logins []Login, err error) {
+	now := time.Now()
+	rows, err := db.QueryContext(ctx, `SELECT * FROM (SELECT ip, at, 0 FROM login_successes WHERE at > ?1 ORDER BY at DESC LIMIT 10)
+		UNION ALL SELECT * FROM (SELECT ip, max(at), count(*) FROM login_failures WHERE at > ?2 GROUP BY ip ORDER BY 2 DESC LIMIT 10)
+		ORDER BY 2 DESC`, now.Add(-knownTime).Unix(), now.Add(-failureTime).Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var login Login
+		if err := rows.Scan(&login.Address, &login.At, &login.Failures); err != nil {
+			return nil, err
+		}
+		logins = append(logins, login)
+	}
+	return logins, rows.Err()
+}
+
 // Valid tells if token has a session that did not end.
 func (a *Auth) Valid(ctx context.Context, token string) (valid bool, err error) {
 	err = a.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sessions WHERE token = ? AND expires_at > ?)",
