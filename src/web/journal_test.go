@@ -192,7 +192,7 @@ func TestJournalHasTheLoginsAndTheLogout(t *testing.T) {
 	}
 	events.want(t, []string{
 		"login from 198.51.100.1: wrong email or password, 1 of 5",
-		"login from 198.51.100.1: ok, the first login of a new or changed admin",
+		"login from 198.51.100.1: ok, the first good login that arx knows: the admin is new or changed, or arx had no record of logins before its update",
 		"login from 192.0.2.9: ok",
 		"login from local: ok",
 		"logout from 198.51.100.1",
@@ -226,7 +226,7 @@ func TestJournalCountsTheRefusedLogins(t *testing.T) {
 		"login from 192.0.2.1: wrong email or password, 3 of 5",
 		"login from 192.0.2.1: wrong email or password, 4 of 5",
 		"login from 192.0.2.1: wrong email or password, 5 of 5",
-		"192.0.2.1 is blocked for 15 minutes: too many wrong logins",
+		"192.0.2.1 is blocked: 5 wrong logins in 15 minutes",
 	}
 	for range 300 {
 		send(forgedEmail, password, http.StatusTooManyRequests)

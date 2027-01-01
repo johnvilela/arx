@@ -299,7 +299,7 @@ func TestLoginCountsAVisitorWhoWentAway(t *testing.T) {
 		"login from 192.0.2.1: wrong email or password, 3 of 5",
 		"login from 192.0.2.1: wrong email or password, 4 of 5",
 		"login from 192.0.2.1: wrong email or password, 5 of 5",
-		"192.0.2.1 is blocked for 15 minutes: too many wrong logins",
+		"192.0.2.1 is blocked: 5 wrong logins in 15 minutes",
 	}; !slices.Equal(*lines, want) {
 		t.Errorf("the journal:\n%s\nwant:\n%s", strings.Join(*lines, "\n"), strings.Join(want, "\n"))
 	}
@@ -537,7 +537,9 @@ func TestLoginWritesTheJournal(t *testing.T) {
 	if _, err := a.Login(t.Context(), ip, evil, ""); !errors.Is(err, ErrWrong) {
 		t.Fatalf("Login without a password = %v, want ErrWrong", err)
 	}
-	const first = ": ok, the first login of a new or changed admin"
+	// The line is true after the update too: the table of the good logins is
+	// new and empty then, and the admin is the same.
+	const first = ": ok, the first good login that arx knows: the admin is new or changed, or arx had no record of logins before its update"
 	if want := []string{
 		"login from 192.0.2.1" + first,
 		"login from 192.0.2.1: ok",
@@ -546,7 +548,9 @@ func TestLoginWritesTheJournal(t *testing.T) {
 		"login from 198.51.100.1: wrong email or password, 3 of 5",
 		"login from 198.51.100.1: wrong email or password, 4 of 5",
 		"login from 198.51.100.1: wrong email or password, 5 of 5",
-		"198.51.100.1 is blocked for 15 minutes: too many wrong logins",
+		// The block ends when the first of the 5 is 15 minutes old: the line
+		// does not say how long it is.
+		"198.51.100.1 is blocked: 5 wrong logins in 15 minutes",
 	}; !slices.Equal(*lines, want) {
 		t.Errorf("the journal:\n%s\nwant:\n%s", strings.Join(*lines, "\n"), strings.Join(want, "\n"))
 	}
@@ -565,7 +569,18 @@ func TestLoginWritesTheJournal(t *testing.T) {
 	if got := (*lines)[len(*lines)-1]; got != "login from 192.0.2.2"+first {
 		t.Errorf("the login after a change of the admin = %q, want the line that tells the change", got)
 	}
-	for _, secret := range append(tokens, token, password, changed, "Wr0ng-password", "mallory", "203.0.113.9", "$argon2id") {
+	// An admin that comes back after more than 30 days is not a new one.
+	if _, err := a.db.Exec("UPDATE login_successes SET at = at - 31 * 86400"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := a.Login(t.Context(), "192.0.2.2", email, changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (*lines)[len(*lines)-1]; got != "login from 192.0.2.2: ok" {
+		t.Errorf("the login after 31 days = %q, want a usual line", got)
+	}
+	for _, secret := range append(tokens, token, again, password, changed, "Wr0ng-password", "mallory", "203.0.113.9", "$argon2id") {
 		if text := strings.Join(*lines, "\n"); strings.Contains(text, secret) {
 			t.Errorf("the journal has %q, a secret or a text of the form:\n%s", secret, text)
 		}

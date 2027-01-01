@@ -86,8 +86,10 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 			return "", err
 		}
 		a.Note("login from %s: wrong email or password, %d of %d", ip, s.failures+1, maxFailures)
+		// The block ends when the first of these failures is 15 minutes old:
+		// that can be soon, so the line names no time.
 		if s.failures+1 == maxFailures {
-			a.Note("%s is blocked for 15 minutes: too many wrong logins", ip)
+			a.Note("%s is blocked: %d wrong logins in 15 minutes", ip, maxFailures)
 		}
 		return "", ErrWrong
 	}
@@ -115,10 +117,12 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 	}
 	// The command `arx admin` is another program, and systemd does not keep
 	// what it writes. It forgets the addresses and ends the sessions: the
-	// next good login is here, and its line tells the change.
+	// next good login is here, and its line tells the change. The update to
+	// the first version with the table of the good logins gives the same
+	// line one time, with the same admin: the line names the two causes.
 	line := "ok"
 	if s.first {
-		line = "ok, the first login of a new or changed admin"
+		line = "ok, the first good login that arx knows: the admin is new or changed, or arx had no record of logins before its update"
 	}
 	a.Note("login from %s: %s", ip, line)
 	return token, nil
@@ -128,7 +132,7 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 type state struct {
 	failures int  // The failures of the address in the last 15 minutes.
 	known    bool // The address had a good login in the last 30 days.
-	first    bool // arx knows no good login: the admin is new or changed.
+	first    bool // arx knows no good login: see the line of Login.
 	// The admin, with the hash of its password.
 	email, password string
 }
