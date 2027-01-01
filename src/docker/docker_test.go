@@ -47,3 +47,21 @@ func TestVersionFailsWithoutDocker(t *testing.T) {
 		t.Error("want an error")
 	}
 }
+
+// The installer has the same rule: see TestOldDocker.
+func TestOld(t *testing.T) {
+	for version, old := range map[string]bool{
+		"28.3.3": false, "28.3.4": false, "28.10.0": false, "29.10.2": false, "100.0.0": false,
+		// The version of a distribution, and a test version after 28.3.3.
+		"28.3.3+dfsg1": false, "28.3.4-rc.1": false, "29.0.0-rc.1": false,
+		"28.3.2": true, "28.2.99": true, "27.5.1": true, "9.99.99": true, "20.10.24+dfsg1": true, "26.1.5+dfsg1": true,
+		// A test version comes before its release.
+		"28.3.3-rc.1": true, "28.3.3+dfsg1-rc.1": true,
+		// Nobody knows what these are: they count as old.
+		"28.3": true, "29": true, "29.0.0.1": true, "29.x.0": true, "29.0.+1": true, "v29.0.0": true, "-29.0.0": true, "dev": true, "": true,
+	} {
+		if got := Old(version); got != old {
+			t.Errorf("Old(%q) = %v, want %v", version, got, old)
+		}
+	}
+}

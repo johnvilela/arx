@@ -17,8 +17,14 @@
         <section class="panel" aria-labelledby="docker">
           <h2 id="docker">Docker Engine</h2>
           {{with .Engine}}
+          {{if $.OldEngine}}
+          <p class="value"><span class="state bad">Too old</span></p>
+          <p>v{{.}}</p>
+          <p class="problem">Other hosts of the same network can reach the ports of the apps. Update Docker Engine to 28.3.3 or newer.</p>
+          {{else}}
           <p class="value"><span class="state good">Running</span></p>
           <p>v{{.}}</p>
+          {{end}}
           {{else}}
           <p class="value"><span class="state bad">Not running</span></p>
           <p>Run <code>sudo systemctl restart docker</code> on the server.</p>

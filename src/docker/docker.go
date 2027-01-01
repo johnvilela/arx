@@ -11,6 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -31,6 +34,31 @@ func Version(ctx context.Context, socket string) (string, error) {
 		}
 	}
 	return "", errors.New("the server is not Docker Engine")
+}
+
+// Old tells if a version of Docker Engine is before 28.3.3. Docker publishes
+// the port of each app only on 127.0.0.1: before 28.0.0, the hosts of the same
+// network segment can reach such a port, and a reload of firewalld opens it
+// again before 28.3.3. A version that is not three numbers counts as old.
+func Old(version string) bool {
+	// "26.1.5+dfsg1" is the 26.1.5 of Debian, and "29.0.0-rc.1" a test version.
+	numbers, _, _ := strings.Cut(version, "+")
+	numbers, _, _ = strings.Cut(numbers, "-")
+	parts := strings.Split(numbers, ".")
+	if len(parts) != 3 {
+		return true
+	}
+	var engine [3]uint64
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 10, 32)
+		if err != nil {
+			return true
+		}
+		engine[i] = n
+	}
+	// A test version comes before its release: 28.3.3-rc.1 is before 28.3.3.
+	order := slices.Compare(engine[:], []uint64{28, 3, 3})
+	return order < 0 || order == 0 && strings.Contains(version, "-")
 }
 
 func get(ctx context.Context, socket, path, query string, dst any) error {

@@ -32,6 +32,7 @@ type homeData struct {
 	Name       string       // The name of the server.
 	Host       *host.Status // Nil when arx cannot read it.
 	Engine     string       // The version of Docker Engine, or empty when it does not answer.
+	OldEngine  bool         // Docker Engine opens the ports of the apps to the network of the server.
 	Proxy      bool
 	IP, Domain string
 	Here       bool // The visitor uses the domain now.
@@ -111,6 +112,7 @@ func showHome(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.Resp
 		page.Host = &status
 	}
 	page.Engine = engineVersion(r.Context(), socket)
+	page.OldEngine = docker.Old(page.Engine)
 	if dashboard != nil {
 		domain, err := dashboard.Domain(r.Context())
 		if err != nil {

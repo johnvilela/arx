@@ -1,7 +1,8 @@
 package web
 
 import (
-	"io"
+	"encoding/json"
+	"html"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,12 @@ import (
 // dockerSocket is the socket of a Docker Engine that answers.
 func dockerSocket(t *testing.T) string {
 	t.Helper()
+	return engineSocket(t, "29.10.1")
+}
+
+// engineSocket is the socket of a Docker Engine with this version.
+func engineSocket(t *testing.T, version string) string {
+	t.Helper()
 	socket := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
@@ -21,7 +28,7 @@ func dockerSocket(t *testing.T) string {
 	}
 	t.Cleanup(func() { ln.Close() })
 	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"Components":[{"Name":"Engine","Version":"29.10.1"}]}`)
+		json.NewEncoder(w).Encode(map[string]any{"Components": []map[string]string{{"Name": "Engine", "Version": version}}})
 	}))
 	return socket
 }
@@ -33,6 +40,23 @@ func TestHomeShowsTheServer(t *testing.T) {
 	wantText(t, body, "Running", "29.10.1", "Memory", "Disk", "<meter", " GB")
 	if strings.Contains(body, "Not running") || strings.Contains(body, "Not available") {
 		t.Errorf("the page shows a problem that does not exist:\n%s", body)
+	}
+}
+
+// An old Docker Engine opens the ports of the apps to the network of the
+// server. The page says it, also for a version that nobody can read.
+func TestHomeWarnsAboutAnOldDocker(t *testing.T) {
+	const warning = `<p class="problem">Other hosts of the same network can reach the ports of the apps. Update Docker Engine to 28.3.3 or newer.</p>`
+	for version, old := range map[string]bool{"27.5.1": true, "28.3.3-rc.1": true, "<b>dev": true, "28.3.3": false} {
+		s := newSite(t, ip)
+		s.socket = engineSocket(t, version)
+		body := s.home()
+		wantText(t, body, "<p>v"+html.EscapeString(version)+"</p>")
+		for text, want := range map[string]bool{warning: old, `<span class="state bad">Too old</span>`: old, `<span class="state good">Running</span>`: !old} {
+			if strings.Contains(body, text) != want {
+				t.Errorf("Docker Engine %s: the page has %q = %v, want %v", version, text, !want, want)
+			}
+		}
 	}
 }
 
