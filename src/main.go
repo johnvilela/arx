@@ -146,9 +146,16 @@ func notifyReady(socket string) error {
 	return err
 }
 
+// server is what serve needs of an HTTP server. The Shutdown of the server
+// of arx also writes the last lines of its journal.
+type server interface {
+	Serve(net.Listener) error
+	Shutdown(context.Context) error
+}
+
 // serve returns after the open requests finish, or 10 seconds after ctx
 // is cancelled.
-func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
+func serve(ctx context.Context, srv server, ln net.Listener) error {
 	done := make(chan error, 1)
 	context.AfterFunc(ctx, func() {
 		timeout, cancel := context.WithTimeout(context.Background(), 10*time.Second)

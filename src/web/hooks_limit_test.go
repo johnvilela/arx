@@ -19,7 +19,7 @@ import (
 func (s *site) serve(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = NewServer(s.db, s.proxy, s.socket, s.jobs)
+	server.Config = NewServer(s.db, s.proxy, s.socket, s.jobs).Server
 	server.Start()
 	t.Cleanup(server.Close)
 	return server.Listener.Addr().String()

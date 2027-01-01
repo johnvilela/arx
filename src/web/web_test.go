@@ -290,7 +290,7 @@ func TestLoginDuringAFlood(t *testing.T) {
 	want = append(want, "login from 192.0.2.1: ok", "login from local: ok")
 	events.want(t, want, password, "Wr0ng-password")
 	const count = "refused logins, too many at the same time: 7 in the minute from "
-	if got := events.end(t, arx, len(want)+1); len(got) != len(want)+1 || !strings.HasPrefix(got[len(want)], count) {
+	if got := events.end(t, arx); len(got) != len(want)+1 || !strings.HasPrefix(got[len(want)], count) {
 		t.Errorf("the journal after the end has %d lines, want one more, %q:\n%s", len(got), count, strings.Join(got, "\n"))
 	}
 	events.want(t, events.all(), password, "Wr0ng-password")

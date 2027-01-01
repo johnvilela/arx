@@ -1,12 +1,14 @@
 package web
 
 import (
+	"context"
 	"html/template"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -56,15 +58,14 @@ func (h *heard) want(t *testing.T, want []string, secrets ...string) {
 	}
 }
 
-// end stops the server, and returns the events after the ones that its end
-// writes are there.
-func (h *heard) end(t *testing.T, server *http.Server, count int) []string {
+// end stops the server as arx does at its end, and returns the events. The
+// counts that waited are there when Shutdown returns: the process ends after
+// it, and on a server with one CPU nothing else runs before that.
+func (h *heard) end(t *testing.T, server interface{ Shutdown(context.Context) error }) []string {
 	t.Helper()
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	if err := server.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
-	}
-	for end := time.Now().Add(5 * time.Second); len(h.all()) < count && time.Now().Before(end); {
-		time.Sleep(time.Millisecond)
 	}
 	return h.all()
 }
@@ -234,7 +235,7 @@ func TestJournalCountsTheRefusedLogins(t *testing.T) {
 		send("", "Wr0ng-password", http.StatusUnauthorized)
 	}
 	events.want(t, want)
-	got := events.end(t, server, len(want)+1)
+	got := events.end(t, server)
 	if len(got) != len(want)+1 || !strings.HasPrefix(got[len(want)], "refused logins from blocked addresses: 300 in the minute from 2") {
 		t.Errorf("the journal after the end:\n%s\nwant one more line with the count of 300 refused logins", strings.Join(got, "\n"))
 	}
@@ -269,7 +270,7 @@ func TestJournalCountsTheRefusedWebhooks(t *testing.T) {
 	// A request with the secret is not refused.
 	call(hook, "", http.StatusAccepted, "Authorization", "Bearer "+secret)
 	events.want(t, nil)
-	got := events.end(t, server, 1)
+	got := events.end(t, server)
 	if len(got) != 1 || !strings.HasPrefix(got[0], "refused webhooks: 301 in the minute from 2") {
 		t.Errorf("the journal after the end = %q, want one line with the count of 301 refused webhooks", got)
 	}

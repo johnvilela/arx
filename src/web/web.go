@@ -72,10 +72,25 @@ var version = func() string {
 // domain: see setSession.
 const sessionCookie = "__Host-arx_session"
 
+// Server is the HTTP server of arx, with its journal.
+type Server struct {
+	*http.Server
+	record *journal
+}
+
+// Shutdown stops the server, then writes the counts of the journal that
+// wait. The process ends after Shutdown: what another goroutine writes can
+// come too late, on a server with one CPU always.
+func (s *Server) Shutdown(ctx context.Context) error {
+	err := s.Server.Shutdown(ctx)
+	s.record.end()
+	return err
+}
+
 // NewServer returns the HTTP server of arx, without an address. The
 // dashboard is nil when arx runs without a proxy. The socket is the one of
 // Docker Engine. The jobs run the changes that the admin asks for.
-func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runner.Runner) *http.Server {
+func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runner.Runner) *Server {
 	record := new(journal)
 	sessions := auth.New(db)
 	sessions.Note = record.print
@@ -157,8 +172,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 		IdleTimeout:       2 * time.Minute,
 	}
 	server.RegisterOnShutdown(stop)
-	server.RegisterOnShutdown(record.end)
-	return server
+	return &Server{server, record}
 }
 
 // parseForm reads a small form. When it returns false, the visitor already

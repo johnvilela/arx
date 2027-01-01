@@ -391,6 +391,40 @@ func TestRunStaysWhenTheWorkerFails(t *testing.T) {
 	}
 }
 
+// The journal counts the webhooks that arx refused, and writes the count with
+// a later line. At the end there is no later line: the count is in the log
+// when run returns, also on a server with one CPU, where nothing else runs
+// before the process ends.
+func TestRunWritesTheCountsOfTheJournalAtTheEnd(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	lines := make(logged, 100)
+	log.SetOutput(lines)
+	defer log.SetOutput(os.Stderr)
+	line, stop := start(t, map[string]string{"ARX_ADDR": "127.0.0.1:0"})
+	url, _, _ := strings.Cut(strings.TrimPrefix(line, "arx is listening on "), " ")
+	for range 3 {
+		res, err := http.Post(url+"/hooks/1", "text/plain", strings.NewReader("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Fatalf("a webhook that is not there = %d, want 404", res.StatusCode)
+		}
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+	select {
+	case got := <-lines:
+		if !strings.Contains(got, "refused webhooks: 3 in the minute from ") {
+			t.Errorf("log = %q, want the count of the refused webhooks", got)
+		}
+	default:
+		t.Error("the log has no count of the refused webhooks when run returns")
+	}
+}
+
 // A second server on the database of the first would fail the job that the
 // first runs and take the jobs of its queue. With the address of the first
 // it cannot listen, and it would remove the routes of the first at its end.

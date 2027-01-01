@@ -60,7 +60,7 @@ func (j *journal) flush(now time.Time) {
 	j.counts = nil
 }
 
-// end writes the counts that wait, at the end of arx.
+// end writes the counts that wait, at the end of arx: see Server.Shutdown.
 func (j *journal) end() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
