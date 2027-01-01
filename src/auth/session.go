@@ -60,7 +60,10 @@ const unchanged = `EXISTS (SELECT 1 FROM admin WHERE password = ?1)
 // The journal gets a line for each password that Login checked, also when
 // the visitor went away: the hashes of a minute limit them. A login that it
 // refused before makes no line here, because anybody can send such logins
-// without an end. The SSH tunnel has its name, Local, in the lines.
+// without an end. The SSH tunnel has its name, Local, in the lines. With a
+// second factor, the lines tell when the password was correct and the code
+// was not: this is how the admin sees that somebody has the password. Only
+// the correct password makes these lines, and they never have a code.
 func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (string, error) {
 	// Before the wait, the checks that cost little. Nobody has an empty email
 	// or an empty password.
@@ -112,7 +115,8 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 	}
 	// The second factor. Nobody must learn which one was wrong, the password
 	// or the code: the answer is the same, and a wrong password does the same
-	// work in the database as a wrong code.
+	// work in the database as a wrong code. Only the journal has the problem.
+	problem := "wrong email or password"
 	var guess, closed bool
 	if secret != "" {
 		var step int64 // 0: no code is good.
@@ -124,6 +128,11 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 			// of a login is a second use, or the clock went back. So the
 			// admin cannot close the login alone.
 			guess = step == 0 && len(code) == 6 && strings.Trim(code, "0123456789") == ""
+			// No code, not 6 digits, or a code that a login used before.
+			problem = "correct password without a new code of the second factor"
+			if guess {
+				problem = "correct password, wrong code of the second factor"
+			}
 		}
 		// A code works one time: of the logins with one code, also when they
 		// come together, only the first one finds an older step. The code
@@ -152,7 +161,10 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 			now.Add(-failureTime).Unix(), ip, now.Unix(), codesSince, guess); err != nil {
 			return "", err
 		}
-		a.Note("login from %s: wrong email or password, %d of %d", ip, s.failures+1, maxFailures)
+		a.Note("login from %s: %s, %d of %d", ip, problem, s.failures+1, maxFailures)
+		if guess && s.wrong+1 == maxWrongCodes {
+			a.Note("the login is closed for all addresses: %d wrong codes of the second factor in 24 hours", maxWrongCodes)
+		}
 		// The block ends when the first of these failures is 15 minutes old:
 		// that can be soon, so the line names no time.
 		if s.failures+1 == maxFailures {
@@ -163,6 +175,7 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 	// Only the correct password with a correct code gets this answer: it
 	// tells a stranger nothing.
 	if closed {
+		a.Note("login from %s: correct password and code, refused: the login is closed", ip)
 		return "", ErrClosed
 	}
 
@@ -204,6 +217,7 @@ type state struct {
 	// The admin, with the hash of its password.
 	email, password string
 	sealed          []byte // The secret of the second factor as it is in the database. nil: it is off.
+	wrong           int    // The wrong codes of the second factor in their 24 hours.
 }
 
 // state reads what a login needs. After 5 failures in 15 minutes the error
@@ -216,8 +230,10 @@ func (a *Auth) state(ctx context.Context, ip string) (s state, err error) {
 		NOT EXISTS (SELECT 1 FROM login_successes),
 		coalesce((SELECT email FROM admin), ''),
 		coalesce((SELECT password FROM admin), ''),
-		(SELECT value FROM secrets WHERE name = ?4)`,
-		ip, now.Add(-failureTime).Unix(), now.Add(-knownTime).Unix(), factorName).Scan(&s.failures, &s.known, &s.first, &s.email, &s.password, &s.sealed)
+		(SELECT value FROM secrets WHERE name = ?4),
+		coalesce((SELECT wrong FROM second_factor WHERE since > ?5), 0)`,
+		ip, now.Add(-failureTime).Unix(), now.Add(-knownTime).Unix(), factorName, now.Add(-wrongCodeTime).Unix()).Scan(
+		&s.failures, &s.known, &s.first, &s.email, &s.password, &s.sealed, &s.wrong)
 	if err == nil && s.failures >= maxFailures {
 		err = ErrTooMany
 	}

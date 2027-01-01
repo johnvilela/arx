@@ -146,6 +146,7 @@ func TestLoginWithASecondFactor(t *testing.T) {
 func TestLoginTellsOnlyTheAdminThatTheCodesAreClosed(t *testing.T) {
 	db := openDB(t)
 	secret := withSecondFactor(t, db)
+	events, first := hear(t), visitors.Load()
 	wrongPassword := send(db, codeRequest("a wrong password", codeIn(secret, 0)))
 	guess := func() {
 		t.Helper()
@@ -170,6 +171,19 @@ func TestLoginTellsOnlyTheAdminThatTheCodesAreClosed(t *testing.T) {
 	if rec := send(db, codeRequest("a wrong password", codeIn(secret, 1))); rec.Code != wrongPassword.Code || rec.Body.String() != wrongPassword.Body.String() {
 		t.Errorf("a login with a wrong password while the codes are closed = %d, want the same answer as before:\n%s", rec.Code, rec.Body)
 	}
+
+	// The journal tells the admin what the answers do not tell the visitor:
+	// somebody has the password. It has no code and no secret.
+	from := func(visitor int64) string { return fmt.Sprintf("login from 2001:db8:0:%x::/64: ", first+visitor) }
+	const guessed = "correct password, wrong code of the second factor, 1 of 5"
+	events.want(t, []string{
+		from(1) + "wrong email or password, 1 of 5",
+		from(2) + guessed, from(3) + guessed, from(4) + guessed, from(5) + guessed, from(6) + guessed,
+		"the login is closed for all addresses: 5 wrong codes of the second factor in 24 hours",
+		from(7) + "correct password and code, refused: the login is closed",
+		from(8) + guessed,
+		from(9) + "wrong email or password, 1 of 5",
+	}, codeIn(secret, 3), codeIn(secret, 0), codeIn(secret, 1), string(secret), base32.StdEncoding.EncodeToString(secret), password)
 }
 
 // The password and the code come only from the body of the request. The

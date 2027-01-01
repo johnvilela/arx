@@ -373,6 +373,86 @@ func TestANewPasswordOrANewSecretOpensTheLogin(t *testing.T) {
 	wantLogin(t, a, codeIn(secret, 0), nil)
 }
 
+// The journal is how the admin sees that somebody has the password: it
+// tells when the password was correct and the code was not. The visitor gets
+// the same answer as for a wrong password. A stranger without the password
+// cannot make these lines, and the journal never has a code or the secret.
+func TestLoginWritesTheWrongCodesToTheJournal(t *testing.T) {
+	a, secret := withSecondFactor(t)
+	lines := journal(a)
+	const stranger, thief, other = "198.51.100.1", "203.0.113.1", "203.0.113.2"
+	codes := []string{wrongCode(secret), codeIn(secret, 0)}
+	try := func(address, password, code string, want error) {
+		t.Helper()
+		if token, err := a.Login(t.Context(), address, email, password, code); !errors.Is(err, want) || token != "" {
+			t.Fatalf("Login from %s with the code %q = %q, %v, want %v", address, code, token, err, want)
+		}
+	}
+	// Without the password, a wrong code and a correct one make the line of
+	// a wrong password.
+	for _, code := range codes {
+		try(stranger, "Wr0ng-password", code, ErrWrong)
+	}
+	try(thief, password, "", ErrWrong)
+	try(thief, password, "12345", ErrWrong)
+	for range 3 {
+		try(thief, password, codes[0], ErrWrong)
+	}
+	// Arx checks no password of a blocked address, and none after the hashes
+	// of the minute: a flood of them makes no line and is no wrong code.
+	try(thief, password, codes[0], ErrTooMany)
+	hashes := a.hashes
+	a.hashes = strangerHashes
+	for range 3 {
+		try(newAddress(), password, codes[0], ErrBusy)
+	}
+	a.hashes = hashes
+	try(other, password, codes[0], ErrWrong)
+	// A wrong password after 4 wrong codes does not close the login.
+	try(stranger, "Wr0ng-password", codes[0], ErrWrong)
+	for range 2 {
+		try(other, password, codes[0], ErrWrong)
+	}
+	// The admin, with the code of this moment, then with the same code again.
+	a.since = a.since.Add(-time.Minute) // A minute later: new hashes.
+	try(ip, password, codes[1], ErrClosed)
+	try(ip, password, codes[1], ErrWrong)
+	// 4 wrong codes, and one more after their 24 hours: it is the first of
+	// the next 5, and it closes nothing.
+	if _, err := a.db.Exec("UPDATE second_factor SET wrong = 4, since = ?", time.Now().Add(-wrongCodeTime).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	try(other, password, codes[0], ErrWrong)
+
+	const guess, none = ": correct password, wrong code of the second factor", ": correct password without a new code of the second factor"
+	if want := []string{
+		"login from " + stranger + ": wrong email or password, 1 of 5",
+		"login from " + stranger + ": wrong email or password, 2 of 5",
+		"login from " + thief + none + ", 1 of 5",
+		"login from " + thief + none + ", 2 of 5",
+		"login from " + thief + guess + ", 3 of 5",
+		"login from " + thief + guess + ", 4 of 5",
+		"login from " + thief + guess + ", 5 of 5",
+		thief + " is blocked: 5 wrong logins in 15 minutes",
+		"login from " + other + guess + ", 1 of 5",
+		"login from " + stranger + ": wrong email or password, 3 of 5",
+		"login from " + other + guess + ", 2 of 5",
+		// The login closes one time, with the 5th wrong code.
+		"the login is closed for all addresses: 5 wrong codes of the second factor in 24 hours",
+		"login from " + other + guess + ", 3 of 5",
+		"login from " + ip + ": correct password and code, refused: the login is closed",
+		"login from " + ip + none + ", 1 of 5",
+		"login from " + other + guess + ", 4 of 5",
+	}; !slices.Equal(*lines, want) {
+		t.Errorf("the journal:\n%s\nwant:\n%s", strings.Join(*lines, "\n"), strings.Join(want, "\n"))
+	}
+	for _, hidden := range append(codes, "12345", string(secret), base32.StdEncoding.EncodeToString(secret), password, "Wr0ng-password") {
+		if text := strings.Join(*lines, "\n"); strings.Contains(text, hidden) {
+			t.Errorf("the journal has %q, a secret or a text of the form:\n%s", hidden, text)
+		}
+	}
+}
+
 // The attack: a person who knows the password sends a guess and closes the
 // connection, so that the guess does not count. A login that has its hash
 // gets its result also when the visitor goes away: the wrong code counts, for
