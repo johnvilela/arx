@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"io"
 	"os"
+	"syscall"
 	"testing"
 )
 
@@ -85,5 +86,30 @@ func TestArchiveFailures(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatal("temporary file", entries, err)
+	}
+}
+
+func TestBackupFilesMustBeRegular(t *testing.T) {
+	backupPassword(t)
+	link := t.TempDir() + "/link"
+	if err := os.Symlink(os.Getenv("ARX_BACKUP_PASSWORD_FILE"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(os.Getenv("ARX_BACKUP_PASSWORD_FILE"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archivePassword(); err == nil {
+		t.Fatal("accepted readable password")
+	}
+	t.Setenv("ARX_BACKUP_PASSWORD_FILE", link)
+	if _, err := archivePassword(); err == nil {
+		t.Fatal("followed a password symlink")
+	}
+	pipe := t.TempDir() + "/pipe"
+	if err := syscall.Mkfifo(pipe, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openBackupFile(pipe); err == nil {
+		t.Fatal("accepted a pipe")
 	}
 }

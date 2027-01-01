@@ -7,20 +7,32 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"filippo.io/age"
 )
 
+func openBackupFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err == nil {
+		if info, e := f.Stat(); e != nil || !info.Mode().IsRegular() {
+			f.Close()
+			return nil, errors.New("expected a regular file")
+		}
+	}
+	return f, err
+}
+
 // Keep passwords out of command lines and the environment. The same file
 // works for a local operator and for unattended backups.
 func archivePassword() (string, error) {
-	f, err := os.Open(os.Getenv("ARX_BACKUP_PASSWORD_FILE"))
+	f, err := openBackupFile(os.Getenv("ARX_BACKUP_PASSWORD_FILE"))
 	if err != nil {
 		return "", errors.New("set ARX_BACKUP_PASSWORD_FILE to a private password file")
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1024 {
+	if err != nil || info.Mode().Perm()&0077 != 0 || info.Size() > 1024 {
 		return "", errors.New("use a regular backup password file with mode 0600, at most 1024 bytes")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 1025))
@@ -71,7 +83,7 @@ func readBackup(ctx context.Context, file string, read func(io.Reader) error) er
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(file)
+	f, err := openBackupFile(file)
 	if err != nil {
 		return err
 	}
