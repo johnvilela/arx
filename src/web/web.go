@@ -200,6 +200,11 @@ func handleLogin(sessions *auth.Auth, w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, auth.ErrTooMany):
 		w.WriteHeader(http.StatusTooManyRequests)
 		page.Problem = "Too many attempts. Try again in 15 minutes."
+	case errors.Is(err, auth.ErrBusy):
+		// Not 429: the limit is the one of the server, for all addresses.
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		page.Problem = "Too many logins at the moment. Try again in a minute."
 	default:
 		internalError(w, err)
 		return

@@ -16,39 +16,55 @@ const SessionTime = 24 * time.Hour
 const (
 	maxFailures = 5
 	failureTime = 15 * time.Minute
+
+	// The limits for all addresses together: an attacker with many addresses
+	// stays below the limit of each one. A part is only for the known
+	// addresses, the ones of the good logins of the last 30 days: a flood
+	// from other addresses does not keep the admin out.
+	maxWaiting, strangerWaiting = 8, 6   // logins that wait for the hash or run it
+	maxHashes, strangerHashes   = 20, 15 // in one minute
+	knownTime                   = 30 * 24 * time.Hour
 )
 
 var (
 	ErrWrong   = errors.New("the email or the password is wrong")
 	ErrTooMany = errors.New("too many failed logins")
+	ErrBusy    = errors.New("too many logins at the same time")
 )
 
 // Login returns the token of a new session. After 5 failures in 15 minutes
-// it refuses the address ip, also with the correct password.
+// it refuses the address ip, also with the correct password. It waits for 7
+// hashes at the most: without a place it returns ErrBusy at once.
 func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, error) {
-	// One at a time: parallel requests cannot pass the limit, and only one
-	// hash uses its 64 MB of memory.
-	a.login.Lock()
-	defer a.login.Unlock()
-
-	now := time.Now()
-	oldest := now.Add(-failureTime).Unix()
-	var failures int
-	var adminEmail, stored string
-	if err := a.db.QueryRowContext(ctx, `SELECT
-		(SELECT count(*) FROM login_failures WHERE ip = ? AND at > ?),
-		coalesce((SELECT email FROM admin), ''),
-		coalesce((SELECT password FROM admin), '')`, ip, oldest).Scan(&failures, &adminEmail, &stored); err != nil {
+	// Before the wait, the checks that cost little. Nobody has an empty email
+	// or an empty password.
+	if email == "" || password == "" {
+		return "", ErrWrong
+	}
+	known, _, _, err := a.state(ctx, ip)
+	if err != nil {
 		return "", err
 	}
-	if failures >= maxFailures {
-		return "", ErrTooMany
+	if !a.enter(known) {
+		return "", ErrBusy
+	}
+	defer a.leave()
+
+	// One at a time: only one hash uses its 64 MB of memory. The logins that
+	// waited together read the failures again here, so parallel requests
+	// cannot pass the limit of the address.
+	a.login.Lock()
+	defer a.login.Unlock()
+	_, adminEmail, stored, err := a.state(ctx, ip)
+	if err != nil {
+		return "", err
 	}
 
+	now := time.Now()
 	// Always check the password: the time must not tell if the email is right.
 	if correct := matches(stored, password); !correct || !strings.EqualFold(email, adminEmail) {
 		if _, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE at <= ?1;
-			INSERT INTO login_failures (ip, at) VALUES (?2, ?3)`, oldest, ip, now.Unix()); err != nil {
+			INSERT INTO login_failures (ip, at) VALUES (?2, ?3)`, now.Add(-failureTime).Unix(), ip, now.Unix()); err != nil {
 			return "", err
 		}
 		return "", ErrWrong
@@ -58,11 +74,57 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 	// The numbers are necessary: each statement counts a plain ? from 1.
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE ip = ?1;
 		DELETE FROM sessions WHERE expires_at <= ?2;
+		DELETE FROM login_successes WHERE at <= ?5;
+		REPLACE INTO login_successes (ip, at) VALUES (?1, ?2);
 		INSERT INTO sessions (token, expires_at) VALUES (?3, ?4)`,
-		ip, now.Unix(), digest(token), now.Add(SessionTime).Unix()); err != nil {
+		ip, now.Unix(), digest(token), now.Add(SessionTime).Unix(), now.Add(-knownTime).Unix()); err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+// state reads what a login needs: if the address ip is known, and the admin.
+// After 5 failures in 15 minutes the error is ErrTooMany.
+func (a *Auth) state(ctx context.Context, ip string) (known bool, adminEmail, stored string, err error) {
+	now := time.Now()
+	var failures int
+	err = a.db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM login_failures WHERE ip = ?1 AND at > ?2),
+		EXISTS (SELECT 1 FROM login_successes WHERE ip = ?1 AND at > ?3),
+		coalesce((SELECT email FROM admin), ''),
+		coalesce((SELECT password FROM admin), '')`,
+		ip, now.Add(-failureTime).Unix(), now.Add(-knownTime).Unix()).Scan(&failures, &known, &adminEmail, &stored)
+	if err == nil && failures >= maxFailures {
+		err = ErrTooMany
+	}
+	return known, adminEmail, stored, err
+}
+
+// enter takes a place and one hash of this minute for a login. When there is
+// none, it returns false and the login must not wait. The minute starts with
+// a login: no timer runs at rest.
+func (a *Auth) enter(known bool) bool {
+	a.places.Lock()
+	defer a.places.Unlock()
+	if now := time.Now(); now.Sub(a.since) >= time.Minute {
+		a.since, a.hashes = now, 0
+	}
+	waiting, hashes := maxWaiting, maxHashes
+	if !known {
+		waiting, hashes = strangerWaiting, strangerHashes
+	}
+	if a.waiting >= waiting || a.hashes >= hashes {
+		return false
+	}
+	a.waiting++
+	a.hashes++
+	return true
+}
+
+func (a *Auth) leave() {
+	a.places.Lock()
+	a.waiting--
+	a.places.Unlock()
 }
 
 // Valid tells if token has a session that did not end.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"log"
 	"mime"
 	"net/http"
@@ -201,6 +202,58 @@ func TestLoginShowsTheProblem(t *testing.T) {
 		if len(rec.Result().Cookies()) != 0 {
 			t.Error("a failed login has a cookie")
 		}
+	}
+}
+
+// A flood of wrong logins from many addresses, each one below its own limit:
+// arx checks some passwords and refuses the other logins at once, with a
+// page that tells why. The admin still logs in from the address of a good
+// login.
+func TestLoginDuringAFlood(t *testing.T) {
+	db := openDB(t)
+	login(t, db) // The address of the admin is known now.
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	server := NewServer(db, nil, "missing.sock", runner.New(db, "missing.sock", "missing")).Handler
+	answers := make(chan *httptest.ResponseRecorder, 40)
+	for i := range cap(answers) {
+		go func() {
+			req := loginRequest(email, "Wr0ng-password")
+			req.RemoteAddr = fmt.Sprintf("198.51.100.%d:5", i)
+			rec := httptest.NewRecorder()
+			server.ServeHTTP(rec, req)
+			answers <- rec
+		}()
+	}
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, loginRequest(email, password))
+	if rec.Code != http.StatusSeeOther || len(rec.Result().Cookies()) != 1 {
+		t.Errorf("the login of the admin during the flood = %d, want a redirect with a session", rec.Code)
+	}
+
+	refused := 0
+	for range cap(answers) {
+		rec := <-answers
+		body := rec.Body.String()
+		if rec.Code == http.StatusServiceUnavailable {
+			refused++
+			if !strings.Contains(body, "Too many logins at the moment. Try again in a minute.") || !strings.Contains(body, `action="/login"`) || rec.Header().Get("Retry-After") != "60" {
+				t.Errorf("a refused login = %v %q, want Retry-After and the login page with the reason", rec.Header(), body)
+			}
+		} else if rec.Code != http.StatusUnauthorized {
+			t.Errorf("a login of the flood = %d, want 401 or 503", rec.Code)
+		}
+		if len(rec.Result().Cookies()) != 0 || strings.Contains(body, "Wr0ng-password") {
+			t.Error("a login of the flood has a cookie, or the page has the password from the request")
+		}
+	}
+	// The other addresses have 15 hashes in one minute.
+	if checked := cap(answers) - refused; checked > 15 {
+		t.Errorf("arx checked %d passwords of the flood, want 15 at the most", checked)
+	}
+	if output.Len() != 0 {
+		t.Errorf("the flood wrote to the log: %q", output.String())
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -21,7 +22,12 @@ import (
 // Auth reads and changes the admin in the database.
 type Auth struct {
 	db    *sql.DB
-	login sync.Mutex
+	login sync.Mutex // One hash at a time.
+
+	places  sync.Mutex // For the fields below.
+	waiting int        // The logins that wait for the hash or run it.
+	hashes  int        // The hashes of the minute that started at since.
+	since   time.Time
 }
 
 func New(db *sql.DB) *Auth { return &Auth{db: db} }

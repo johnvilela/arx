@@ -3,6 +3,7 @@ package auth
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,31 @@ func wantValid(t *testing.T, a *Auth, token string, want bool) {
 	t.Helper()
 	if got, err := a.Valid(t.Context(), token); got != want || err != nil {
 		t.Errorf("Valid = %v, %v, want %v", got, err, want)
+	}
+}
+
+// flood starts n logins with a wrong password, each one from its own
+// address, and returns their results.
+func flood(t *testing.T, a *Auth, n int) <-chan error {
+	results := make(chan error, n)
+	for i := range n {
+		go func() {
+			_, err := a.Login(t.Context(), fmt.Sprintf("198.51.100.%d", i), email, "wrong")
+			results <- err
+		}()
+	}
+	return results
+}
+
+// atOnce returns the next result. A login that waits fails the test.
+func atOnce(t *testing.T, results <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-results:
+		return err
+	case <-time.After(time.Second):
+		t.Fatal("no answer in 1 second: the login waits")
+		return nil
 	}
 }
 
@@ -145,7 +171,7 @@ func TestLoginRefusesWrongInput(t *testing.T) {
 		}
 	}
 	// A server without an admin accepts nobody.
-	if token, err := New(openDB(t)).Login(t.Context(), ip, "", ""); token != "" || !errors.Is(err, ErrWrong) {
+	if token, err := New(openDB(t)).Login(t.Context(), ip, email, password); token != "" || !errors.Is(err, ErrWrong) {
 		t.Errorf("Login without an admin = %q, %v, want ErrWrong", token, err)
 	}
 	// Email addresses do not depend on the case.
@@ -190,21 +216,190 @@ func TestLoginStopsAfterFiveFailures(t *testing.T) {
 // Many requests at the same time must not pass the limit.
 func TestLoginLimitHoldsForParallelRequests(t *testing.T) {
 	a := withAdmin(t)
-	results := make(chan error)
-	for range 12 {
+	a.login.Lock() // They all pass the count of the failures before the first hash.
+	results := make(chan error, 12)
+	for range cap(results) {
 		go func() {
 			_, err := a.Login(t.Context(), ip, email, "wrong")
 			results <- err
 		}()
 	}
-	wrong := 0
-	for range 12 {
-		if errors.Is(<-results, ErrWrong) {
-			wrong++
+	for range cap(results) - strangerWaiting {
+		if err := atOnce(t, results); !errors.Is(err, ErrBusy) {
+			t.Fatalf("a login without a place = %v, want ErrBusy", err)
 		}
 	}
-	if wrong != 5 {
-		t.Errorf("%d passwords were checked, want 5", wrong)
+	a.login.Unlock()
+	wrong, tooMany := 0, 0
+	for range strangerWaiting {
+		switch err := <-results; {
+		case errors.Is(err, ErrWrong):
+			wrong++
+		case errors.Is(err, ErrTooMany):
+			tooMany++
+		}
+	}
+	if wrong != 5 || tooMany != strangerWaiting-5 {
+		t.Errorf("%d passwords were checked and %d logins were refused after the wait, want 5 and %d", wrong, tooMany, strangerWaiting-5)
+	}
+}
+
+// Nobody has an empty email or an empty password: the answer needs no hash,
+// no place and no database.
+func TestLoginWithAnEmptyFieldDoesNotWait(t *testing.T) {
+	a := withAdmin(t)
+	a.login.Lock() // A hash that does not end.
+	a.db.Close()
+	results := make(chan error, 2)
+	for _, input := range [][2]string{{"", password}, {email, ""}} {
+		go func() {
+			_, err := a.Login(t.Context(), ip, input[0], input[1])
+			results <- err
+		}()
+		if err := atOnce(t, results); !errors.Is(err, ErrWrong) {
+			t.Errorf("Login(%q) = %v, want ErrWrong", input, err)
+		}
+	}
+}
+
+// The attack: many addresses, each one below its own limit. Only some logins
+// wait for the hash, the others get the answer at once. The last places are
+// only for the addresses of good logins: the admin is not kept out.
+func TestLoginRefusesAtOnceWhenThePlacesAreTaken(t *testing.T) {
+	a := withAdmin(t)
+	login(t, a)    // The address of the admin is known now.
+	a.login.Lock() // A hash that does not end.
+	const extra = 40
+	strangers := flood(t, a, strangerWaiting+extra)
+	for range extra {
+		if err := atOnce(t, strangers); !errors.Is(err, ErrBusy) {
+			t.Fatalf("a login without a place = %v, want ErrBusy", err)
+		}
+	}
+	// The correct password opens no place.
+	admin := make(chan error, 1+maxWaiting-strangerWaiting+1)
+	go func() {
+		_, err := a.Login(t.Context(), "203.0.113.1", email, password)
+		admin <- err
+	}()
+	if err := atOnce(t, admin); !errors.Is(err, ErrBusy) {
+		t.Errorf("the correct password from a new address = %v, want ErrBusy", err)
+	}
+	// The address of the admin has its places, and not more.
+	for range maxWaiting - strangerWaiting + 1 {
+		go func() {
+			_, err := a.Login(t.Context(), ip, email, password)
+			admin <- err
+		}()
+	}
+	if err := atOnce(t, admin); !errors.Is(err, ErrBusy) {
+		t.Errorf("a login of the known address without a place = %v, want ErrBusy", err)
+	}
+
+	a.login.Unlock()
+	for range maxWaiting - strangerWaiting {
+		if err := <-admin; err != nil {
+			t.Errorf("the login of the admin during the flood = %v, want nil", err)
+		}
+	}
+	for range strangerWaiting {
+		if err := <-strangers; !errors.Is(err, ErrWrong) {
+			t.Errorf("a login of the flood that had a place = %v, want ErrWrong", err)
+		}
+	}
+}
+
+// The attack without a queue: many addresses, one after the other. They get
+// a part of the hashes of one minute. The rest is for the addresses of good
+// logins, and nobody gets more than the hashes of one minute.
+func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
+	a := withAdmin(t)
+	login(t, a) // The address of the admin is known now.
+	checked := 0
+	for i := range 2 * maxHashes {
+		_, err := a.Login(t.Context(), fmt.Sprintf("198.51.100.%d", i), email, "wrong")
+		if errors.Is(err, ErrWrong) {
+			checked++
+		} else if !errors.Is(err, ErrBusy) {
+			t.Fatalf("a login of the flood = %v, want ErrWrong or ErrBusy", err)
+		}
+	}
+	// One hash was the login of the admin.
+	if checked != strangerHashes-1 {
+		t.Errorf("%d passwords of the flood were checked, want %d", checked, strangerHashes-1)
+	}
+	// Nobody checked the other passwords, so they are no failures.
+	var failures int
+	if err := a.db.QueryRow("SELECT count(*) FROM login_failures").Scan(&failures); err != nil || failures != checked {
+		t.Errorf("failures = %d, %v, want %d", failures, err, checked)
+	}
+	// A wrong password does not make an address known, and the correct
+	// password from a new address gets no hash.
+	for _, address := range []string{"198.51.100.0", "203.0.113.1"} {
+		if _, err := a.Login(t.Context(), address, email, password); !errors.Is(err, ErrBusy) {
+			t.Errorf("the correct password from %s = %v, want ErrBusy", address, err)
+		}
+	}
+
+	for range maxHashes - strangerHashes {
+		login(t, a)
+	}
+	if _, err := a.Login(t.Context(), ip, email, password); !errors.Is(err, ErrBusy) {
+		t.Errorf("a login of the known address after the hashes of the minute = %v, want ErrBusy", err)
+	}
+
+	a.since = a.since.Add(-time.Minute) // A minute later.
+	if _, err := a.Login(t.Context(), "203.0.113.1", email, password); err != nil {
+		t.Errorf("a login from a new address in the next minute = %v, want nil", err)
+	}
+}
+
+// Only a good login makes an address known, for 30 days. A new password
+// starts from zero: the known addresses can be the ones of an attacker.
+func TestKnownAddress(t *testing.T) {
+	a := withAdmin(t)
+	known := func(address string) bool {
+		t.Helper()
+		known, _, _, err := a.state(t.Context(), address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return known
+	}
+	if _, err := a.Login(t.Context(), ip, email, "wrong"); !errors.Is(err, ErrWrong) {
+		t.Fatalf("Login = %v, want ErrWrong", err)
+	}
+	if known(ip) {
+		t.Error("a failed login made the address known")
+	}
+	login(t, a)
+	if !known(ip) || known("192.0.2.2") {
+		t.Errorf("known after a good login: %v, and another address: %v, want true and false", known(ip), known("192.0.2.2"))
+	}
+
+	if _, err := a.db.Exec("UPDATE login_successes SET at = at - 30 * 86400"); err != nil {
+		t.Fatal(err)
+	}
+	if known(ip) {
+		t.Error("the address is known 30 days after its last good login")
+	}
+	// A good login deletes the old addresses.
+	for _, want := range []string{"192.0.2.2", "192.0.2.1,192.0.2.2"} {
+		address, _, _ := strings.Cut(want, ",")
+		if _, err := a.Login(t.Context(), address, email, password); err != nil {
+			t.Fatal(err)
+		}
+		var addresses string
+		if err := a.db.QueryRow("SELECT group_concat(ip ORDER BY ip) FROM login_successes").Scan(&addresses); err != nil || addresses != want {
+			t.Errorf("the known addresses = %q, %v, want %q", addresses, err, want)
+		}
+	}
+
+	if err := a.SetAdmin(t.Context(), email, "a different long phrase"); err != nil {
+		t.Fatal(err)
+	}
+	if known(ip) || known("192.0.2.2") {
+		t.Error("an address is known after a new password")
 	}
 }
 

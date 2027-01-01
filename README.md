@@ -74,6 +74,8 @@ The installer asks for the email and the password of the admin. New passwords ne
 sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin
 ```
 
+After 5 wrong logins in 15 minutes, arx refuses the logins from that address for 15 minutes. For all addresses together, arx checks at most 20 passwords in one minute, and at most 8 logins wait for their turn. Every other login gets the answer at once: try again in a minute. A part of these limits, 5 passwords and 2 places, is only for the addresses of your good logins of the last 30 days. So during a flood of wrong logins from other addresses, log in from an address that you used before. A new email or password makes arx forget these addresses.
+
 ## Projects and services
 
 Open **Projects**, create a project and choose **New service**. Save the settings: arx opens the page of the new service. Later, choose the name of a service in the list to open its page. Each service has its own page with its state, its history, its webhook, its settings and its deletion. The state shows the result of the last deployment, stop or start, or a saved edit that waits for a deployment (Changed). Next to it, the page shows what Docker says about each container at this moment: see [Monitoring](#monitoring).

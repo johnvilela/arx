@@ -124,6 +124,19 @@ const heldPorts = `
 	INSERT INTO held_ports SELECT id, cast(ports AS INTEGER) FROM services WHERE ports<>'' AND state<>'Draft'
 `
 
+// The addresses of the good logins. A part of the logins is only for them, so
+// a flood of wrong logins from other addresses does not keep the admin out.
+// A new password forgets them: they can be the addresses of an attacker.
+const loginSuccesses = `
+	CREATE TABLE login_successes (
+		ip TEXT PRIMARY KEY,
+		at INTEGER NOT NULL
+	) STRICT, WITHOUT ROWID;
+	CREATE TRIGGER admin_changed_addresses AFTER UPDATE ON admin BEGIN
+		DELETE FROM login_successes;
+	END
+`
+
 // Each start runs the migrations that the database does not have. Never
 // change a migration that is in a release: add a new one at the end.
 var migrations = []string{
@@ -153,6 +166,7 @@ var migrations = []string{
  CREATE UNIQUE INDEX service_domain ON services(domain) WHERE domain<>''`,
 	origins,
 	"ALTER TABLE services ADD COLUMN health_path TEXT NOT NULL DEFAULT ''",
+	loginSuccesses,
 }
 
 // lastCopy ends the name of the copy of the database from before its last
