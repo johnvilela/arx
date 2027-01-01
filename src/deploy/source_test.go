@@ -38,6 +38,34 @@ func TestRejectUnsafeSource(t *testing.T) {
 	}
 }
 
+// A Compose file can name the address of a build, and BuildKit then gets it
+// in the network of the server, as the submodules of a repository. A stack
+// of arx has only images, and no repository: it builds nothing.
+func TestRejectAStackThatBuilds(t *testing.T) {
+	for _, context := range []string{
+		"https://github.com/a/b.git", "http://127.0.0.1:9911/internal.git", "git@github.com:a/b.git", "ssh://git@github.com/a/b.git",
+		"git://github.com/a/b.git", "github.com/a/b", "https://example.com/context.tar.gz", "docker-image://nginx", ".", "./app", "/",
+	} {
+		for _, source := range []string{
+			"services:\n  app:\n    build: " + context,
+			"services:\n  app:\n    build:\n      context: " + context,
+			stack + "\n    build: " + context,
+			stack + "\n    build:\n      context: " + context,
+			stack + "\n    build:\n      additional_contexts:\n        lib: " + context,
+			stack + "\n    build:\n      additional_contexts:\n        - lib=" + context,
+			stack + "\n    build: {context: " + context + "}",
+			"services:\n  app:\n    image: " + context,
+		} {
+			if Valid("compose", source) {
+				t.Errorf("accepted %q", source)
+			}
+			if err := Up(t.Context(), "/nonexistent", Spec{ID: 1, Network: 1, Slug: "app", Kind: "compose", Source: source}, nil); err == nil || err.Error() != "invalid deployment settings" {
+				t.Errorf("deployed %q: %v", source, err)
+			}
+		}
+	}
+}
+
 func TestSettings(t *testing.T) {
 	for _, setting := range [][3]string{
 		{}, {"PORT=80\nTOKEN=abc=xyz$HOME\nEMPTY=", "data:/var/lib/db\nassets:/public", "1024:80"},

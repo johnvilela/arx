@@ -136,7 +136,7 @@ Use only sources you trust. The deployed code can read its variables, mounted da
 
 - **Docker image** pulls a public Docker Hub or GHCR image on deployment. Use a digest to pin a version.
 - **Git + Dockerfile** builds an HTTPS repository on github.com or gitlab.com: a public one, or a private one on GitHub that the GitHub App of arx can read (see [Private repositories](#private-repositories)). Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch. **Deploy on push** deploys the service after a push to this branch on GitHub: see [Deploy on push](#deploy-on-push). A repository has three limits: see [Git repositories](#git-repositories).
-- **Docker Compose** accepts a small YAML subset with 1–16 image services. Use two spaces per level, with no extra keys, comments or blank lines. Arx builds its own Compose configuration. It rejects privileged settings and host mounts.
+- **Docker Compose** accepts a small YAML subset with 1–16 image services. Use two spaces per level, with no extra keys, comments or blank lines. Arx builds its own Compose configuration. It rejects privileged settings, host mounts and a `build`: a stack has only images.
 
 ```yaml
 services:
