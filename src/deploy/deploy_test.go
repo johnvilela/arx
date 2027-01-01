@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,19 @@ func TestProject(t *testing.T) {
 			project, err := s.project()
 			if err != nil {
 				t.Fatal(err)
+			}
+			for name, service := range project.Services {
+				data, err := json.Marshal(service)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var settings map[string]json.RawMessage
+				if err := json.Unmarshal(data, &settings); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(settings["logging"]); got != `{"driver":"local","options":{"max-file":"3","max-size":"10m"}}` {
+					t.Errorf("%s logging = %s", name, got)
+				}
 			}
 			app := project.Services["s12"]
 			if app.Environment["KEY"] != "abc$$HOME=ok" || app.Volumes[0] != "data:/data" || app.Ports[0] != "127.0.0.1:8080:80" {

@@ -49,10 +49,16 @@ type container struct {
 	Ports       []string            `json:"ports,omitempty"`
 	Security    []string            `json:"security_opt"`
 	Restart     string              `json:"restart"`
+	Logging     logging             `json:"logging"`
 	Pids        int                 `json:"pids_limit"`
 	CPUs        string              `json:"cpus,omitempty"`
 	Memory      string              `json:"mem_limit,omitempty"`
 	Swap        string              `json:"memswap_limit,omitempty"`
+}
+
+type logging struct {
+	Driver  string            `json:"driver"`
+	Options map[string]string `json:"options"`
 }
 
 // Never interpolate environment values or share them with sidecars.
@@ -86,6 +92,7 @@ func (s Spec) project() (project, error) {
 	for id, c := range p.Services {
 		c.Security = []string{"no-new-privileges:true"}
 		c.Restart = "unless-stopped"
+		c.Logging = logging{Driver: "local", Options: map[string]string{"max-size": "10m", "max-file": "3"}}
 		c.Pids = 512
 		if c.Image != "" {
 			c.PullPolicy = "always"

@@ -119,6 +119,9 @@ func main(){
 	if len(strings.Fields(list())) != 2 {
 		t.Fatal("missing containers")
 	}
+	if got := docker("inspect", "--format", `{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}} {{index .HostConfig.LogConfig.Config "max-file"}}`, project+"-"+mainKey+"-1", project+"-worker-1"); got != "local 10m 3\nlocal 10m 3" {
+		t.Errorf("log limits = %q", got)
+	}
 	// Docker has the limits on the main container only, with no swap past the memory.
 	if got := docker("inspect", "--format", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}", project+"-"+mainKey+"-1", project+"-worker-1"); got != "500000000 67108864 67108864\n0 0 0" {
 		t.Errorf("limits = %q", got)
