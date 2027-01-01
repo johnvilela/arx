@@ -27,6 +27,10 @@ import (
 	"arx/src/storage"
 )
 
+// The other tests do not wait 5 seconds for a proxy that they do not have:
+// TestRunKeepsThePortWhileTheProxyFollowsTheRoutes follows the wait.
+func init() { pause = func(time.Duration) {} }
+
 func env(values map[string]string) func(string) string {
 	return func(name string) string { return values[name] }
 }
@@ -338,6 +342,73 @@ func TestRunWritesTheRoutesBeforeItIsReady(t *testing.T) {
 	}
 }
 
+// The proxy follows the routes a moment after they went. Until then it sends
+// the cookie of the admin to the port of arx, where another program could
+// listen after arx. So at its end an arx that opened its port itself removes
+// the routes first, then keeps the port and answers for the time that the
+// proxy needs.
+func TestRunKeepsThePortWhileTheProxyFollowsTheRoutes(t *testing.T) {
+	before := pause
+	t.Cleanup(func() { pause = before })
+	waits, done := make(chan time.Duration), make(chan struct{})
+	pause = func(d time.Duration) {
+		waits <- d
+		<-done
+	}
+	dir := t.TempDir()
+	line, stop := start(t, map[string]string{"ARX_ADDR": "127.0.0.1:0", "ARX_ROUTES": dir, "ARX_PUBLIC_IP": "203.0.113.7"})
+	url := strings.Fields(strings.TrimPrefix(line, "arx is listening on "))[0]
+	end := make(chan error, 1)
+	go func() { end <- stop() }()
+	select {
+	case d := <-waits:
+		// Traefik needs 0.1 seconds, and up to 3.3 on a server with too much work.
+		if d < 5*time.Second {
+			t.Errorf("arx waits %s for the proxy, want 5 seconds or more", d)
+		}
+	case err := <-end:
+		t.Fatalf("arx ended without a wait for the proxy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dashboard.yml")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the routes while arx waits for the proxy: %v, want no file", err)
+	}
+	res, err := http.Get(url + "/healthz")
+	if err != nil {
+		t.Fatalf("arx does not answer while the proxy can send a request: %v", err)
+	}
+	res.Body.Close()
+	if ln, err := net.Listen("tcp", strings.TrimPrefix(url, "http://")); err == nil {
+		ln.Close()
+		t.Error("another program can take the port while the proxy can send a request")
+	}
+	close(done)
+	if err := <-end; err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+
+	// Without a proxy, arx waits for nothing. With the socket of systemd it
+	// does not wait either: systemd keeps the port, also after arx, and
+	// arx.socket waits for the proxy when it closes the port.
+	pause = func(time.Duration) { t.Error("arx waits, and it keeps no port for a proxy") }
+	_, stop = start(t, map[string]string{"ARX_ADDR": "127.0.0.1:0"})
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, settings := given(t, ln.(*net.TCPListener))
+	settings["ARX_ROUTES"], settings["ARX_PUBLIC_IP"] = dir, "203.0.113.7"
+	_, stop = start(t, settings)
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dashboard.yml")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the routes after the end: %v, want no file", err)
+	}
+}
+
 // The proxy sends the password of the admin to the address in the routes.
 // When arx does not listen there, another program can: the proxy must send
 // it nothing.
@@ -383,7 +454,7 @@ func TestServeReturnsListenerError(t *testing.T) {
 		t.Fatal(err)
 	}
 	ln.Close()
-	if err := serve(t.Context(), &http.Server{}, ln); err == nil {
+	if err := serve(t.Context(), &http.Server{}, ln, func() {}); err == nil {
 		t.Error("want an error")
 	}
 }

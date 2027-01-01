@@ -47,12 +47,12 @@ Arx runs as the service `arx`, with its own user. It can use Docker, which is th
 Use the server only for arx and its apps: give no account to another person, and run no other program there. The proxy sends the visitors to ports on `127.0.0.1`, and such a port belongs to the first program that takes it. A program of another user could take a port while it is free, and get the password of the admin or the visitors of an app. Arx closes the ways that it can:
 
 - systemd keeps the port of arx, as the unit `arx.socket`, from the start of the server until you stop arx, also while arx starts again after a failure.
-- When arx ends in any way, the routes of the dashboard go, and the proxy sends nothing to the port of arx.
+- When arx ends in any way, the routes of the dashboard go. The proxy follows them a moment later, in 0.1 seconds on a calm server. So after a stop of arx, systemd keeps the port 5 seconds more and reads nothing there.
 - When a job leaves an app without a running container, the domain of the app goes: see [Public domains](#public-domains).
 
-It cannot close all of them: the port of an app is free for a moment in each deployment, and a program of another user can take it then and make the deployment fail.
+It cannot close all of them. The port of an app is free for a moment in each deployment, and a program of another user can take it then and make the deployment fail. And the 5 seconds after a stop of arx are a margin, not a proof: in tests with far too much work for the server, the proxy needed up to 3.3 seconds. If it ever needs more than 5, a program that waits for the port gets a request of the dashboard.
 
-Run the install command again to update. It keeps your data in `/var/lib/arx` and the settings that you change with `systemctl edit arx`, `systemctl edit arx.socket` and `systemctl edit arx-proxy`.
+Run the install command again to update. It keeps your data in `/var/lib/arx` and the settings that you change with `systemctl edit arx`, `systemctl edit arx.socket` and `systemctl edit arx-proxy`. On a server where arx has its port itself, such as an arx from before `arx.socket`, the update removes the routes of the dashboard and waits 7 seconds before it starts arx again. If another program takes the port of arx in that moment, it gets no request, and the installer tells you how to find it.
 
 Before an update changes the schema of the database, arx saves a copy of the database next to it, which only arx can read (default on the VPS is `/var/lib/arx/arx.db.before-update`). The next such update replaces the copy. Until then the copy keeps, next to the key file that opens them, the encrypted secrets that you delete later: a webhook secret, the variables of a service, the key of a GitHub App. A stop of arx during the copy can leave a part of it, with `.new` at the end of the name. When the update works, you can delete the two files.
 
@@ -88,7 +88,7 @@ ListenStream=127.0.0.1:9090
 
 Then run `sudo systemctl restart arx.socket arx`.
 
-The setting `ARX_ADDR` continues to work, but it is less safe: arx then opens the port itself, and systemd does not keep it. When arx ends without a stop, such as after a kill, the port is free until arx starts again, and only the removal of the routes keeps the proxy away from it.
+The setting `ARX_ADDR` continues to work, but it is less safe: arx then opens the port itself, and systemd does not keep it. When arx ends without a stop, such as after a kill, the port is free until arx starts again, and only the removal of the routes keeps the proxy away from it. At a stop or a restart, arx removes the routes and keeps the port 5 seconds more.
 
 Write `ARX_ADDR` only as an `Environment=` line of `systemctl edit arx`, and run the installer again after you add or remove it: it turns `arx.socket` off or on. The installer does not see `ARX_ADDR` in another place, such as a file of `EnvironmentFile=`. Arx does not start with `ARX_ADDR` and the socket of systemd together: its message in `journalctl -u arx` tells what to change.
 

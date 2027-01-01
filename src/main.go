@@ -32,6 +32,9 @@ var exit = os.Exit
 // sd_listen_fds(3). The tests replace it.
 var inherited uintptr = 3
 
+// pause waits. The tests replace it.
+var pause = time.Sleep
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -106,7 +109,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 		return fmt.Errorf("connect to Docker Engine: %w", err)
 	}
 
-	ln, err := listen(getenv)
+	ln, own, err := listen(getenv)
 	if err != nil {
 		return err
 	}
@@ -138,7 +141,17 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 		defer close(worker)
 		jobs.Run(ctx)
 	}()
-	err = serve(ctx, web.NewServer(db, dashboard, socket, jobs), ln)
+	err = serve(ctx, web.NewServer(db, dashboard, socket, jobs), ln, func() {
+		// The proxy follows the routes a moment after they went, and sends
+		// the cookie of the admin to the port until then: 0.1 seconds, and
+		// up to 3.3 on a server with too much work. Another program could
+		// take the port after arx, so an arx that opened it keeps it and
+		// answers for this time. systemd keeps the port of its socket, and
+		// arx.socket waits in the same way when it closes it.
+		if own && routes != "" && proxy.Remove(routes) == nil {
+			pause(5 * time.Second)
+		}
+	})
 	// The worker saves the end of its job before the database closes.
 	cancel()
 	<-worker
@@ -149,8 +162,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 // the port and gives the socket to each new arx: see arx.socket in
 // install.sh. While arx does not run, no other program of the server can
 // take the port and get the password of the admin from the proxy. Without
-// a socket of systemd, arx opens one itself, at ARX_ADDR when it is set.
-func listen(getenv func(string) string) (net.Listener, error) {
+// a socket of systemd, arx opens one itself, at ARX_ADDR when it is set:
+// own tells it.
+func listen(getenv func(string) string) (ln net.Listener, own bool, err error) {
 	addr := getenv("ARX_ADDR")
 	// systemd sets the variables for one process, and that process gives
 	// them to the programs that it starts, where the descriptor is another
@@ -158,7 +172,8 @@ func listen(getenv func(string) string) (net.Listener, error) {
 	// one socket.
 	if getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || getenv("LISTEN_FDS") != "1" {
 		// Only this machine can connect, unless the user sets another address.
-		return net.Listen("tcp", cmp.Or(addr, "127.0.0.1:8080"))
+		ln, err = net.Listen("tcp", cmp.Or(addr, "127.0.0.1:8080"))
+		return ln, true, err
 	}
 	// arx serves on a copy. The descriptor closes here: it would stay open
 	// in the programs that arx starts, such as Docker and Git.
@@ -168,11 +183,12 @@ func listen(getenv func(string) string) (net.Listener, error) {
 	// the setting in every place, such as a file of EnvironmentFile: systemd
 	// would keep a port without use, and nothing the port of arx.
 	if addr != "" {
-		return nil, errors.New("arx got a socket from systemd and the setting ARX_ADDR, and it listens on one address only: " +
+		return nil, false, errors.New("arx got a socket from systemd and the setting ARX_ADDR, and it listens on one address only: " +
 			"set the address with 'systemctl edit arx.socket' and remove ARX_ADDR, " +
 			"or keep ARX_ADDR as an Environment line of 'systemctl edit arx' and run the installer again")
 	}
-	return net.FileListener(socket)
+	ln, err = net.FileListener(socket)
+	return ln, false, err
 }
 
 // notifyReady tells systemd that arx accepts connections. The socket is
@@ -198,10 +214,11 @@ type server interface {
 }
 
 // serve returns after the open requests finish, or 10 seconds after ctx
-// is cancelled.
-func serve(ctx context.Context, srv server, ln net.Listener) error {
+// is cancelled. It calls leave before it closes the port.
+func serve(ctx context.Context, srv server, ln net.Listener, leave func()) error {
 	done := make(chan error, 1)
 	context.AfterFunc(ctx, func() {
+		leave()
 		timeout, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		done <- srv.Shutdown(timeout)

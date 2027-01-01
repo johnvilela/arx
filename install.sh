@@ -547,6 +547,11 @@ StopWhenUnneeded=yes
 
 [Socket]
 ListenStream=127.0.0.1:8080
+# After a stop of arx, the proxy follows the routes that went a moment
+# later: 0.1 seconds, and up to 3.3 on a server with too much work. It sends
+# the cookie of the admin to the port until then, so systemd keeps the port
+# for this time, and accepts nothing there.
+ExecStopPre=/bin/sleep 5
 EOF
 }
 
@@ -640,7 +645,13 @@ start_service() {
   systemctl "$2" "$1" || {
     # Not -u: it can lose the line of the helper of systemd that says why
     # the socket got no port. Only root writes the lines with UNIT here.
-    journalctl -n 10 --no-pager -o cat _SYSTEMD_UNIT="$1.service" + _UID=0 UNIT="$1.service" UNIT="$1.socket"
+    log=$(journalctl -n 10 --no-pager -o cat _SYSTEMD_UNIT="$1.service" + _UID=0 UNIT="$1.service" UNIT="$1.socket")
+    printf '%s\n' "$log"
+    # The reason in plain words, when it is the port of the socket.
+    address=$(printf '%s\n' "$log" | sed -n 's/.*Failed to create listening socket (\(.*\)): Address already in use.*/\1/p' | tail -n 1)
+    if [ -n "$address" ] && systemctl is-failed --quiet "$1.socket"; then
+      echo "Another program has the port of $1, $address. Find it with 'sudo ss -ltnp', stop it and run the installer again."
+    fi
     return 1
   }
 }
@@ -650,6 +661,16 @@ start_service() {
 start_arx() {
   systemctl daemon-reload
   grep -q '^Requires=arx.socket$' "$unit" || systemctl stop arx.socket
+  # The arx that runs has its port itself, such as an arx from before
+  # arx.socket: the port is free for a moment at its end, and another program
+  # of the server can take it. The proxy must send nothing there by then, so
+  # the routes go first. A proxy from before this installer follows them up
+  # to 2 seconds later by its own setting, and then it needs the same time
+  # as for arx.socket: see write_socket.
+  if systemctl is-active --quiet arx && ! systemctl is-active --quiet arx.socket; then
+    rm -f "$routes/dashboard.yml"
+    sleep 7
+  fi
   start_service arx restart
 }
 
