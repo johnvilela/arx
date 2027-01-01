@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -167,16 +168,31 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 				OnPush: r.PostForm.Has("on_push"), // A box without a mark sends nothing.
 			}, routes)
 		})
+		// The settings say what runs on the server: the journal has who
+		// saved them, and never a value of them.
+		if err == nil {
+			verb := "changed"
+			if id == 0 {
+				verb = "added"
+			}
+			record.print("%s %s %s", visitor(r), verb, named(ctx, db, saved))
+		}
 	case "delete-service":
 		// Docker can need more time than other answers have.
 		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
-		var name, project string
-		db.QueryRowContext(ctx, "SELECT s.name,p.name FROM services s JOIN projects p ON p.id=s.project_id WHERE s.id=?", id).Scan(&name, &project)
+		service := named(ctx, db, id)
 		if err = jobs.Remove(ctx, id); err == nil {
-			record.print("%s deleted the service %q of the project %q", visitor(r), name, project)
+			record.print("%s deleted %s", visitor(r), service)
 		}
 	default:
 		return 0, catalog.ErrRefused
 	}
 	return saved, err
+}
+
+// named returns a service with its project, for a line of the journal.
+func named(ctx context.Context, db *sql.DB, id int64) string {
+	var name, project string
+	db.QueryRowContext(ctx, "SELECT s.name,p.name FROM services s JOIN projects p ON p.id=s.project_id WHERE s.id=?", id).Scan(&name, &project)
+	return fmt.Sprintf("the service %q of the project %q", name, project)
 }

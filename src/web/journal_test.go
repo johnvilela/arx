@@ -297,14 +297,26 @@ func TestJournalHasTheDangerousChanges(t *testing.T) {
 	service := func(id string) *http.Request {
 		return form("/services/"+id+"/delete", "action", "delete-service", "id", id)
 	}
+	save := func(id, name string) *http.Request {
+		return projectPost(url.Values{"action": {"service"}, "id": {id}, "project": {"1"}, "name": {name},
+			"kind": {"image"}, "source": {"nginx"}, "env": {"KEY=a-variable-value"}})
+	}
 
 	post(http.StatusSeeOther, domainRequest("new.example.com"))
 	post(http.StatusSeeOther, domainRequest("new.example.com")) // It tries again: no change.
 	post(http.StatusUnprocessableEntity, domainRequest("evil.example.com\nx"))
 	post(http.StatusSeeOther, domainRequest(""))
 
+	// A new secret takes the place of the old one: who has it can deploy.
+	code, page := s.send(form("/services/1/hook"))
+	_, shown, _ := strings.Cut(page, "Secret: <code>")
+	shown, _, found := strings.Cut(shown, "</code>")
+	if code != http.StatusOK || !found || shown == "" {
+		t.Fatalf("a new webhook secret = %d, want the page with the secret:\n%s", code, page)
+	}
+	post(http.StatusNotFound, form("/services/9/hook"))
 	post(http.StatusSeeOther, form("/services/1/hook/remove"))
-	post(http.StatusUnprocessableEntity, form("/services/2/hook/remove"))
+	post(http.StatusUnprocessableEntity, form("/services/9/hook/remove"))
 
 	b := s.browser()
 	b.connectApp(t, s.cookie)
@@ -314,21 +326,32 @@ func TestJournalHasTheDangerousChanges(t *testing.T) {
 		}
 	}
 
-	post(http.StatusUnprocessableEntity, project("delete-project")) // It has a service.
-	post(http.StatusUnprocessableEntity, service("2"))
+	// A service runs what its settings say: a new one and a changed one.
+	post(http.StatusSeeOther, save("0", "Api"))
+	post(http.StatusSeeOther, save("1", "Web 2"))
+	post(http.StatusUnprocessableEntity, save("9", "Web 3"))
+	post(http.StatusUnprocessableEntity, save("0", forgedEmail))
+
+	post(http.StatusUnprocessableEntity, project("delete-project")) // It has services.
+	post(http.StatusUnprocessableEntity, service("9"))
 	post(http.StatusSeeOther, service("1"))
+	post(http.StatusSeeOther, service("2"))
 	post(http.StatusSeeOther, project("delete-project"))
 	post(http.StatusUnprocessableEntity, project("delete-project"))
 
 	events.want(t, []string{
 		`192.0.2.1 changed the domain of arx from "" to "new.example.com"`,
 		`192.0.2.1 changed the domain of arx from "new.example.com" to ""`,
-		`192.0.2.1 removed the webhook of the service 1`,
+		`192.0.2.1 made a new webhook secret for the service "Web" of the project "Shop"`,
+		`192.0.2.1 removed the webhook of the service "Web" of the project "Shop"`,
 		`192.0.2.1 connected the GitHub App "arx-test" of "octocat"`,
 		`192.0.2.1 disconnected the GitHub App "arx-test"`,
-		`192.0.2.1 deleted the service "Web" of the project "Shop"`,
+		`192.0.2.1 added the service "Api" of the project "Shop"`,
+		`192.0.2.1 changed the service "Web 2" of the project "Shop"`,
+		`192.0.2.1 deleted the service "Web 2" of the project "Shop"`,
+		`192.0.2.1 deleted the service "Api" of the project "Shop"`,
 		`192.0.2.1 deleted the project "Shop"`,
-	}, s.cookie.Value, secret, appKey(), "the-hook-secret", "good-code", "sensitive", s.proxy.Secret)
+	}, s.cookie.Value, secret, shown, appKey(), "the-hook-secret", "good-code", "sensitive", "KEY", "a-variable-value", "mallory", "203.0.113.9", s.proxy.Secret)
 }
 
 // The home page shows the logins: the admin sees a login from an address

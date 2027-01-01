@@ -43,6 +43,9 @@ func registerHooks(mux *http.ServeMux, db *sql.DB, record *journal) {
 			changeFailed(w, r, db, err)
 			return
 		}
+		// The new secret takes the place of the old one: the journal has who
+		// made it, and never the secret.
+		record.print("%s made a new webhook secret for the service %q of the project %q", visitor(r), service.Service.Name, service.Project.Name)
 		// The address that the admin uses now. The proxy tells when it has HTTPS.
 		scheme := "http"
 		if r.Header.Get("X-Forwarded-Proto") == "https" {
@@ -60,7 +63,7 @@ func registerHooks(mux *http.ServeMux, db *sql.DB, record *journal) {
 			changeFailed(w, r, db, err)
 			return
 		}
-		record.print("%s removed the webhook of the service %d", visitor(r), id)
+		record.print("%s removed the webhook of %s", visitor(r), named(r.Context(), db, id))
 		http.Redirect(w, r, "/services/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 	})
 }
