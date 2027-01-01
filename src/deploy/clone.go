@@ -54,5 +54,11 @@ func clone(ctx context.Context, source, token, dir string, out io.Writer) error 
 			err = fmt.Errorf("%q in the repository is not a regular file: arx does not build it", e.Name())
 		}
 	}
+	// Buildx runs Git in the folder that it builds. Git takes a folder for a
+	// repository only when it has HEAD, a file or a link, and then obeys the
+	// settings in the folder: they can name a program to run on the server.
+	if head, err := os.Lstat(filepath.Join(dir, "HEAD")); err == nil && !head.IsDir() {
+		return errors.New(`"HEAD" at the top of the repository is not a folder: Git takes such code for a repository, and arx does not build it`)
+	}
 	return errors.Join(err, readErr)
 }

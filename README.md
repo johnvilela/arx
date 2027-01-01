@@ -135,7 +135,7 @@ Cancel the jobs of a service before deleting it: a service with a job that waits
 Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
 
 - **Docker image** pulls a public Docker Hub or GHCR image on deployment. Use a digest to pin a version.
-- **Git + Dockerfile** builds an HTTPS repository on github.com or gitlab.com: a public one, or a private one on GitHub that the GitHub App of arx can read (see [Private repositories](#private-repositories)). Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch. **Deploy on push** deploys the service after a push to this branch on GitHub: see [Deploy on push](#deploy-on-push). A repository has three limits: see [Git repositories](#git-repositories).
+- **Git + Dockerfile** builds an HTTPS repository on github.com or gitlab.com: a public one, or a private one on GitHub that the GitHub App of arx can read (see [Private repositories](#private-repositories)). Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch. **Deploy on push** deploys the service after a push to this branch on GitHub: see [Deploy on push](#deploy-on-push). A repository has some limits: see [Git repositories](#git-repositories).
 - **Docker Compose** accepts a small YAML subset with 1–16 image services. Use two spaces per level, with no extra keys, comments or blank lines. Arx builds its own Compose configuration. It rejects privileged settings, host mounts and a `build`: a stack has only images.
 
 ```yaml
@@ -227,10 +227,11 @@ These pages get new values every 5 seconds while they are open in a visible tab.
 
 Arx gets the code of a repository, public or private, with Git on the server, and Docker then builds the folder. Docker never gets the address of a repository: it would get the code, and more, in the network of the server. During the build, the code is on the disk in a folder that only arx can read, next to the output of the jobs (default on the VPS is `/var/lib/arx/arx.db.logs/source`). Arx removes it at the end of the build, also when the build fails, and when arx starts after a crash.
 
-A repository has three limits:
+A repository has these limits:
 
 - Arx does not get its submodules.
 - At the top of the repository, `Dockerfile`, `.dockerignore` and each name that starts with `Dockerfile` must not be a link: the Docker CLI can follow a link to a file of the server. A folder with such a name is no problem.
+- The top of the repository must have no file or link with the name `HEAD`: Git would take the code for a repository of its own, and obey the settings in it. A folder with this name is no problem.
 - Arx follows no redirect. After a new name of the repository, enter the new address in the service.
 
 ## Connect GitHub

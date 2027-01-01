@@ -386,33 +386,59 @@ func main(){
 	if out, err := private(locked.URL+"/moved/app.git", "private", token); err == nil || leaked.Load() {
 		t.Errorf("redirect: %v, the open server got the token: %t:\n%s", err, leaked.Load(), out)
 	}
-	// The top of this repository is itself a Git repository, and its settings
-	// name a program of the repository as the place of the objects that it
-	// lacks. Buildx 0.39 runs Git in the folder that it builds, and Git then
-	// runs the program on the server, outside of every container.
-	run("checkout", "-qb", "embedded", "private")
-	ran := filepath.Join(t.TempDir(), "ran")
-	for name, content := range map[string]string{
-		"HEAD":            "ref: refs/heads/main\n",
-		"refs/heads/main": strings.Repeat("1", 40) + "\n",
-		"objects/keep":    "",
-		"config":          "[core]\n\trepositoryformatversion = 1\n\tbare = false\n\tworktree = .\n[extensions]\n\tpartialClone = origin\n[remote \"origin\"]\n\turl = ext::./program\n\tpromisor = true\n[protocol \"ext\"]\n\tallow = always\n",
-		"program":         "#!/bin/sh\ntouch " + ran + "\n",
-	} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0700); err != nil {
-			t.Fatal(err)
+	// The top of a folder is itself a Git repository, and its settings name a
+	// program of the folder as the place of the objects that it lacks. Buildx
+	// 0.39 runs Git in the folder that it builds, and Git then runs the
+	// program on the server, outside of every container.
+	embedded := func(dir, ran string) {
+		t.Helper()
+		for name, content := range map[string]string{
+			"HEAD":            "ref: refs/heads/main\n",
+			"refs/heads/main": strings.Repeat("1", 40) + "\n",
+			"objects/keep":    "",
+			"config":          "[core]\n\trepositoryformatversion = 1\n\tbare = false\n\tworktree = .\n[extensions]\n\tpartialClone = origin\n[remote \"origin\"]\n\turl = ext::./program\n\tpromisor = true\n[protocol \"ext\"]\n\tallow = always\n",
+			"program":         "#!/bin/sh\ntouch " + ran + "\n",
+		} {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0700); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	// arx refuses such a repository: without HEAD, Git finds no repository.
+	run("checkout", "-qb", "embedded", "private")
+	ran := filepath.Join(t.TempDir(), "ran")
+	embedded(dir, ran)
 	run("add", "HEAD", "refs", "objects", "config", "program")
 	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "embedded")
-	if out, err := private(locked.URL+"/app.git", "embedded", token); err != nil {
+	if out, err := private(locked.URL+"/app.git", "embedded", token); err == nil || !strings.Contains(err.Error(), `"HEAD" at the top of the repository is not a folder`) {
 		t.Errorf("a repository with a Git repository at its top: %v:\n%s", err, out)
 	}
 	if _, err := os.Stat(ran); !os.IsNotExist(err) {
-		t.Errorf("the Docker CLI ran a program of the repository on the server: %v", err)
+		t.Errorf("Git ran a program of the repository on the server: %v", err)
+	}
+	// And Buildx runs no Git when Docker builds such a folder: the second
+	// protection, without the first one.
+	folder := t.TempDir()
+	embedded(folder, ran+"-in-the-folder")
+	if err := os.WriteFile(filepath.Join(folder, "Dockerfile"), []byte("FROM scratch\nCOPY program /program\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := (Spec{ID: id, Network: id, Slug: "primary", Kind: "git", Source: "https://github.com/test/app"}).project()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := p.Services[mainKey]
+	c.Build = folder
+	p.Services[mainKey] = c
+	var built strings.Builder
+	if err := compose(t.Context(), socket, id, p, &built, "build"); err != nil {
+		t.Errorf("a folder with a Git repository at its top: %v:\n%s", err, &built)
+	}
+	if _, err := os.Stat(ran + "-in-the-folder"); !os.IsNotExist(err) {
+		t.Errorf("the Docker CLI ran a program of the folder on the server: %v", err)
 	}
 	// A folder with the name of a file that the Docker CLI reads, and a link
 	// in it to a file of the server: Docker reads nothing through the folder.

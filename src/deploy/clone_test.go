@@ -337,6 +337,34 @@ func TestRefuseASourceThatReadsTheServer(t *testing.T) {
 	}
 }
 
+// Buildx runs Git in the folder that it builds. Git takes a folder for a
+// repository when it has HEAD, a file or a link, and then obeys the settings
+// in the folder: they can name a program that Git runs on the server.
+// Without HEAD at the top, Git finds no repository in the code.
+func TestRefuseASourceThatIsAFolderOfGit(t *testing.T) {
+	for _, attack := range []string{
+		`echo "ref: refs/heads/main" > "$dest/HEAD"`,
+		`echo 1111111111111111111111111111111111111111 > "$dest/HEAD"`,
+		`ln -s refs/heads/main "$dest/HEAD"`,
+	} {
+		record := fakeTools(t, attack+`; mkdir "$dest/objects" "$dest/refs"; echo FROM scratch > "$dest/Dockerfile"`, "")
+		s := private(t)
+		err := Up(t.Context(), "/run/docker.sock", s, nil)
+		if err == nil || !strings.Contains(err.Error(), `"HEAD" at the top of the repository is not a folder`) || got(t, record, "docker") != "" {
+			t.Errorf("%s: %v, Docker ran: %t, want a refusal", attack, err, got(t, record, "docker") != "")
+		}
+		wantNoCode(t, s)
+	}
+	// Git looks for this one name, at the top: a folder with the name, the
+	// name in small letters and the name in another folder make no repository.
+	for _, fine := range []string{`mkdir "$dest/HEAD"`, `echo "ref: refs/heads/main" > "$dest/head"`, `mkdir "$dest/sub"; echo "ref: refs/heads/main" > "$dest/sub/HEAD"`} {
+		record := fakeTools(t, fine+`; mkdir "$dest/objects" "$dest/refs"; echo FROM scratch > "$dest/Dockerfile"`, "")
+		if err := Up(t.Context(), "/run/docker.sock", private(t), nil); err != nil || got(t, record, "docker") == "" {
+			t.Errorf("%s: %v, Docker ran: %t", fine, err, got(t, record, "docker") != "")
+		}
+	}
+}
+
 func TestPrivateSourceFailure(t *testing.T) {
 	for _, git := range []string{
 		// GitHub refuses the token.
