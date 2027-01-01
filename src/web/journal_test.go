@@ -114,12 +114,14 @@ func TestJournalCountsForEachMinute(t *testing.T) {
 	}
 	j.count("refused logins")
 	j.print("logout from 192.0.2.1") // In the same minute.
-	if got := output.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "logout from 192.0.2.1") {
-		t.Fatalf("the journal during the minute = %q, want only the logout", got)
+	j.since = j.since.Add(-50 * time.Second)
+	j.print("logout from 192.0.2.1") // 50 seconds later: the same minute.
+	if got := output.String(); strings.Count(got, "\n") != 2 || strings.Count(got, "logout from 192.0.2.1\n") != 2 {
+		t.Fatalf("the journal during the minute = %q, want only the two logouts", got)
 	}
 
 	output.Reset()
-	j.since = j.since.Add(-time.Minute) // A minute later.
+	j.since = j.since.Add(-10 * time.Second) // A minute after the first count.
 	minute := j.since.UTC().Format(time.RFC3339)
 	j.count("refused webhooks")
 	got := output.String()
@@ -275,6 +277,44 @@ func TestJournalCountsTheRefusedWebhooks(t *testing.T) {
 		t.Errorf("the journal after the end = %q, want one line with the count of 301 refused webhooks", got)
 	}
 	events.want(t, got, secret, "a-wrong-secret", "mallory", "203.0.113.9")
+}
+
+// The attack: more callers than arx hears at the same time. It refuses them
+// before a read, and the journal counts them too.
+func TestJournalCountsTheWebhooksWhileArxIsBusy(t *testing.T) {
+	db := openDB(t)
+	events := hear(t)
+	record := new(journal)
+	h := newHooks(db, runner.New(db, "missing.sock", "missing"), record)
+	for range cap(h.slots) {
+		h.slots <- struct{}{}
+	}
+	for range 3 {
+		rec := httptest.NewRecorder()
+		h.limit(h.service)(rec, httptest.NewRequest("POST", "/hooks/1", strings.NewReader(forgedEmail)))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("a webhook while arx is busy = %d, want 503", rec.Code)
+		}
+	}
+	record.end()
+	if got := events.all(); len(got) != 1 || !strings.HasPrefix(got[0], "refused webhooks: 3 in the minute from 2") {
+		t.Errorf("the journal = %q, want one line with the count of 3 refused webhooks", got)
+	}
+}
+
+// The lines of the logins go through the journal of the server, as the
+// others: the counts of the minute before a login come before its line, and
+// do not wait for the end of arx.
+func TestJournalWritesTheCountsBeforeALogin(t *testing.T) {
+	db := openDB(t)
+	events := hear(t)
+	server := NewServer(db, nil, "missing.sock", runner.New(db, "missing.sock", "missing"))
+	server.record.count("refused webhooks")
+	server.record.since = server.record.since.Add(-time.Minute) // A minute later.
+	server.Handler.ServeHTTP(httptest.NewRecorder(), loginRequest(email, password))
+	if got := events.all(); len(got) != 2 || !strings.HasPrefix(got[0], "refused webhooks: 1 in the minute from 2") || got[1] != "login from 192.0.2.1: wrong email or password, 1 of 5" {
+		t.Errorf("the journal = %q, want the count of the minute before, then the login", got)
+	}
 }
 
 // The journal has each dangerous change of the admin with the address, and
