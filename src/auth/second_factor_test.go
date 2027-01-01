@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/base32"
 	"errors"
 	"fmt"
@@ -370,6 +371,40 @@ func TestANewPasswordOrANewSecretOpensTheLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantLogin(t, a, codeIn(secret, 0), nil)
+}
+
+// The attack: a person who knows the password sends a guess and closes the
+// connection, so that the guess does not count. A login that has its hash
+// gets its result also when the visitor goes away: the wrong code counts, for
+// the address and for all addresses, and a correct code is used.
+func TestLoginRecordsTheCodeOfAVisitorWhoWentAway(t *testing.T) {
+	a, secret := withSecondFactor(t)
+	gone := func(address, code string) error {
+		a.login.Lock()
+		ctx, cancel := context.WithCancel(t.Context())
+		result := startWithCode(ctx, a, address, password, code)
+		cancel() // The visitor goes away while the login waits for the hash.
+		a.login.Unlock()
+		return <-result
+	}
+	address := newAddress()
+	if err := gone(address, wrongCode(secret)); !errors.Is(err, ErrWrong) {
+		t.Fatalf("the wrong code of a visitor who went away = %v, want ErrWrong", err)
+	}
+	var failures int
+	if err := a.db.QueryRow("SELECT count(*) FROM login_failures WHERE ip = ?", address).Scan(&failures); err != nil || failures != 1 {
+		t.Errorf("the failures of the address = %d, %v, want 1", failures, err)
+	}
+	if got := wrongCodes(t, a); got != 1 {
+		t.Errorf("wrong codes = %d, want 1", got)
+	}
+
+	// Nobody gets the session of this login, and nobody uses its code again.
+	code := codeIn(secret, 0)
+	if err := gone(newAddress(), code); err != nil {
+		t.Fatalf("the correct code of a visitor who went away = %v, want nil", err)
+	}
+	wantLogin(t, a, code, ErrWrong)
 }
 
 // The code is used before the session is there. When arx cannot write the

@@ -50,12 +50,17 @@ func journal(a *Auth) *[]string {
 // The channel gives the answer. While the test holds the lock of the hash, a
 // login with a place waits there: the channel stays empty.
 func start(ctx context.Context, a *Auth, address, password string) <-chan error {
+	return startWithCode(ctx, a, address, password, "")
+}
+
+// startWithCode is start with a code of the second factor.
+func startWithCode(ctx context.Context, a *Auth, address, password, code string) <-chan error {
 	a.places.Lock()
 	before := a.waiting
 	a.places.Unlock()
 	result := make(chan error, 1)
 	go func() {
-		_, err := a.Login(ctx, address, email, password, "")
+		_, err := a.Login(ctx, address, email, password, code)
 		result <- err
 	}()
 	for {
