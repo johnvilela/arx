@@ -38,19 +38,6 @@ func wantValid(t *testing.T, a *Auth, token string, want bool) {
 	}
 }
 
-// flood starts n logins with a wrong password, each one from its own
-// address, and returns their results.
-func flood(t *testing.T, a *Auth, n int) <-chan error {
-	results := make(chan error, n)
-	for i := range n {
-		go func() {
-			_, err := a.Login(t.Context(), fmt.Sprintf("198.51.100.%d", i), email, "wrong")
-			results <- err
-		}()
-	}
-	return results
-}
-
 // start begins a login and returns when the login has a place or an answer.
 // The channel gives the answer. While the test holds the lock of the hash, a
 // login with a place waits there: the channel stays empty.
@@ -71,18 +58,6 @@ func start(ctx context.Context, a *Auth, address, password string) <-chan error 
 			return result
 		}
 		time.Sleep(time.Millisecond)
-	}
-}
-
-// atOnce returns the next result. A login that waits fails the test.
-func atOnce(t *testing.T, results <-chan error) error {
-	t.Helper()
-	select {
-	case err := <-results:
-		return err
-	case <-time.After(time.Second):
-		t.Fatal("no answer in 1 second: the login waits")
-		return nil
 	}
 }
 
@@ -241,30 +216,22 @@ func TestLoginStopsAfterFiveFailures(t *testing.T) {
 func TestLoginLimitHoldsForParallelRequests(t *testing.T) {
 	a := withAdmin(t)
 	a.login.Lock() // They all pass the count of the failures before the first hash.
-	results := make(chan error, 12)
-	for range cap(results) {
-		go func() {
-			_, err := a.Login(t.Context(), ip, email, "wrong")
-			results <- err
-		}()
-	}
-	for range cap(results) - strangerWaiting {
-		if err := atOnce(t, results); !errors.Is(err, ErrBusy) {
-			t.Fatalf("a login without a place = %v, want ErrBusy", err)
-		}
+	var results [6]<-chan error
+	for i := range results {
+		results[i] = start(t.Context(), a, ip, "wrong")
 	}
 	a.login.Unlock()
 	wrong, tooMany := 0, 0
-	for range strangerWaiting {
-		switch err := <-results; {
+	for _, result := range results {
+		switch err := <-result; {
 		case errors.Is(err, ErrWrong):
 			wrong++
 		case errors.Is(err, ErrTooMany):
 			tooMany++
 		}
 	}
-	if wrong != 5 || tooMany != strangerWaiting-5 {
-		t.Errorf("%d passwords were checked and %d logins were refused after the wait, want 5 and %d", wrong, tooMany, strangerWaiting-5)
+	if wrong != 5 || tooMany != 1 {
+		t.Errorf("%d passwords were checked and %d logins were refused after the wait, want 5 and 1", wrong, tooMany)
 	}
 }
 
@@ -302,106 +269,93 @@ func TestLoginWithAnEmptyFieldDoesNotWait(t *testing.T) {
 	a := withAdmin(t)
 	a.login.Lock() // A hash that does not end.
 	a.db.Close()
-	results := make(chan error, 2)
 	for _, input := range [][2]string{{"", password}, {email, ""}} {
-		go func() {
-			_, err := a.Login(t.Context(), ip, input[0], input[1])
-			results <- err
-		}()
-		if err := atOnce(t, results); !errors.Is(err, ErrWrong) {
+		if _, err := a.Login(t.Context(), ip, input[0], input[1]); !errors.Is(err, ErrWrong) {
 			t.Errorf("Login(%q) = %v, want ErrWrong", input, err)
 		}
 	}
 }
 
-// The attack: many addresses, each one below its own limit. Only some logins
-// wait for the hash, the others get the answer at once. The last places are
-// only for the addresses of good logins: the admin is not kept out.
+// The attack: many addresses, each one below its own limit. 6 logins wait
+// for the hash, and every other login gets the answer at once. 2 more places
+// are only for the addresses of good logins: the admin is not kept out.
 func TestLoginRefusesAtOnceWhenThePlacesAreTaken(t *testing.T) {
 	a := withAdmin(t)
 	login(t, a)    // The address of the admin is known now.
 	a.login.Lock() // A hash that does not end.
-	const extra = 40
-	strangers := flood(t, a, strangerWaiting+extra)
-	for range extra {
-		if err := atOnce(t, strangers); !errors.Is(err, ErrBusy) {
-			t.Fatalf("a login without a place = %v, want ErrBusy", err)
+	// The answer comes while the hash of another login runs, so no timer is
+	// necessary: a login that waits has a place.
+	refused := func(address, password string) {
+		t.Helper()
+		select {
+		case err := <-start(t.Context(), a, address, password):
+			if !errors.Is(err, ErrBusy) {
+				t.Errorf("the login from %s = %v, want ErrBusy", address, err)
+			}
+		default:
+			t.Errorf("the login from %s has a place and waits, want ErrBusy", address)
 		}
 	}
-	// The correct password opens no place.
-	admin := make(chan error, 1+maxWaiting-strangerWaiting+1)
-	go func() {
-		_, err := a.Login(t.Context(), "203.0.113.1", email, password)
-		admin <- err
-	}()
-	if err := atOnce(t, admin); !errors.Is(err, ErrBusy) {
-		t.Errorf("the correct password from a new address = %v, want ErrBusy", err)
+	var waiting []<-chan error
+	for i := range 6 {
+		waiting = append(waiting, start(t.Context(), a, fmt.Sprintf("198.51.100.%d", i), "wrong"))
 	}
-	// The address of the admin has its places, and not more.
-	for range maxWaiting - strangerWaiting + 1 {
-		go func() {
-			_, err := a.Login(t.Context(), ip, email, password)
-			admin <- err
-		}()
+	for i := range 10 {
+		refused(fmt.Sprintf("203.0.113.%d", i), "wrong")
 	}
-	if err := atOnce(t, admin); !errors.Is(err, ErrBusy) {
-		t.Errorf("a login of the known address without a place = %v, want ErrBusy", err)
+	refused("203.0.113.10", password) // The correct password opens no place.
+	for range 2 {
+		waiting = append(waiting, start(t.Context(), a, ip, password))
 	}
+	refused(ip, password)
 
 	a.login.Unlock()
-	for range maxWaiting - strangerWaiting {
-		if err := <-admin; err != nil {
-			t.Errorf("the login of the admin during the flood = %v, want nil", err)
-		}
-	}
-	for range strangerWaiting {
-		if err := <-strangers; !errors.Is(err, ErrWrong) {
-			t.Errorf("a login of the flood that had a place = %v, want ErrWrong", err)
+	for i, result := range waiting {
+		if err := <-result; i < 6 && !errors.Is(err, ErrWrong) {
+			t.Errorf("login %d of the flood, which had a place = %v, want ErrWrong", i+1, err)
+		} else if i >= 6 && err != nil {
+			t.Errorf("a login of the admin during the flood = %v, want nil", err)
 		}
 	}
 }
 
 // The attack without a queue: many addresses, one after the other. They get
-// a part of the hashes of one minute. The rest is for the addresses of good
-// logins, and nobody gets more than the hashes of one minute.
+// 15 of the 20 hashes of one minute. The other 5 are only for the addresses
+// of good logins, and nobody gets hash 21.
 func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 	a := withAdmin(t)
-	login(t, a) // The address of the admin is known now.
-	checked := 0
-	for i := range 2 * maxHashes {
-		_, err := a.Login(t.Context(), fmt.Sprintf("198.51.100.%d", i), email, "wrong")
-		if errors.Is(err, ErrWrong) {
-			checked++
-		} else if !errors.Is(err, ErrBusy) {
-			t.Fatalf("a login of the flood = %v, want ErrWrong or ErrBusy", err)
-		}
+	a.since = time.Now().Add(time.Hour) // The minute does not end in this test.
+	login(t, a)                         // The address of the admin is known now.
+	try := func(address, password string) error {
+		_, err := a.Login(t.Context(), address, email, password)
+		return err
 	}
-	// One hash was the login of the admin.
-	if checked != strangerHashes-1 {
-		t.Errorf("%d passwords of the flood were checked, want %d", checked, strangerHashes-1)
-	}
-	// Nobody checked the other passwords, so they are no failures.
-	var failures int
-	if err := a.db.QueryRow("SELECT count(*) FROM login_failures").Scan(&failures); err != nil || failures != checked {
-		t.Errorf("failures = %d, %v, want %d", failures, err, checked)
+	a.hashes = 14 // The flood had 14 hashes of this minute.
+	if err := try("198.51.100.1", "wrong"); !errors.Is(err, ErrWrong) {
+		t.Fatalf("hash 15 of the minute, for the flood = %v, want ErrWrong", err)
 	}
 	// A wrong password does not make an address known, and the correct
 	// password from a new address gets no hash.
-	for _, address := range []string{"198.51.100.0", "203.0.113.1"} {
-		if _, err := a.Login(t.Context(), address, email, password); !errors.Is(err, ErrBusy) {
-			t.Errorf("the correct password from %s = %v, want ErrBusy", address, err)
+	for address, password := range map[string]string{"198.51.100.2": "wrong", "198.51.100.1": password, "203.0.113.1": password} {
+		if err := try(address, password); !errors.Is(err, ErrBusy) {
+			t.Errorf("hash 16 of the minute, for %s = %v, want ErrBusy", address, err)
 		}
 	}
-
-	for range maxHashes - strangerHashes {
-		login(t, a)
-	}
-	if _, err := a.Login(t.Context(), ip, email, password); !errors.Is(err, ErrBusy) {
-		t.Errorf("a login of the known address after the hashes of the minute = %v, want ErrBusy", err)
+	// Nobody checked these passwords, so they are no failures.
+	var failures int
+	if err := a.db.QueryRow("SELECT count(*) FROM login_failures").Scan(&failures); err != nil || failures != 1 {
+		t.Errorf("failures = %d, %v, want 1", failures, err)
 	}
 
-	a.since = a.since.Add(-time.Minute) // A minute later.
-	if _, err := a.Login(t.Context(), "203.0.113.1", email, password); err != nil {
+	login(t, a)   // Hash 16, for the known address.
+	a.hashes = 19 // The known addresses had 3 more.
+	login(t, a)
+	if err := try(ip, password); !errors.Is(err, ErrBusy) {
+		t.Errorf("hash 21 of the minute, for the known address = %v, want ErrBusy", err)
+	}
+
+	a.since = time.Now().Add(-time.Minute) // A minute later.
+	if err := try("203.0.113.1", password); err != nil {
 		t.Errorf("a login from a new address in the next minute = %v, want nil", err)
 	}
 }

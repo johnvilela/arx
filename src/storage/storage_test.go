@@ -799,6 +799,29 @@ func TestOpenKeepsTheSideOfEachDomain(t *testing.T) {
 // The containers that a database from before this rule has keep their host
 // ports: a service with a port that Docker can have holds it after the
 // upgrade. A draft has no container.
+// A change of the admin forgets the addresses of the good logins, also when
+// only the email changes: they can be the addresses of an attacker. The
+// database does it, so no code can forget it.
+func TestOpenForgetsTheKnownAddressesWhenTheAdminChanges(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "arx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("INSERT INTO admin (id, email, password) VALUES (1, 'a@example.com', 'hash')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"email = 'b@example.com'", "password = 'other'"} {
+		if _, err := db.Exec("INSERT INTO login_successes (ip, at) VALUES ('192.0.2.1', 1); UPDATE admin SET " + change); err != nil {
+			t.Fatal(err)
+		}
+		var known int
+		if err := db.QueryRow("SELECT count(*) FROM login_successes").Scan(&known); err != nil || known != 0 {
+			t.Errorf("known addresses after a new %s = %d, %v, want 0", change, known, err)
+		}
+	}
+}
+
 func TestOpenKeepsTheHostPortsOfTheContainers(t *testing.T) {
 	all := migrations
 	defer func() { migrations = all }()
