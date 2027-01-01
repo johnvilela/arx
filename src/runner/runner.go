@@ -107,7 +107,7 @@ func (r *Runner) path(job Job) string {
 // dashboard shows what is wrong. The log gets the reason, and the next
 // request tries again.
 func (r *Runner) Run(ctx context.Context) {
-	// A build that arx did not end left the code of a private repository.
+	// A build that arx did not end left the code of a repository.
 	if err := os.RemoveAll(filepath.Join(r.dir, "source")); err != nil {
 		log.Printf("the code of an old build stays: %v", err)
 	}

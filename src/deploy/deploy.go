@@ -26,7 +26,8 @@ type Spec struct {
 	ID                                                      int64
 	Kind, Source, Branch, Env, Volumes, Ports, CPUs, Memory string
 	// Token gets the code of a private Git source, and no other step has it.
-	// The code goes to a new folder in Dir until the end of the build.
+	// The code of a Git source goes to a new folder in Dir until the end of
+	// the build.
 	Token, Dir string
 }
 
@@ -149,8 +150,10 @@ var (
 	errSlow = errors.New("The deployment took more than 10 minutes: arx stopped it.")
 )
 
-// With a token, arx gets the code of the Git source first and Docker builds
-// a folder: the build has no token that the repository could read.
+// arx gets the code of a Git source first, and Docker builds a folder. With
+// an address, BuildKit gets the code in the network of the server, with the
+// submodules: a repository then reaches the services that only the server
+// reaches. And the build has no token that the repository could read.
 func (p project) up(ctx context.Context, socket string, id int64, token, dir string, out io.Writer) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, errSlow)
 	defer cancel()
@@ -163,7 +166,7 @@ func (p project) up(ctx context.Context, socket string, id int64, token, dir str
 }
 
 func (p project) run(ctx context.Context, socket string, id int64, token, dir string, out io.Writer) error {
-	if app := p.Services[p.main]; token != "" && app.Build != "" {
+	if app := p.Services[p.main]; app.Build != "" {
 		// The folder of arx on the disk, for arx only: the temporary folder
 		// is memory on some distributions.
 		err := os.MkdirAll(dir, 0o700)

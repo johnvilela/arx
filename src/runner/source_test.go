@@ -121,7 +121,7 @@ func TestRunGetsPrivateCodeWithATokenOfTheApp(t *testing.T) {
 	if job.State != "Done" || state(t, r, web) != "Deployed" {
 		t.Errorf("job = %+v, state = %s:\n%s", job, state(t, r, web), output)
 	}
-	if !strings.Contains(got, "GIT_CONFIG_VALUE_0=Authorization: Basic "+tokenForms[1]+"\n") || !strings.HasPrefix(got, "clone ") {
+	if !strings.Contains(got, "GIT_CONFIG_VALUE_0=Authorization: Basic "+tokenForms[1]+"\n") || !strings.Contains(got, " clone ") {
 		t.Errorf("Git did not get the token of the App:\n%s", got)
 	}
 	// The code goes to the disk, next to the output of the jobs, and does not
@@ -144,7 +144,8 @@ func TestRunGetsPrivateCodeWithATokenOfTheApp(t *testing.T) {
 }
 
 // Only a Git source on GitHub gets the token of GitHub: another server must
-// never see it, and arx asks GitHub for nothing that it does not need.
+// never see it, and arx asks GitHub for nothing that it does not need. Git
+// gets the code of every Git source, and only of a Git source.
 func TestRunGivesTheTokenOnlyToGitHub(t *testing.T) {
 	for _, s := range []catalog.Service{
 		{Kind: "git", Source: "https://gitlab.com/acme/shop"},
@@ -161,11 +162,11 @@ func TestRunGivesTheTokenOnlyToGitHub(t *testing.T) {
 		}
 		stop := run(t, r)
 		output, got, job := deployed(t, r, web, git)
-		if job.State != "Failed" || got != "" || len(*asked) != 0 || strings.Contains(output, "GitHub App") {
-			t.Errorf("%s: job = %+v, Git ran: %t, arx asked GitHub %v:\n%s", s.Kind, job, got != "", *asked, output)
+		if job.State != "Failed" || (got != "") != (s.Kind == "git") || strings.Contains(got, "Authorization") || len(*asked) != 0 || strings.Contains(output, "GitHub App") {
+			t.Errorf("%s: job = %+v, arx asked GitHub %v, Git got:\n%s\n%s", s.Kind, job, *asked, got, output)
 		}
-		if s.Kind == "git" && !strings.Contains(output, `"build":"https://gitlab.com/acme/shop.git"`) {
-			t.Errorf("Docker did not get the public address:\n%s", output)
+		if s.Kind == "git" && (!strings.Contains(got, " https://gitlab.com/acme/shop.git ") || !strings.Contains(output, `"build":"/`) || strings.Contains(output, "gitlab.com")) {
+			t.Errorf("Docker did not build the code that Git got:\n%s\n%s", got, output)
 		}
 		stop()
 	}
@@ -183,8 +184,8 @@ func TestRunBuildsWithoutATokenWhenTheAppCannotReadTheRepository(t *testing.T) {
 		source(t, r, web, "https://github.com/acme/other.git")
 		stop := run(t, r)
 		output, got, job := deployed(t, r, web, git)
-		if job.State != want || got != "" || !strings.Contains(output, `"build":"https://github.com/acme/other.git"`) {
-			t.Errorf("job = %+v, Git ran: %t, want a %s build by Docker:\n%s", job, got != "", want, output)
+		if job.State != want || !strings.Contains(got, " https://github.com/acme/other.git ") || strings.Contains(got, "Authorization") || !strings.Contains(output, `"build":"/`) {
+			t.Errorf("job = %+v, want a %s build of the code that Git got without a token:\n%s\n%s", job, want, got, output)
 		}
 		if strings.HasSuffix(output, advice) != (want == "Failed") {
 			t.Errorf("%s job: the output must end with the advice only after a failure:\n%s", want, output)
@@ -248,8 +249,8 @@ func TestRunTellsWhyItHasNoToken(t *testing.T) {
 		source(t, r, web, "https://github.com/acme/shop")
 		stop := run(t, r)
 		output, got, job := deployed(t, r, web, git)
-		if job.State != "Failed" || got != "" || !strings.Contains(output, `"build":"https://github.com/acme/shop.git"`) {
-			t.Errorf("%s: job = %+v, Git ran: %t, want a failed build by Docker:\n%s", name, job, got != "", output)
+		if job.State != "Failed" || !strings.Contains(got, " https://github.com/acme/shop.git ") || strings.Contains(got, "Authorization") || !strings.Contains(output, `"build":"/`) {
+			t.Errorf("%s: job = %+v, want a failed build of the code that Git got without a token:\n%s\n%s", name, job, got, output)
 		}
 		if !strings.HasSuffix(output, tc.want) || name == "no key" && !strings.Contains(output, "exit status 1\nThe GitHub App of arx got no token for acme/shop: ") || strings.Contains(output, "secret answer") || strings.Contains(output, "PRIVATE KEY") || strings.Contains(output, "refused the token") {
 			t.Errorf("%s: the output must end with %q:\n%s", name, tc.want, output)
@@ -261,8 +262,6 @@ func TestRunTellsWhyItHasNoToken(t *testing.T) {
 	}
 }
 
-// A crash or a power cut in the middle of a build leaves the code of a
-// private repository on the disk: the next start removes it.
 // A public repository needs no App: a build that works tells nothing about
 // one.
 func TestRunBuildsAPublicRepositoryWithoutAnApp(t *testing.T) {
@@ -271,12 +270,14 @@ func TestRunBuildsAPublicRepositoryWithoutAnApp(t *testing.T) {
 	source(t, r, web, "https://github.com/acme/shop")
 	stop := run(t, r)
 	output, got, job := deployed(t, r, web, git)
-	if job.State != "Done" || got != "" || strings.Contains(output, "GitHub App") {
-		t.Errorf("job = %+v, Git ran: %t, want a build by Docker without a word about an App:\n%s", job, got != "", output)
+	if job.State != "Done" || !strings.Contains(got, " https://github.com/acme/shop.git ") || strings.Contains(got, "Authorization") || strings.Contains(output, "GitHub App") {
+		t.Errorf("job = %+v, want a build without a token and without a word about an App:\n%s\n%s", job, got, output)
 	}
 	stop()
 }
 
+// A crash or a power cut in the middle of a build leaves the code of a
+// repository on the disk: the next start removes it.
 func TestRunRemovesTheCodeThatACrashLeft(t *testing.T) {
 	r, _ := start(t)
 	left := filepath.Join(r.dir, "source", "123", "main.go")

@@ -13,8 +13,8 @@ import (
 
 // sourceToken returns a token of the GitHub App that reads the one repository
 // of a Git service on GitHub, for the download of its code. Without a token,
-// Docker gets the code as everyone can: reason then tells why arx has none,
-// for the output of a build that fails.
+// Git gets the code as everyone can: reason then tells why arx has none, for
+// the output of a build that fails.
 func sourceToken(ctx context.Context, db *sql.DB, source string) (token string, reason error) {
 	name, onGitHub := strings.CutPrefix(source, "https://github.com/")
 	// Only a Git source is an address.

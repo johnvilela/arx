@@ -135,7 +135,7 @@ Cancel the jobs of a service before deleting it: a service with a job that waits
 Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
 
 - **Docker image** pulls a public Docker Hub or GHCR image on deployment. Use a digest to pin a version.
-- **Git + Dockerfile** builds an HTTPS repository on github.com or gitlab.com: a public one, or a private one on GitHub that the GitHub App of arx can read (see [Private repositories](#private-repositories)). Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch. **Deploy on push** deploys the service after a push to this branch on GitHub: see [Deploy on push](#deploy-on-push).
+- **Git + Dockerfile** builds an HTTPS repository on github.com or gitlab.com: a public one, or a private one on GitHub that the GitHub App of arx can read (see [Private repositories](#private-repositories)). Supply the repository URL without credentials. Put the Dockerfile at the repository root. Enter a **Branch** to build it, or leave it blank for the default branch. **Deploy on push** deploys the service after a push to this branch on GitHub: see [Deploy on push](#deploy-on-push). A repository has three limits: see [Git repositories](#git-repositories).
 - **Docker Compose** accepts a small YAML subset with 1–16 image services. Use two spaces per level, with no extra keys, comments or blank lines. Arx builds its own Compose configuration. It rejects privileged settings and host mounts.
 
 ```yaml
@@ -223,6 +223,16 @@ The list of the projects shows the state of each container of a service: Running
 
 These pages get new values every 5 seconds while they are open in a visible tab. Arx asks Docker only then. **Unknown** means that Docker gave no answer, and **No container** means that Docker has no container of the service: deploy it again.
 
+## Git repositories
+
+Arx gets the code of a repository, public or private, with Git on the server, and Docker then builds the folder. Docker never gets the address of a repository: it would get the code, and more, in the network of the server. During the build, the code is on the disk in a folder that only arx can read, next to the output of the jobs (default on the VPS is `/var/lib/arx/arx.db.logs/source`). Arx removes it at the end of the build, also when the build fails, and when arx starts after a crash.
+
+A repository has three limits:
+
+- Arx does not get its submodules.
+- At the top of the repository, `Dockerfile`, `.dockerignore` and each name that starts with `Dockerfile` must not be a link: the Docker CLI can follow a link to a file of the server. A folder with such a name is no problem.
+- Arx follows no redirect. After a new name of the repository, enter the new address in the service.
+
 ## Connect GitHub
 
 Arx uses a GitHub App of your own. GitHub makes it for you, and only its owner can install it. The App reads the code of the repositories that you choose, also the private ones, and GitHub tells arx about each push to them. The App asks for the permissions **Contents**: read-only and **Metadata**: read-only and for the event **Push**: it can change nothing.
@@ -241,17 +251,9 @@ The part **GitHub** shows the App, its owner and the address where GitHub sends 
 
 ## Private repositories
 
-Arx builds a private repository of GitHub when the GitHub App of arx is installed on it (see [Connect GitHub](#connect-github)). For each deployment, arx asks GitHub for a token that can only read this one repository and that ends after 1 hour. Arx gets the code with Git on the server, and Docker then builds it. Only Git has the token. It is not in the build: the Dockerfile of the repository cannot read it. It is not in the image, in the output of the job or in the list of the processes of the server.
-
-During the build, the code is on the disk in a folder that only arx can read, next to the output of the jobs (default on the VPS is `/var/lib/arx/arx.db.logs/source`). Arx removes it at the end of the build, also when the build fails, and when arx starts after a crash.
+Arx builds a private repository of GitHub when the GitHub App of arx is installed on it (see [Connect GitHub](#connect-github)). For each deployment, arx asks GitHub for a token that can only read this one repository and that ends after 1 hour. Only Git has the token, when it gets the code (see [Git repositories](#git-repositories)). It is not in the build: the Dockerfile of the repository cannot read it. It is not in the image, in the output of the job or in the list of the processes of the server.
 
 When arx has no App, or when the App is not installed on a repository, arx builds the repository as a public one. A private repository then fails, and the output tells you what to do: connect an App, or choose the repository in the App. When GitHub refuses the key of the App, for example after you deleted the App on GitHub, the output tells you to disconnect it.
-
-A private repository has three limits:
-
-- Arx does not get its submodules.
-- At the top of the repository, `Dockerfile`, `.dockerignore` and each name that starts with `Dockerfile` must not be a link: the Docker CLI can follow a link to a file of the server. A folder with such a name is no problem.
-- Arx follows no redirect of GitHub. After a new name of the repository, enter the new address in the service.
 
 ## Deploy on push
 

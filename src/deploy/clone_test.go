@@ -2,12 +2,19 @@ package deploy
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -59,94 +66,232 @@ func got(t *testing.T, record, tool string) string {
 	return string(data)
 }
 
-func TestPrivateSource(t *testing.T) {
-	record := fakeTools(t, `stat -c "%a %U" "$dest" "$dest/.."; mkdir "$dest/.git"; echo FROM scratch > "$dest/Dockerfile"; ln -s Dockerfile "$dest/link"`, `ls -A "$build"`)
-	var out strings.Builder
-	s := private(t)
-	if err := Up(t.Context(), "/run/docker.sock", s, &out); err != nil {
-		t.Fatal(err)
-	}
-	args, env, _ := strings.Cut(got(t, record, "git"), "\n--\n")
-	dir := args[strings.LastIndex(args, " ")+1:]
-	// The code goes to a new folder in the folder of arx, on the disk: the
-	// temporary folder is memory on some distributions.
-	if want := "clone --depth 1 --no-tags --branch=release/1.2 -- https://github.com/example/demo.git " + dir; args != want || filepath.Dir(dir) != s.Dir {
-		t.Errorf("git got the arguments %q, want %q with a folder in %s", args, want, s.Dir)
-	}
-	// Only Git has the token, and only in its environment: every user of the
-	// server can read the arguments of a process.
-	header := "GIT_CONFIG_VALUE_0=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
-	// Git has no settings of the server or of a user, asks no question, and
-	// follows no redirect: it would send the token to the new address.
-	want := []string{
-		"GIT_CONFIG_COUNT=2",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_KEY_0=http.https://github.com/example/demo.git.extraHeader",
-		"GIT_CONFIG_KEY_1=http.followRedirects",
-		"GIT_CONFIG_NOSYSTEM=1",
-		header,
-		"GIT_CONFIG_VALUE_1=false",
-		"GIT_TERMINAL_PROMPT=0",
-		"PATH=/usr/local/bin:/usr/bin:/bin",
-	}
-	// The shell of the fake adds its own variables.
-	lines := slices.DeleteFunc(strings.Split(strings.TrimSpace(env), "\n"), func(line string) bool {
-		name, _, _ := strings.Cut(line, "=")
-		return slices.Contains([]string{"PWD", "OLDPWD", "SHLVL", "_"}, name)
-	})
-	slices.Sort(lines)
-	if !slices.Equal(lines, want) {
-		t.Errorf("git got the environment:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
-	}
-	// Docker builds the folder: the files of the repository without the
-	// folder of Git, as with a public repository.
-	// Only arx can read the two folders.
-	me, err := user.Current()
+// realGit is a script for fakeTools that runs the real Git, which the
+// script finds as arx does on a server.
+const realGit = `exec git "$@"`
+
+// local deploys s from the address of a server of the test: arx itself
+// accepts only an address of GitHub or GitLab.
+func local(t *testing.T, s Spec, address string) (string, error) {
+	t.Helper()
+	p, err := s.project()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got(t, record, "docker"), `"build":"`+dir+`"`) || out.String() != "700 "+me.Username+"\n700 "+me.Username+"\nDockerfile\nlink\n" {
-		t.Errorf("Docker did not build the code:\n%s\noutput: %q", got(t, record, "docker"), out.String())
-	}
-	// Buildx runs Git in the folder that it builds, and Git obeys the settings
-	// that it finds there: a repository can have a Git repository at its top.
-	if !strings.Contains(got(t, record, "docker"), "\nBUILDX_GIT_INFO=false\n") {
-		t.Error("the Docker CLI can run Git in the code of the repository")
-	}
-	for _, secret := range []string{token, header[len("GIT_CONFIG_VALUE_0=Authorization: Basic "):]} {
-		if strings.Contains(args+got(t, record, "docker")+out.String(), secret) {
-			t.Error("the token left the environment of Git")
-		}
-	}
-	wantNoCode(t, s)
+	app := p.Services[p.main]
+	app.Build = address
+	p.Services[p.main] = app
+	var out strings.Builder
+	err = p.up(t.Context(), "/run/docker.sock", s.ID, s.Token, s.Dir, &out)
+	return out.String(), err
 }
 
-// Most services have no branch, and many have settings: Docker gets the same
-// project as for a public repository, with the folder in the place of the
-// address.
-func TestPrivateSourceKeepsTheSettings(t *testing.T) {
-	s := private(t)
-	s.Branch, s.Env, s.Volumes, s.Ports, s.CPUs, s.Memory = "", "KEY=value", "data:/data\ncache:/cache", "8080:80", "0.5", "64"
-	open := s
-	open.Token = ""
-	project := func(s Spec) (git, docker string) {
-		t.Helper()
-		record := fakeTools(t, `echo FROM scratch > "$dest/Dockerfile"`, "")
-		if err := Up(t.Context(), "/run/docker.sock", s, nil); err != nil {
+// A public repository and a private one go the same way: only the token is
+// not the same.
+func TestSource(t *testing.T) {
+	for _, secret := range []string{"", token} {
+		record := fakeTools(t, `stat -c "%a %U" "$dest" "$dest/.."; mkdir "$dest/.git"; echo FROM scratch > "$dest/Dockerfile"; ln -s Dockerfile "$dest/link"`, `ls -A "$build"`)
+		var out strings.Builder
+		s := private(t)
+		s.Token = secret
+		if err := Up(t.Context(), "/run/docker.sock", s, &out); err != nil {
 			t.Fatal(err)
 		}
-		git, _, _ = strings.Cut(got(t, record, "git"), "\n--\n")
-		return git, got(t, record, "docker")[strings.LastIndex(got(t, record, "docker"), "\n--\n"):]
+		args, env, _ := strings.Cut(got(t, record, "git"), "\n--\n")
+		dir := args[strings.LastIndex(args, " ")+1:]
+		// The code goes to a new folder in the folder of arx, on the disk: the
+		// temporary folder is memory on some distributions. Git follows no
+		// redirect: the new address can be a service that only the server
+		// reaches, and Git would send the token to it.
+		if want := "-c http.followRedirects=false clone --depth 1 --no-tags --branch=release/1.2 -- https://github.com/example/demo.git " + dir; args != want || filepath.Dir(dir) != s.Dir {
+			t.Errorf("git got the arguments %q, want %q with a folder in %s", args, want, s.Dir)
+		}
+		// Git has no settings of the server or of a user, and asks no question.
+		want := []string{
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_TERMINAL_PROMPT=0",
+			"PATH=/usr/local/bin:/usr/bin:/bin",
+		}
+		// Only Git has the token, and only in its environment: every user of the
+		// server can read the arguments of a process.
+		header := "GIT_CONFIG_VALUE_0=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+		if secret != "" {
+			want = append(want, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/example/demo.git.extraHeader", header)
+			slices.Sort(want)
+		}
+		// The shell of the fake adds its own variables.
+		lines := slices.DeleteFunc(strings.Split(strings.TrimSpace(env), "\n"), func(line string) bool {
+			name, _, _ := strings.Cut(line, "=")
+			return slices.Contains([]string{"PWD", "OLDPWD", "SHLVL", "_"}, name)
+		})
+		slices.Sort(lines)
+		if !slices.Equal(lines, want) {
+			t.Errorf("git got the environment:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+		}
+		// Docker builds the folder, and gets no address: the files of the
+		// repository without the folder of Git. Only arx can read the two
+		// folders.
+		me, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if docker := got(t, record, "docker"); !strings.Contains(docker, `"build":"`+dir+`"`) || strings.Contains(docker, "github.com") || out.String() != "700 "+me.Username+"\n700 "+me.Username+"\nDockerfile\nlink\n" {
+			t.Errorf("Docker did not build the code:\n%s\noutput: %q", docker, out.String())
+		}
+		// Buildx runs Git in the folder that it builds, and Git obeys the settings
+		// that it finds there: a repository can have a Git repository at its top.
+		if !strings.Contains(got(t, record, "docker"), "\nBUILDX_GIT_INFO=false\n") {
+			t.Error("the Docker CLI can run Git in the code of the repository")
+		}
+		for _, form := range []string{token, header[len("GIT_CONFIG_VALUE_0=Authorization: Basic "):]} {
+			if strings.Contains(args+got(t, record, "docker")+out.String(), form) {
+				t.Error("the token left the environment of Git")
+			}
+		}
+		wantNoCode(t, s)
 	}
-	_, want := project(open)
-	git, docker := project(s)
+}
+
+// Most services have no branch, and many have settings: Docker gets the
+// project of arx, with the folder in the place of the address.
+func TestSourceKeepsTheSettings(t *testing.T) {
+	s := private(t)
+	s.Branch, s.Env, s.Volumes, s.Ports, s.CPUs, s.Memory = "", "KEY=value", "data:/data\ncache:/cache", "8080:80", "0.5", "64"
+	record := fakeTools(t, `echo FROM scratch > "$dest/Dockerfile"`, "")
+	if err := Up(t.Context(), "/run/docker.sock", s, nil); err != nil {
+		t.Fatal(err)
+	}
+	git, _, _ := strings.Cut(got(t, record, "git"), "\n--\n")
 	dir := git[strings.LastIndex(git, " ")+1:]
 	// Without a branch, Git gets the default one.
-	if args := "clone --depth 1 --no-tags -- https://github.com/example/demo.git " + dir; git != args {
+	if args := "-c http.followRedirects=false clone --depth 1 --no-tags -- https://github.com/example/demo.git " + dir; git != args {
 		t.Errorf("git got the arguments %q, want %q", git, args)
 	}
-	if !strings.Contains(want, `"volumes":{"cache":{},"data":{}}`) || docker != strings.Replace(want, `"build":"https://github.com/example/demo.git"`, `"build":"`+dir+`"`, 1) {
-		t.Errorf("Docker got the project:\n%s\nwant the one of a public repository with the folder %s:\n%s", docker, dir, want)
+	p, err := s.project()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docker := got(t, record, "docker")
+	docker = docker[strings.LastIndex(docker, "\n--\n")+len("\n--\n"):]
+	if !strings.Contains(docker, `"volumes":{"cache":{},"data":{}}`) || docker != strings.Replace(string(want), `"build":"https://github.com/example/demo.git"`, `"build":"`+dir+`"`, 1) {
+		t.Errorf("Docker got the project:\n%s\nwant the one of arx with the folder %s:\n%s", docker, dir, want)
+	}
+}
+
+// A repository names its submodules, and an address for each one. Git on
+// the server reaches the services that only the server reaches: arx gets no
+// submodule, and Docker gets a folder, so BuildKit gets none too.
+func TestSourceGetsNoSubmodule(t *testing.T) {
+	var asked atomic.Int32
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer internal.Close()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "app.git")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"Dockerfile":  "FROM scratch\n",
+		".gitmodules": "[submodule \"lib\"]\n\tpath = lib\n\turl = " + internal.URL + "/internal.git\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(dir string, args ...string) ([]byte, error) {
+		cmd := exec.Command(git, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
+		return cmd.CombinedOutput()
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"add", "."},
+		// The place of the submodule, at a commit that no one has.
+		{"update-index", "--add", "--cacheinfo", "160000," + strings.Repeat("1", 40) + ",lib"},
+		{"-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "attack"},
+	} {
+		if out, err := run(dir, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	// The server gives the repository as GitHub does.
+	server := httptest.NewServer(&cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root, "PATH=/usr/bin:/bin"}})
+	defer server.Close()
+	// The attack is real: Git asks the address when it gets the submodules,
+	// as BuildKit does with the address of a repository.
+	if out, _ := run(t.TempDir(), "clone", "-q", "--recurse-submodules", server.URL+"/app.git", "copy"); asked.Swap(0) == 0 {
+		t.Fatalf("Git asked nothing of the address of the submodule:\n%s", out)
+	}
+	for _, secret := range []string{"", token} {
+		record := fakeTools(t, realGit, `ls -A "$build"`)
+		s := private(t)
+		s.Branch, s.Token = "", secret
+		out, err := local(t, s, server.URL+"/app.git")
+		if err != nil || asked.Load() != 0 {
+			t.Errorf("token %t: %v, the address of the submodule got %d requests:\n%s", secret != "", err, asked.Load(), out)
+		}
+		// Docker gets the folder with the place of the submodule, empty, and no
+		// address: BuildKit has nothing to get.
+		if docker := got(t, record, "docker"); !strings.Contains(docker, `"build":"`+s.Dir+`/`) || strings.Contains(docker, "http://") || !strings.HasSuffix(out, ".gitmodules\nDockerfile\nlib\n") {
+			t.Errorf("token %t: Docker did not get the folder of the code:\n%s\noutput: %q", secret != "", docker, out)
+		}
+		wantNoCode(t, s)
+		// The code goes away also when Docker fails after Git.
+		fakeTools(t, realGit, "exit 1")
+		if out, err := local(t, s, server.URL+"/app.git"); err == nil {
+			t.Errorf("token %t: the build did not fail:\n%s", secret != "", out)
+		}
+		wantNoCode(t, s)
+	}
+}
+
+// The server of a repository can answer with the address of another server,
+// such as a service that only the server of arx reaches, or ask for a
+// password. Git stops there, and its output tells why.
+func TestSourceFollowsNoRedirectAndAsksNoPassword(t *testing.T) {
+	var asked atomic.Int32
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer internal.Close()
+	for want, answer := range map[string]http.HandlerFunc{
+		"The requested URL returned error: 302": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, internal.URL+r.URL.RequestURI(), http.StatusFound)
+		},
+		"terminal prompts disabled": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+			http.Error(w, "no access", http.StatusUnauthorized)
+		},
+	} {
+		server := httptest.NewServer(answer)
+		for _, secret := range []string{"", token} {
+			record := fakeTools(t, realGit, "")
+			s := private(t)
+			s.Branch, s.Token = "", secret
+			out, err := local(t, s, server.URL+"/app.git")
+			if err == nil || asked.Load() != 0 || !strings.Contains(out, want) || got(t, record, "docker") != "" {
+				t.Errorf("token %t: %v, the other server got %d requests, Docker ran: %t, want the output %q:\n%s", secret != "", err, asked.Load(), got(t, record, "docker") != "", want, out)
+			}
+			if strings.Contains(out+fmt.Sprint(err), token) {
+				t.Errorf("the token is in the error or the output:\n%s", out)
+			}
+			wantNoCode(t, s)
+		}
+		server.Close()
 	}
 }
 
@@ -226,11 +371,10 @@ func TestPrivateSourceFailure(t *testing.T) {
 	}
 }
 
-// Only a Git source has code to get, and a public one needs no token: Docker
-// gets it, and nothing of the repository comes to the disk of the server.
-func TestOnlyAPrivateGitSourceUsesGit(t *testing.T) {
+// Only a Git source has code to get: for the other ones Git does not run,
+// and Docker gets no token.
+func TestOnlyAGitSourceUsesGit(t *testing.T) {
 	for _, s := range []Spec{
-		{ID: 7, Network: 9, Slug: "web", Kind: "git", Source: "https://github.com/example/demo"},
 		{ID: 7, Network: 9, Slug: "web", Kind: "image", Source: "nginx", Token: token},
 		{ID: 7, Network: 9, Slug: "web", Kind: "compose", Source: "services:\n  app:\n    image: nginx", Token: token},
 	} {
@@ -238,7 +382,7 @@ func TestOnlyAPrivateGitSourceUsesGit(t *testing.T) {
 		if err := Up(t.Context(), "/run/docker.sock", s, nil); err != nil {
 			t.Fatal(err)
 		}
-		if docker := got(t, record, "docker"); got(t, record, "git") != "" || strings.Contains(docker, token) || s.Kind == "git" && !strings.Contains(docker, `"build":"https://github.com/example/demo.git"`) {
+		if docker := got(t, record, "docker"); got(t, record, "git") != "" || docker == "" || strings.Contains(docker, token) {
 			t.Errorf("%s: Git ran: %t, Docker got:\n%s", s.Kind, got(t, record, "git") != "", docker)
 		}
 	}

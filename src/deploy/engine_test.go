@@ -210,8 +210,8 @@ func main(){
 		}
 	}
 
-	// Serve a known, harmless Git repository over loopback to BuildKit.
-	// Production accepts only validated GitHub or GitLab HTTPS URLs.
+	// Serve a known, harmless Git repository over loopback to Git. Production
+	// accepts only validated GitHub or GitLab HTTPS URLs.
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -225,8 +225,21 @@ func main(){
 			t.Fatalf("git: %v: %s", err, out)
 		}
 	}
+	// The repository names a submodule at an address that only the server
+	// reaches. BuildKit gets the submodules of the address of a repository,
+	// in the network of the server: Docker must get a folder.
+	var asked atomic.Int32
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer internal.Close()
+	if err := os.WriteFile(filepath.Join(dir, ".gitmodules"), []byte("[submodule \"lib\"]\n\tpath = lib\n\turl = "+internal.URL+"/internal.git\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	run("init", "-q")
-	run("add", "app", "Dockerfile")
+	run("add", "app", "Dockerfile", ".gitmodules")
+	run("update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",lib")
 	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "local fixture")
 	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root}}
 	var leaked atomic.Bool
@@ -237,6 +250,8 @@ func main(){
 		backend.ServeHTTP(w, r)
 	}))
 	defer server.Close()
+	// The folder of arx for the code.
+	temporary := t.TempDir()
 	// Only the address of the repository changes here: production adds the branch.
 	wantRevision := func(branch, want string) {
 		t.Helper()
@@ -247,7 +262,7 @@ func main(){
 		c := p.Services[mainKey]
 		c.Build = strings.Replace(c.Build, "https://github.com/test/app.git", server.URL+"/app.git", 1)
 		p.Services[mainKey] = c
-		if err := p.up(t.Context(), socket, id, "", "", nil); err != nil {
+		if err := p.up(t.Context(), socket, id, "", temporary, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := docker("inspect", "--format", `{{index .Config.Labels "revision"}}`, list()); got != want {
@@ -290,8 +305,6 @@ func main(){
 		backend.ServeHTTP(w, r)
 	}))
 	defer locked.Close()
-	// The folder of arx for the code.
-	temporary := t.TempDir()
 	private := func(address, branch, token string) (string, error) {
 		t.Helper()
 		p, err := (Spec{ID: id, Network: id, Slug: "primary", Kind: "git", Source: "https://github.com/test/app", Branch: branch}).project()
@@ -447,6 +460,9 @@ func main(){
 	}
 	if left, err := os.ReadDir(temporary); err != nil || len(left) != 0 {
 		t.Errorf("the code stays on the server: %v, %v", left, err)
+	}
+	if asked.Load() != 0 {
+		t.Errorf("the address of the submodule got %d requests", asked.Load())
 	}
 	if err := Down(t.Context(), socket, id); err != nil {
 		t.Fatal(err)

@@ -32,8 +32,8 @@ func Valid(kind, source string) bool {
 	return false
 }
 
-// ValidBranch keeps a branch from changing the build: BuildKit reads
-// "#ref:folder" and "?ref=" in the address. Empty is the default branch.
+// ValidBranch keeps a branch from being more than the name of a branch: it
+// is an argument of Git. Empty is the default branch.
 func ValidBranch(branch string) bool {
 	return branch == "" || ref.MatchString(branch) && !strings.Contains(branch, "..")
 }

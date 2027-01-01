@@ -68,7 +68,7 @@ func TestBranch(t *testing.T) {
 			t.Errorf("rejected %q", branch)
 		}
 	}
-	// BuildKit reads "#ref:folder" and "?ref=" in the address of the build.
+	// The branch is an argument of Git: arx cuts it from the address at "#".
 	for _, branch := range []string{
 		"..", "a..b", "a/../b", "main:folder", "main:../..", "a#b", "a?ref=b", "a&b", "a=b", "a b", " main", "main\n", "a\tb", "a\x00b", "a\x7fb",
 		"-b", "--upload-pack=id", "/main", ".git", "$HOME", "${HOME}", "a\\b", "a~1", "a^", "a@{1}", "*", "a;id", "a|id", "`id`", "a%2e%2e", "ramo-é", strings.Repeat("x", 256),
