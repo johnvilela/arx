@@ -38,12 +38,15 @@ func main() {
 
 // run serves arx until ctx is cancelled, or runs the command in args.
 func run(ctx context.Context, args []string, getenv func(string) string, in *os.File, out io.Writer) (err error) {
+	path := cmp.Or(getenv("ARX_DB"), "arx.db")
+	if len(args) == 2 && (args[0] == "backup" || args[0] == "restore") {
+		return configuration(ctx, args[0], path, args[1])
+	}
 	ifMissing := slices.Equal(args, []string{"admin", "--if-missing"})
 	isAdmin := ifMissing || slices.Equal(args, []string{"admin"})
 	if len(args) > 0 && !isAdmin {
-		return errors.New("usage: arx [admin [--if-missing]]")
+		return errors.New("usage: arx [admin [--if-missing] | backup FILE | restore FILE]")
 	}
-	path := cmp.Or(getenv("ARX_DB"), "arx.db")
 	routes := getenv("ARX_ROUTES")
 	if !isAdmin {
 		// Only one server uses a database: a second one would fail the jobs

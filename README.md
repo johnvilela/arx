@@ -73,7 +73,7 @@ services:
 
 The following settings apply to the only container or to `app` in a stack.
 
-- **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. A value can use the address or a variable of another service of the project: see [References in variables](#references-in-variables). Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Back up the database and its separate `ARX_DB` key file (default on the VPS is `/var/lib/arx/arx.db.key`) securely. Keep the key private with mode 0600.
+- **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. A value can use the address or a variable of another service of the project: see [References in variables](#references-in-variables). Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Use [a platform backup](#backups-and-recovery) to protect the database and its separate key file (default on the VPS is `/var/lib/arx/arx.db.key`). Keep the key private with mode 0600.
 - **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and its stack network but leaves volumes in Docker. A new service gets its own volumes.
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. To open the app to visitors, add a public domain: see [Public domains](#public-domains). Without one, use an SSH tunnel. Each service needs its own host port. After a change of the port, the old port stays with the service until its next deployment that ends well: its containers have the old port until then. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
 - **Public domain** and **Health check path** are optional, and both need a port: see [Public domains](#public-domains) and [Health checks](#health-checks).
@@ -212,6 +212,38 @@ Arx deploys one time for each delivery that GitHub signed, so somebody who saw a
 
 Arx hears at most 8 webhook requests at the same time, and each one has 5 seconds to send its body. So requests without a secret cannot fill the memory of the server. While arx is busy, it answers 503: send the request again.
 
+## Backups and recovery
+
+Run these commands on the VPS. Arx encrypts both kinds of backup with [age](https://age-encryption.org/) and a password. You do not need to install age. Set up a private password file **once**. The example uses OpenSSL and refuses to replace an existing file.
+
+```sh
+sudo runuser -u arx -- sh -c 'umask 077; set -C; openssl rand -base64 32 > /var/lib/arx/backup.pass'
+```
+
+Keep a separate, secure copy of the password off the server. On a replacement server, restore that same file with owner `arx` and mode `0600`. Without it you cannot recover the data. Use a regular file with a single random password of at least 16 bytes, up to 1024 bytes including the line ending.
+
+Use a new filename for every backup. Copy completed archives off the VPS and test recovery on an isolated server. Keep archives and the password away from the apps. Anyone with both can read all the saved secrets.
+
+### Platform configuration
+
+Run this while arx is online. Use a new file for each backup.
+
+```sh
+sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass /usr/local/bin/arx backup /var/lib/arx/config.age
+```
+
+The encrypted file contains a consistent SQLite snapshot and the key needed to open its secrets. Back up Docker volumes separately. The file excludes job logs, proxy certificates and system settings.
+
+Restore on a fresh server with the same arx version. Use only a trusted backup. Stop arx and move the new installation's database, key and any SQLite journal files to a private folder for rollback. Leave the backup and password files readable by the arx user. Restore refuses an active server or an existing database, key or journal.
+
+```sh
+sudo systemctl stop arx
+# After moving the installation's database files out of the way
+sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass /usr/local/bin/arx restore /var/lib/arx/config.age
+```
+
+Check that you still control the saved domains. Restore the volumes before deployment. Run `sudo systemctl start arx` and sign in with the admin credentials from the backup. Restore clears sessions, login failures and jobs. Services return to Draft with their original settings. Review credentials and webhooks, then deploy each service to publish it again.
+
 ## Development
 
 Use Go 1.27.5 or newer, Git and Docker Engine with Compose and Buildx. Browser checks require Chromium or Chrome.
@@ -248,6 +280,7 @@ Push a tag, for example `v0.1.0`, to publish a release.
 | Variable   | Default          | Use                      |
 | ---------- | ---------------- | ------------------------ |
 | `ARX_ADDR` | `127.0.0.1:8080` | Address of the web page  |
+| `ARX_BACKUP_PASSWORD_FILE` | None | Private password file for backup and restore commands |
 | `ARX_DB`   | `arx.db`         | Path of the database file. Only one arx server can use a database: its lock is the file with `.lock` at the end, and a second server does not start |
 | `ARX_DOCKER_SOCKET` | `/var/run/docker.sock` | Socket of Docker Engine |
 | `ARX_ROUTES` | | Folder of the routes for Traefik. Without it, the page has no domain section |

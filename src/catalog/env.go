@@ -130,6 +130,10 @@ func envCipher(ctx context.Context, q queryer, create bool) (cipher.AEAD, error)
 	if err != nil {
 		return nil, err
 	}
+	return keyCipher(key)
+}
+
+func keyCipher(key [32]byte) (cipher.AEAD, error) {
 	block, _ := aes.NewCipher(key[:]) // Always a valid 256-bit key length.
 	return cipher.NewGCMWithRandomNonce(block)
 }
