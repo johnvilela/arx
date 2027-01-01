@@ -25,6 +25,7 @@ jobs:
   # Only this job can write to the repository, and it runs no tests.
   publish:
     needs: check
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -37,6 +38,19 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: make release
+      - name: Sign the release
+        env:
+          ARX_RELEASE_SIGNING_KEY: ${{ secrets.ARX_RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          sed "2s/^# arx development$/# arx $GITHUB_REF_NAME/" install.sh > dist/install.sh
+          cd dist
+          [ "$(sed -n 2p install.sh)" = "# arx $GITHUB_REF_NAME" ]
+          sed -i "1i# arx $GITHUB_REF_NAME" checksums.txt
+          for file in checksums.txt install.sh; do
+            printf '%s\n' "$ARX_RELEASE_SIGNING_KEY" | openssl dgst -sha256 -sign /dev/stdin -out "$file.sig" "$file"
+          done
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

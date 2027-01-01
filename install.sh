@@ -1,7 +1,9 @@
 #!/bin/sh
+# arx development
 # Install or update arx on a Linux server with systemd:
 #
-#   curl -fsSL https://raw.githubusercontent.com/johnvilela/arx/master/install.sh | sh
+#   Verify install.sh.sig with your trusted /etc/arx/release.pub, then
+#   run this script as root. See README.md for the commands.
 #
 # The script downloads the newest release, checks it, and runs it as a
 # service with its own user. It installs Docker Engine from the packages of
@@ -13,6 +15,7 @@
 #
 # Environment variables:
 #   ARX_RELEASE_URL   Folder with the files of the release, for a mirror.
+#   ARX_VERSION       Exact signed release to install, for example v1.2.3.
 #   ARX_PROXY_URL     Folder with the archive of Traefik, for a mirror.
 #   ARX_PUBLIC_IP     Public IPv4 address, when the script finds a wrong one.
 #
@@ -20,7 +23,13 @@
 # so that root does not run one more download.
 set -eu
 
-release="${ARX_RELEASE_URL:-https://github.com/johnvilela/arx/releases/latest/download}"
+releases=https://github.com/johnvilela/arx/releases
+release="${ARX_RELEASE_URL:-$releases/latest/download}"
+if [ -n "${ARX_VERSION:-}" ]; then
+  release="${ARX_RELEASE_URL:-$releases/download/$ARX_VERSION}"
+fi
+release_key=/etc/arx/release.pub
+release_version=/etc/arx/release.version
 binary=/usr/local/bin/arx
 unit=/etc/systemd/system/arx.service
 
@@ -78,7 +87,7 @@ step() {
 try() {
   label=$1
   shift
-  "$@" >"$temporary/log" 2>&1 </dev/null &
+  "$@" >"$temporary/log" 2>&1 </dev/null 9>&- &
   job=$!
   if [ -n "$terminal" ]; then
     printf '\033[?25l'
@@ -108,25 +117,68 @@ clean_up() {
   [ -z "$terminal" ] || printf '\033[?25h'
 }
 
-# Only HTTPS, also after a redirect. file:// is for a local release.
+# Only HTTPS, also after a redirect. file:/// is a folder of this server.
 download() {
-  curl -fsSL --proto '=https,file' --proto-redir '=https' --tlsv1.2 --retry 3 --connect-timeout 15 "$1" -o "$2" || {
+  case "$1" in
+    file:///*)
+      cp "${1#file://}" "$2" || fail "cannot download $1"
+      return
+      ;;
+  esac
+  curl -q -gfsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --connect-timeout 15 --url "$1" -o "$2" || {
     echo "cannot download $1"
     return 1
   }
 }
 
+valid_version() {
+  case "$1" in *[!v0-9.]*) return 1 ;; esac
+  echo "$1" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+}
+
 download_release() {
+  [ -z "${ARX_VERSION:-}" ] || valid_version "$ARX_VERSION" || fail "invalid release version"
+  # Only an explicit local build may omit the signature. Use a literal
+  # absolute path so the signature check and the download see the same file.
+  case "$release" in
+    file:///*)
+      signature=${release#file://}/checksums.txt.sig
+      if [ -e "$signature" ] || [ -L "$signature" ]; then
+        download "$release/checksums.txt.sig" "$temporary/checksums.txt.sig"
+      fi
+      ;;
+    *) download "$release/checksums.txt.sig" "$temporary/checksums.txt.sig" ;;
+  esac
   download "$release/checksums.txt" "$temporary/checksums.txt"
   download "$release/$asset" "$temporary/$asset"
 }
 
 check_release() {
   cd "$temporary"
-  grep " $asset\$" checksums.txt | sha256sum -c - || {
-    echo "the checksum of $asset is wrong: nothing was installed"
-    return 1
-  }
+  if [ -f checksums.txt.sig ]; then
+    [ -f "$release_key" ] || fail "install the trusted release key at $release_key to verify checksums.txt.sig"
+    command -v openssl >/dev/null || fail "the installer needs openssl to verify signatures"
+    openssl dgst -sha256 -verify "$release_key" -signature checksums.txt.sig checksums.txt ||
+      fail "invalid release signature in checksums.txt.sig"
+    version=$(sed -n '1s/^# arx //p' checksums.txt)
+    valid_version "$version" || fail "invalid signed release version"
+    [ "${ARX_VERSION:-$version}" = "$version" ] || fail "the signed release does not match the requested version"
+    if [ -e "$release_version" ]; then
+      previous=$(cat "$release_version")
+      valid_version "$previous" || fail "invalid installed release version"
+      printf '%s\n' "$previous" "$version" | sort -V -C || fail "refusing an older release"
+    fi
+    echo "$version" >release.version
+  else
+    case "$release" in file:///*) ;; *) fail "missing release signature" ;; esac
+    if [ -n "${ARX_VERSION:-}" ] || grep -q '^# arx ' checksums.txt; then
+      fail "missing release signature"
+    fi
+  fi
+  # Only hash our asset. Never pass filenames from a manifest to sha256sum.
+  expected=$(awk -v name="$asset" '$2 == name && NF == 2 { print $1 }' checksums.txt)
+  actual=$(sha256sum "$asset")
+  [ "$expected" = "${actual%% *}" ] || fail "the checksum of $asset is wrong: nothing was installed"
 }
 
 proxy_is_current() {
@@ -256,6 +308,11 @@ place() {
 }
 
 install_files() {
+  # Set the minimum version first. If the binary write fails, a retry
+  # with this release or a newer one can finish the update.
+  if [ -f "$temporary/release.version" ]; then
+    place 644 "$release_version" <"$temporary/release.version"
+  fi
   place 755 "$binary" <"$temporary/$asset"
   write_unit | place 644 "$unit"
   install_backups
@@ -529,12 +586,13 @@ wait_for_https() {
 
 # The user arx runs the command, so that the service can write the database.
 # The questions come from the terminal: the input of the script is the script.
+# The user arx does not get the lock of the installer.
 create_admin() {
   set -- runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db "$binary" admin
   if (: </dev/tty) 2>/dev/null; then
-    "$@" --if-missing </dev/tty && return
+    "$@" --if-missing </dev/tty 9>&- && return
   else
-    "$@" --if-missing </dev/null >/dev/null 2>&1 && return
+    "$@" --if-missing </dev/null >/dev/null 2>&1 9>&- && return
   fi
   admin_command="sudo $*"
 }
@@ -585,9 +643,12 @@ main() {
   esac
   asset=arx-linux-$arch
   traefik=traefik_${traefik_version}_linux_$arch.tar.gz
-  for tool in awk curl gzip sha256sum tar useradd; do
+  for tool in awk curl flock gzip sha256sum tar useradd; do
     command -v "$tool" >/dev/null 2>&1 || fail "the installer needs $tool"
   done
+  # Serialize the version check and install. Background steps close fd 9.
+  exec 9>/run/arx-install.lock
+  flock -n 9 || fail "an arx installer is already running"
   [ -z "${ARX_PUBLIC_IP:-}" ] || is_ipv4 "$ARX_PUBLIC_IP" || fail "ARX_PUBLIC_IP is not an IPv4 address"
   check_ports
   public_ip=$(find_public_ip)

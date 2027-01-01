@@ -6,13 +6,39 @@ Arx groups services into projects and deploys them to one Docker host. The dashb
 
 ## Install
 
-On a Linux server with systemd (x86-64 or ARM64), as root:
+Use a Linux server with systemd (x86-64 or ARM64). For a local build, run `make release` in a trusted checkout. Copy `install.sh` and the complete `dist` folder to a private directory on the server. As root, run the following command from that directory.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/johnvilela/arx/master/install.sh | sh
+ARX_RELEASE_URL="file://$PWD/dist" sh ./install.sh
 ```
 
-With another user, put `sudo` before `sh`. The installer adds [Docker Engine](https://docs.docker.com/engine/) from the packages of Docker when the server does not have it (Debian, Ubuntu, Fedora, RHEL, CentOS, Rocky Linux and AlmaLinux). On another distribution, install Docker Engine, the Compose and Buildx plugins, and Git first.
+### Signed releases
+
+For a published release, obtain the maintainer's PEM public key through a trusted channel. Install it as `/etc/arx/release.pub`, owned by root and writable only by root. Install OpenSSL and curl. Run the following as root with the version you want in place of the example.
+
+```sh
+(
+  set -eu
+  version=v0.1.0
+  url="https://github.com/johnvilela/arx/releases/download/$version"
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  for file in install.sh install.sh.sig; do
+    curl -q -fsSL --proto '=https' --tlsv1.2 "$url/$file" -o "$dir/$file"
+  done
+  openssl dgst -sha256 -verify /etc/arx/release.pub -signature "$dir/install.sh.sig" "$dir/install.sh"
+  test "$(sed -n '2p' "$dir/install.sh")" = "# arx $version" || { echo "install.sh is not $version" >&2; exit 1; }
+  ARX_VERSION="$version" sh "$dir/install.sh"
+)
+```
+
+The installer verifies the signed checksum list and checks the binary against it. It rejects a different version from the one requested. Without `ARX_VERSION`, it requests the latest release. Use `ARX_RELEASE_URL` for an HTTPS mirror, or `file:///` and an absolute path for a folder on the server. Only trusted local builds can use an unsigned checksum list.
+
+Before replacing the binary, the installer records the signed version in `/etc/arx/release.version` and rejects older signed versions on subsequent runs. If an update stops after this step, run it again with the same version or a newer one. A server has no record before its first signed install, so always set `ARX_VERSION` there: without it, a mirror can give an older signed release. To go back to an older release on purpose, delete `/etc/arx/release.version` first.
+
+### Server setup
+
+The installer adds [Docker Engine](https://docs.docker.com/engine/) from the packages of Docker when the server does not have it (Debian, Ubuntu, Fedora, RHEL, CentOS, Rocky Linux and AlmaLinux). On another distribution, install Docker Engine, the Compose and Buildx plugins, and Git first.
 
 Arx runs as the service `arx`, with its own user. It can use Docker, which is the same as root access to the server: protect your access to arx like your access to root.
 
@@ -324,7 +350,11 @@ make vps-reset   # delete it: the next 'make vps' starts from zero
 
 Inside, run `curl -fsSL file:///arx/install.sh | sh`. Then open the `https://` address that `make vps` shows. Your browser warns about the certificate, because it is from [Pebble](https://github.com/letsencrypt/pebble), a local copy of Let's Encrypt. While the session is open, the page is also at http://127.0.0.1:8080 on your PC; use `VPS_PORT=8081 make vps` for another port. It shares the kernel of your PC, so test a kernel or a firewall on a real VPS.
 
-Push a tag, for example `v0.1.0`, to publish a release.
+### Release signing
+
+The release workflow runs on version tags such as `v0.1.0`. Before the first release, restrict the GitHub `release` environment to trusted release tags and reviewers. Store the RSA private key in PEM format as the environment secret `ARX_RELEASE_SIGNING_KEY`. Distribute the matching public key independently to server administrators. Turn on immutable releases in the settings of the repository, so that nobody can change the files of a published release.
+
+After the checks pass, the workflow signs `install.sh` and the versioned `checksums.txt` with OpenSSL and SHA-256. It publishes both files, their detached `.sig` signatures and the two Linux binaries. Local `make release` builds contain the binaries and checksums only.
 
 ## Settings
 
