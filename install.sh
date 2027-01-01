@@ -45,6 +45,14 @@ routes=/var/lib/arx-routes
 # that the next run does it. A reboot removes it, and restarts the proxy too.
 proxy_changed=/run/arx-proxy-changed
 
+# The checksums of the keys that sign the packages of Docker, for apt and for
+# dnf, so nobody can change a key on its way. The fingerprints of the keys, to
+# compare with the documentation of Docker:
+#   9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88 (apt)
+#   060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35 (dnf)
+docker_apt_key=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
+docker_dnf_key=e6c650e0700b1bf4868b693b30761b926844befc8a0acb7ac0dd9b1faf1b7423
+
 set_style() {
   terminal="" green="" red="" dim="" bold="" reset=""
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
@@ -256,7 +264,20 @@ set_up_docker() {
   systemctl enable --now docker
 }
 
-# The package manager checks the signature of each package.
+# docker_key CHECKSUM FILE downloads the key that signs the packages of
+# Docker. The file gets the key only when it is the one that arx knows.
+docker_key() {
+  download "$repository/gpg" "$temporary/docker.asc"
+  echo "$1  $temporary/docker.asc" | sha256sum -c - || {
+    echo "the signing key of Docker is not the one that arx knows: nothing was installed"
+    return 1
+  }
+  place 644 "$2" <"$temporary/docker.asc"
+}
+
+# The package manager checks the signature of each package. apt accepts only
+# this key for the packages of Docker. dnf adds it to the keys that the server
+# already trusts, and accepts a package that one of them signs.
 install_docker() {
   if [ -e /snap/bin/docker ]; then
     echo "arx cannot use the Docker of snap: remove it with 'snap remove docker' and run the installer again"
@@ -269,8 +290,7 @@ install_docker() {
   case "$ID" in
     debian | ubuntu)
       install -d -m 755 /etc/apt/keyrings
-      download "$repository/gpg" /etc/apt/keyrings/docker.asc
-      chmod 644 /etc/apt/keyrings/docker.asc
+      docker_key "$docker_apt_key" /etc/apt/keyrings/docker.asc
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] $repository $VERSION_CODENAME stable" \
         >/etc/apt/sources.list.d/docker.list
       apt-get update
@@ -278,7 +298,24 @@ install_docker() {
       DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends $packages
       ;;
     almalinux | centos | fedora | rhel | rocky)
-      download "$repository/docker-ce.repo" /etc/yum.repos.d/docker-ce.repo
+      # dnf downloads a key and accepts it when a list says so: the list of
+      # Docker does, and another file can take the place of the list of arx.
+      for file in /etc/dnf/dnf.conf /etc/yum.repos.d/*.repo /etc/yum/repos.d/*.repo /etc/distro.repos.d/*.repo \
+        /etc/dnf/repos.override.d/*.repo /usr/share/dnf5/repos*.d/*.repo; do
+        if [ "$file" != /etc/yum.repos.d/docker-ce.repo ] && grep -qs -e download.docker.com -e '^\[docker-ce-stable\]' "$file"; then
+          echo "$file has a repository of Docker that arx cannot check: remove it and run the installer again"
+          return 1
+        fi
+      done
+      docker_key "$docker_dnf_key" /etc/pki/rpm-gpg/docker.asc
+      place 644 /etc/yum.repos.d/docker-ce.repo <<EOF
+[docker-ce-stable]
+name=Docker CE Stable - \$basearch
+baseurl=$repository/\$releasever/\$basearch/stable
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/docker.asc
+EOF
       dnf install -y $packages
       ;;
     *)
