@@ -162,6 +162,28 @@ func TestNewPasswordEndsTheSessions(t *testing.T) {
 	}
 }
 
+// The command arx admin is another program: it can set a new password while
+// a login with the old one is in its hash. The new password ends the sessions
+// of the old one, so this login gets none, and its address is not known.
+func TestLoginRefusesAnOldPasswordAfterTheChange(t *testing.T) {
+	a := withAdmin(t)
+	// The change comes after the hash and before the new session: the login
+	// deletes this old session first, and the trigger changes the admin then.
+	if _, err := a.db.Exec(`INSERT INTO sessions (token, expires_at) VALUES (x'00', 1);
+		CREATE TRIGGER change AFTER DELETE ON sessions WHEN old.token = x'00' BEGIN
+			UPDATE admin SET password = 'the hash of a new password';
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := a.Login(t.Context(), ip, email, password); token != "" || !errors.Is(err, ErrWrong) {
+		t.Errorf("Login with the old password = %q, %v, want ErrWrong", token, err)
+	}
+	var sessions, known int
+	if err := a.db.QueryRow("SELECT (SELECT count(*) FROM sessions), (SELECT count(*) FROM login_successes)").Scan(&sessions, &known); err != nil || sessions != 0 || known != 0 {
+		t.Errorf("sessions and known addresses after the change = %d, %d, %v, want 0 and 0", sessions, known, err)
+	}
+}
+
 func TestLoginRefusesWrongInput(t *testing.T) {
 	for _, input := range [][2]string{{email, "Wr0ng-password"}, {"other@example.com", password}, {"", ""}} {
 		a := withAdmin(t)

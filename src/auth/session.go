@@ -87,13 +87,21 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 
 	token := rand.Text()
 	// The numbers are necessary: each statement counts a plain ? from 1.
-	if _, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE ip = ?1;
+	// The command arx admin is another program: it can set a new password
+	// during the hash. That change deletes the sessions and the known
+	// addresses, and the last two statements write nothing after it: they
+	// need the admin whose password was checked.
+	result, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE ip = ?1;
 		DELETE FROM sessions WHERE expires_at <= ?2;
 		DELETE FROM login_successes WHERE at <= ?5;
-		REPLACE INTO login_successes (ip, at) VALUES (?1, ?2);
-		INSERT INTO sessions (token, expires_at) VALUES (?3, ?4)`,
-		ip, now.Unix(), digest(token), now.Add(SessionTime).Unix(), now.Add(-knownTime).Unix()); err != nil {
+		REPLACE INTO login_successes (ip, at) SELECT ?1, ?2 FROM admin WHERE password = ?6;
+		INSERT INTO sessions (token, expires_at) SELECT ?3, ?4 FROM admin WHERE password = ?6`,
+		ip, now.Unix(), digest(token), now.Add(SessionTime).Unix(), now.Add(-knownTime).Unix(), stored)
+	if err != nil {
 		return "", err
+	}
+	if sessions, _ := result.RowsAffected(); sessions == 0 {
+		return "", ErrWrong
 	}
 	return token, nil
 }
