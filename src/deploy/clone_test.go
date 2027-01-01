@@ -108,6 +108,11 @@ func TestPrivateSource(t *testing.T) {
 	if !strings.Contains(got(t, record, "docker"), `"build":"`+dir+`"`) || out.String() != "700 "+me.Username+"\n700 "+me.Username+"\nDockerfile\nlink\n" {
 		t.Errorf("Docker did not build the code:\n%s\noutput: %q", got(t, record, "docker"), out.String())
 	}
+	// Buildx runs Git in the folder that it builds, and Git obeys the settings
+	// that it finds there: a repository can have a Git repository at its top.
+	if !strings.Contains(got(t, record, "docker"), "\nBUILDX_GIT_INFO=false\n") {
+		t.Error("the Docker CLI can run Git in the code of the repository")
+	}
 	for _, secret := range []string{token, header[len("GIT_CONFIG_VALUE_0=Authorization: Basic "):]} {
 		if strings.Contains(args+got(t, record, "docker")+out.String(), secret) {
 			t.Error("the token left the environment of Git")

@@ -249,6 +249,9 @@ func dockerCommand(ctx context.Context, socket, dir string, args ...string) *exe
 	cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", "unix://" + socket}, args...)...)
 	ownGroup(cmd)
 	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/local/bin:/usr/bin:/bin"}
+	// Buildx runs Git in the folder that it builds, to name the commit. The
+	// top of a repository can itself be a Git repository, and Git obeys the
+	// settings there: they can name a program to run on the server.
+	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/local/bin:/usr/bin:/bin", "BUILDX_GIT_INFO=false"}
 	return cmd
 }
