@@ -49,6 +49,10 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 		return "", ErrBusy
 	}
 	defer a.leave()
+	// The login has its hash of this minute: it must get its result, also
+	// when the visitor goes away. Without this, a visitor who closes each
+	// connection uses the hashes and never has a failure.
+	ctx = context.WithoutCancel(ctx)
 
 	// One at a time: only one hash uses its 64 MB of memory. The logins that
 	// waited together read the failures again here, so parallel requests

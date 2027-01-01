@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -48,6 +49,29 @@ func flood(t *testing.T, a *Auth, n int) <-chan error {
 		}()
 	}
 	return results
+}
+
+// start begins a login and returns when the login has a place or an answer.
+// The channel gives the answer. While the test holds the lock of the hash, a
+// login with a place waits there: the channel stays empty.
+func start(ctx context.Context, a *Auth, address, password string) <-chan error {
+	a.places.Lock()
+	before := a.waiting
+	a.places.Unlock()
+	result := make(chan error, 1)
+	go func() {
+		_, err := a.Login(ctx, address, email, password)
+		result <- err
+	}()
+	for {
+		a.places.Lock()
+		waiting := a.waiting
+		a.places.Unlock()
+		if waiting > before || len(result) == 1 {
+			return result
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // atOnce returns the next result. A login that waits fails the test.
@@ -241,6 +265,34 @@ func TestLoginLimitHoldsForParallelRequests(t *testing.T) {
 	}
 	if wrong != 5 || tooMany != strangerWaiting-5 {
 		t.Errorf("%d passwords were checked and %d logins were refused after the wait, want 5 and %d", wrong, tooMany, strangerWaiting-5)
+	}
+}
+
+// The attack of one address: it closes each connection after the login has
+// its place. The hash counts for the minute, so the failure must count for
+// the address. Without this, the address never has 5 failures and uses the
+// hashes of all the others.
+func TestLoginCountsAVisitorWhoWentAway(t *testing.T) {
+	a := withAdmin(t)
+	a.since = time.Now().Add(time.Hour) // The minute does not end in this test.
+	for range 5 {
+		a.login.Lock()
+		ctx, cancel := context.WithCancel(t.Context())
+		result := start(ctx, a, ip, "wrong")
+		cancel() // The visitor goes away while the login waits for the hash.
+		a.login.Unlock()
+		if err := <-result; !errors.Is(err, ErrWrong) {
+			t.Fatalf("the login of a visitor who went away = %v, want ErrWrong", err)
+		}
+	}
+	// After its 5 failures the address gets no place and no hash.
+	for range 2 * maxHashes {
+		if _, err := a.Login(t.Context(), ip, email, password); !errors.Is(err, ErrTooMany) {
+			t.Fatalf("Login after 5 failures = %v, want ErrTooMany", err)
+		}
+	}
+	if _, err := a.Login(t.Context(), "192.0.2.2", email, password); err != nil {
+		t.Errorf("Login from another address = %v, want nil", err)
 	}
 }
 
