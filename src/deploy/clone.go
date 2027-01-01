@@ -55,6 +55,10 @@ func clone(ctx context.Context, source, token, dir string, out io.Writer) error 
 		name := strings.ToLower(e.Name())
 		if (strings.HasPrefix(name, "dockerfile") || name == ".dockerignore") && !e.Type().IsRegular() && !e.IsDir() {
 			err = fmt.Errorf("%q in the repository is not a regular file: arx does not build it", e.Name())
+		} else if name == "dockerfile.rego" && !e.IsDir() {
+			// Buildx runs this file of the folder as a policy of the build, on
+			// the server. It has a switch for that, but Compose does not pass it.
+			err = fmt.Errorf("%q in the repository is a policy that Docker runs on the server: arx does not build it", e.Name())
 		}
 	}
 	// Buildx runs Git in the folder that it builds. Git takes a folder for a

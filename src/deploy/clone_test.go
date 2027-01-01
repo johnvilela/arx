@@ -382,6 +382,27 @@ func TestRefuseASourceThatReadsTheServer(t *testing.T) {
 	}
 }
 
+// Buildx loads the file with the name of the Dockerfile and ".rego" from the
+// folder that it builds, and runs it as a policy of the build: a program of
+// the repository, on the server and as the user of arx. Buildx has a switch
+// for it, but Compose does not pass it.
+func TestRefuseASourceWithAPolicy(t *testing.T) {
+	for _, name := range []string{"Dockerfile.rego", "dockerfile.rego"} {
+		record := fakeTools(t, `echo FROM scratch > "$dest/Dockerfile"; echo "package docker" > "$dest/`+name+`"`, "")
+		s := private(t)
+		err := Up(t.Context(), "/run/docker.sock", s, nil)
+		if err == nil || !strings.Contains(err.Error(), `"`+name+`" in the repository is a policy`) || got(t, record, "docker") != "" {
+			t.Errorf("%s: %v, Docker ran: %t, want a refusal", name, err, got(t, record, "docker") != "")
+		}
+		wantNoCode(t, s)
+	}
+	// Buildx loads no policy with another name, and none from another folder.
+	record := fakeTools(t, `echo FROM scratch > "$dest/Dockerfile"; echo "package docker" > "$dest/policy.rego"; mkdir "$dest/sub"; echo "package docker" > "$dest/sub/Dockerfile.rego"`, "")
+	if err := Up(t.Context(), "/run/docker.sock", private(t), nil); err != nil || got(t, record, "docker") == "" {
+		t.Errorf("a policy with another name: %v", err)
+	}
+}
+
 // Buildx runs Git in the folder that it builds. Git takes a folder for a
 // repository when it has HEAD, a file or a link, and then obeys the settings
 // in the folder: they can name a program that Git runs on the server.

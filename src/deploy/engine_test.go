@@ -500,6 +500,17 @@ func main(){
 	if out, err := private(locked.URL+"/app.git", "attack", token); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
 		t.Errorf("link to a file of the server: %v:\n%s", err, out)
 	}
+	// A policy of the repository, which refuses every build: Buildx runs it
+	// on the server, so arx gives it no such repository.
+	run("checkout", "-qb", "policy", "private")
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile.rego"), []byte("package docker\n\ndefault allow := false\n\ndecision := {\"allow\": allow}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "Dockerfile.rego")
+	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "policy")
+	if out, err := private(locked.URL+"/app.git", "policy", token); err == nil || !strings.Contains(err.Error(), "is a policy") {
+		t.Errorf("a policy of the repository: %v:\n%s", err, out)
+	}
 	if left, err := os.ReadDir(temporary); err != nil || len(left) != 0 {
 		t.Errorf("the code stays on the server: %v, %v", left, err)
 	}

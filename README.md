@@ -231,6 +231,7 @@ A repository has these limits:
 
 - Arx does not get its submodules.
 - At the top of the repository, `Dockerfile`, `.dockerignore` and each name that starts with `Dockerfile` must not be a link: the Docker CLI can follow a link to a file of the server. A folder with such a name is no problem.
+- The top of the repository must have no file `Dockerfile.rego`: Docker would run it on the server, as a policy of the build.
 - The top of the repository must have no file or link with the name `HEAD`: Git would take the code for a repository of its own, and obey the settings in it. A folder with this name is no problem.
 - Arx follows no redirect. After a new name of the repository, enter the new address in the service.
 
