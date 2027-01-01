@@ -441,6 +441,10 @@ func TestApp(t *testing.T) {
 	const volume = "ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/release/password arx volume "
 	const backup = volume + "backup 1 data /release/data.age"
 	s.ok(t, "systemctl stop arx && umask 077 && head -c 32 /dev/urandom | base64 > /release/password")
+	// arx removes its routes when it stops, and the proxy can obey up to 2
+	// seconds later. When that comes after arx starts again, the proxy knows
+	// arx for a moment and then not: the deployment below gets its 404.
+	s.want(t, "for i in $(seq 60); do "+byDomain+"/healthz 2>/dev/null | grep -x '404 page not found' && break; sleep 0.5; done", "404 page not found")
 	s.fails(t, backup, "stop the service")
 	s.ok(t, `set -e
 	app=$(docker ps -q --filter label=com.docker.compose.project)
