@@ -89,8 +89,16 @@ func TestConfigBackup(t *testing.T) {
 	if err := os.Remove(dest + "-wal"); err != nil {
 		t.Fatal(err)
 	}
+	// The copy from before an update is no database and no journal: restore
+	// leaves it, and the next update replaces it.
+	if err := os.WriteFile(dest+".before-update", []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := restore(); err != nil {
 		t.Fatal(err)
+	}
+	if copy, err := os.ReadFile(dest + ".before-update"); err != nil || string(copy) != "old" {
+		t.Fatalf("restore changed the copy from before an update: %q, %v", copy, err)
 	}
 	for _, name := range []string{file, dest, dest + ".key"} {
 		if info, err := os.Stat(name); err != nil || info.Mode().Perm() != 0600 {

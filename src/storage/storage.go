@@ -155,37 +155,76 @@ var migrations = []string{
 	"ALTER TABLE services ADD COLUMN health_path TEXT NOT NULL DEFAULT ''",
 }
 
-func migrate(db *sql.DB) error {
+// lastCopy ends the name of the copy of the database from before its last
+// update. The README tells the admin this name.
+const lastCopy = ".before-update"
+
+// snapshot writes a copy of the database at path next to it, in the place of
+// the copy of the update before. Another connection writes it, because
+// VACUUM does not run in a transaction: it reads the database from before
+// the transaction of migrate, which has the version that the older arx
+// knows. The copy has the sealed secrets of the database: only the owner can
+// read it, and it gets its name when it is complete.
+func snapshot(ctx context.Context, db *sql.DB, path string) error {
+	part := path + lastCopy + ".new"
+	// A crash can leave a part. SQLite fills an empty file and keeps its
+	// permissions.
+	os.Remove(part)
+	file, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(part)
+	defer file.Close()
+	if _, err = db.ExecContext(ctx, "VACUUM INTO ?", uri(part)); err == nil {
+		err = file.Sync()
+	}
+	if err == nil {
+		err = os.Rename(part, path+lastCopy)
+	}
+	return err
+}
+
+func migrate(db *sql.DB, path string) error {
 	ctx := context.Background()
 	// One connection keeps the write lock from the read of the version to the
-	// end of the migration: another arx that opens the same database waits,
-	// then reads the new version.
+	// end of the last migration: another arx that opens the same database
+	// waits, then reads the new version and makes no copy of it.
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	for version := 0; version < len(migrations); {
-		_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
-		if err == nil {
-			err = conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
-		}
-		if err == nil && version > len(migrations) {
-			err = fmt.Errorf("the database is from a newer arx: it has schema version %d, and this arx knows %d", version, len(migrations))
-		}
-		if err == nil && version < len(migrations) {
-			_, err = conn.ExecContext(ctx, migrations[version]+";PRAGMA user_version = "+strconv.Itoa(version+1))
-		}
-		if err == nil {
-			_, err = conn.ExecContext(ctx, "COMMIT")
-		}
-		if err != nil {
-			// Open closes the database: that ends the transaction, and a
-			// failure in the middle keeps the old version.
-			return err
+	var version int
+	var used bool
+	_, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+	if err == nil {
+		err = conn.QueryRowContext(ctx, "SELECT user_version, EXISTS (SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&version, &used)
+	}
+	if err == nil && version > len(migrations) {
+		err = fmt.Errorf("the database is from a newer arx: it has schema version %d, and this arx knows %d", version, len(migrations))
+	}
+	// A new database has nothing to lose.
+	if err == nil && used && version < len(migrations) {
+		if err = snapshot(ctx, db, path); err != nil {
+			err = fmt.Errorf("copy the database before the update: %w", err)
 		}
 	}
-	return nil
+	for ; err == nil && version < len(migrations); version++ {
+		_, err = conn.ExecContext(ctx, migrations[version]+";PRAGMA user_version = "+strconv.Itoa(version+1))
+	}
+	if err == nil {
+		_, err = conn.ExecContext(ctx, "COMMIT")
+	}
+	// After an error, Open closes the database: that ends the transaction,
+	// and the database keeps the version that the older arx knows.
+	return err
+}
+
+// uri is the name of the file at path for SQLite, where the characters
+// ? # % have a meaning.
+func uri(path string) string {
+	return "file:" + (&url.URL{Path: path}).EscapedPath()
 }
 
 // Open opens the database at path and creates it when it does not exist.
@@ -199,15 +238,13 @@ func Open(path string) (*sql.DB, error) {
 
 	// secure_delete writes zeros over deleted data: a deleted secret does not
 	// stay in a free part of the file.
-	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", uri(path)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
 	if err == nil {
 		// Before the first write: SQLite copies the permissions then.
 		err = errors.Join(file.Chmod(0o600), file.Close())
 	}
 	if err == nil {
-		if err = migrate(db); err != nil {
+		if err = migrate(db, path); err != nil {
 			db.Close()
 		}
 	}

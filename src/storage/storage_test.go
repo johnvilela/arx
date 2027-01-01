@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -393,8 +394,9 @@ func TestOpenWaitsForAnotherMigration(t *testing.T) {
 	}
 	db.Close()
 	defer func(old []string) { migrations = old }(migrations)
-	// A second run of this one fails: the column is already there.
-	migrations = append(migrations[:len(migrations):len(migrations)], "ALTER TABLE settings ADD COLUMN extra TEXT")
+	older := len(migrations)
+	// A second run of one of these fails: the column is already there.
+	migrations = append(migrations[:older:older], "ALTER TABLE settings ADD COLUMN extra TEXT", "ALTER TABLE settings ADD COLUMN more TEXT")
 	errs := make(chan error, 8)
 	var start sync.WaitGroup
 	start.Add(1)
@@ -413,6 +415,11 @@ func TestOpenWaitsForAnotherMigration(t *testing.T) {
 		if err := <-errs; err != nil {
 			t.Error(err)
 		}
+	}
+	// The copy is from before the first migration: the one that waited never
+	// puts a later database in its place, which the older arx refuses.
+	if version, _ := state(t, path+lastCopy); version != older {
+		t.Errorf("the copy has version %d, want %d", version, older)
 	}
 }
 
@@ -438,6 +445,192 @@ func TestOpenRefusesTheDatabaseOfANewerArx(t *testing.T) {
 	}
 	if now, _ := files(t, path); !bytes.Equal(now, newer) {
 		t.Error("the older arx changed the database")
+	}
+}
+
+// updated makes a database with data, then gives arx one more migration: the
+// next Open is the first start after an update.
+func updated(t *testing.T) (path string) {
+	t.Helper()
+	older := migrations
+	t.Cleanup(func() { migrations = older })
+	path = filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("INSERT INTO settings (name, value) VALUES ('a', 'b')"); err != nil {
+		t.Fatal(err)
+	}
+	migrations = append(older[:len(older):len(older)], "ALTER TABLE settings ADD COLUMN extra TEXT")
+	return path
+}
+
+// state reads the schema number and the names of the settings of the database
+// file at path. It runs no migration.
+func state(t *testing.T, path string) (version int, settings string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", uri(path)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow("SELECT user_version, (SELECT ifnull(group_concat(name), '') FROM settings) FROM pragma_user_version").Scan(&version, &settings); err != nil {
+		t.Fatal(err)
+	}
+	return version, settings
+}
+
+// The installer replaces arx, and the new arx changes the only database. The
+// older arx refuses the result: a failed update needs the database from before.
+func TestOpenCopiesTheDatabaseBeforeAnUpdate(t *testing.T) {
+	path := updated(t)
+	older := len(migrations) - 1
+	// A crash in the middle of an earlier copy left a part of it.
+	if err := os.WriteFile(path+lastCopy+".new", []byte("a part of a copy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version, settings := state(t, path+lastCopy); version != older || settings != "a" {
+		t.Errorf("the copy has version %d and the settings %q, want %d and a", version, settings, older)
+	}
+	// The copy has the same sealed secrets as the database.
+	if info, err := os.Stat(path + lastCopy); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the copy: %v, %v, want permissions 600", info, err)
+	}
+
+	// The next update keeps only its own copy.
+	if _, err := db.Exec("INSERT INTO settings (name, value) VALUES ('c', 'd')"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	migrations = append(migrations, "ALTER TABLE settings ADD COLUMN more TEXT")
+	if db, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if version, settings := state(t, path+lastCopy); version != older+1 || settings != "a,c" {
+		t.Errorf("the second copy has version %d and the settings %q, want %d and a,c", version, settings, older+1)
+	}
+	if version, _ := state(t, path); version != older+2 {
+		t.Errorf("the database has version %d, want %d", version, older+2)
+	}
+	if copies, err := filepath.Glob(path + lastCopy + "*"); err != nil || len(copies) != 1 {
+		t.Errorf("the copies are %q, %v, want one", copies, err)
+	}
+}
+
+// An update is one change. After a failure in a later migration, the database
+// has no part of the update: the older arx opens it, and needs no copy.
+func TestOpenKeepsTheOldVersionWhenALaterMigrationFails(t *testing.T) {
+	path := updated(t)
+	older := len(migrations) - 1
+	migrations = append(migrations, "this is not SQL")
+	if _, err := Open(path); err == nil {
+		t.Fatal("want an error")
+	}
+	if version, _ := state(t, path); version != older {
+		t.Errorf("the database has version %d, want %d", version, older)
+	}
+}
+
+// A new database has nothing to lose.
+func TestOpenMakesNoCopyOfANewDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 {
+		t.Errorf("the folder has %v, %v, want only the database", files, err)
+	}
+}
+
+// Without the copy there is no update: arx stops, and the database keeps the
+// schema that the older arx knows.
+func TestOpenMigratesNothingWithoutACopy(t *testing.T) {
+	for name, damage := range map[string]func(t *testing.T, path string){
+		"a folder has the name of the copy": func(t *testing.T, path string) {
+			if err := errors.Join(os.Remove(path+lastCopy), os.MkdirAll(path+lastCopy+"/full", 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a folder has the name of the unfinished copy": func(t *testing.T, path string) {
+			if err := os.MkdirAll(path+lastCopy+".new/full", 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"arx cannot write in the folder": func(t *testing.T, path string) {
+			if os.Getuid() == 0 {
+				t.Skip("root can write in every folder")
+			}
+			// An open database keeps the files that SQLite needs in the folder.
+			db, err := sql.Open("sqlite", uri(path))
+			if err == nil {
+				t.Cleanup(func() { db.Close() })
+				err = db.QueryRow("SELECT count(*) FROM settings").Scan(new(int))
+			}
+			if err == nil {
+				t.Cleanup(func() { os.Chmod(filepath.Dir(path), 0o700) })
+				err = os.Chmod(filepath.Dir(path), 0o500)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
+		// SQLite reads every table for the copy. The migration reads only the
+		// table of the settings, and so it would work.
+		"the database is damaged": func(t *testing.T, path string) {
+			var root, size int64
+			db, err := sql.Open("sqlite", uri(path)+"?mode=ro")
+			if err == nil {
+				err = db.QueryRow("SELECT rootpage, (SELECT * FROM pragma_page_size) FROM sqlite_schema WHERE name = 'secrets'").Scan(&root, &size)
+				db.Close()
+			}
+			if err == nil {
+				var file *os.File
+				if file, err = os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+					_, err = file.WriteAt(bytes.Repeat([]byte{0xff}, int(size)), (root-1)*size)
+					file.Close()
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := updated(t)
+			older, _ := state(t, path)
+			if err := os.WriteFile(path+lastCopy, []byte("the copy of the update before"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			damage(t, path)
+			last, _ := os.ReadFile(path + lastCopy)
+			db, err := Open(path)
+			if err == nil {
+				db.Close()
+				t.Fatal("arx changed the database with no copy of it")
+			}
+			// The admin must know which step of the start failed.
+			if !strings.Contains(err.Error(), "copy the database before the update: ") {
+				t.Errorf("the error is %q, want the name of the step", err)
+			}
+			if version, _ := state(t, path); version != older {
+				t.Errorf("after %v the database has version %d, want %d", err, version, older)
+			}
+			if now, _ := os.ReadFile(path + lastCopy); !bytes.Equal(now, last) {
+				t.Errorf("after %v the copy of the update before changed", err)
+			}
+			if info, err := os.Lstat(path + lastCopy + ".new"); err == nil && !info.IsDir() {
+				t.Error("a part of a copy stays")
+			}
+		})
 	}
 }
 

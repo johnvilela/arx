@@ -44,7 +44,14 @@ Arx runs as the service `arx`, with its own user. It can use Docker, which is th
 
 Run the install command again to update. It keeps your data in `/var/lib/arx` and the settings that you change with `systemctl edit arx` and `systemctl edit arx-proxy`.
 
-An older arx does not start with the database of a newer one: it tells that the database is from a newer arx.
+Before an update changes the schema of the database, arx saves a copy of the database next to it, which only arx can read (default on the VPS is `/var/lib/arx/arx.db.before-update`). The next such update replaces the copy. Until then the copy keeps, next to the key file that opens them, the encrypted secrets that you delete later: a webhook secret, the variables of a service, the key of a GitHub App. A stop of arx during the copy can leave a part of it, with `.new` at the end of the name. When the update works, you can delete the two files.
+
+An older arx does not start with the database of a newer one: it tells that the database is from a newer arx. Only in this case, after a failed update, go back to the copy:
+
+1. Run `sudo systemctl stop arx`.
+2. In `/var/lib/arx`, delete `arx.db-wal` and `arx.db-shm` if they exist, and move `arx.db.before-update` to `arx.db`. You lose the changes from after the update.
+3. Set the password again with [the command of the admin](#admin). The copy has the password from before the update, and the sessions that ended after it are valid again until they expire: the command ends them.
+4. Run `sudo systemctl start arx`.
 
 ### Open the dashboard
 
@@ -190,7 +197,7 @@ Arx takes an App only from a connection that you started in the same session of 
 
 The part **GitHub** shows the App, its owner and the address where GitHub sends each push. It is the public IP address of the server, or the domain when the server has no public IP address. When this address changes, or when GitHub did not confirm it, the page says so: choose **Send the address to GitHub**.
 
-**Disconnect** deletes the key and the webhook secret from arx, and their encrypted bytes from the files of the database. A backup from before the disconnect still has them, encrypted: only the key file opens them. Deployments from private repositories and on push with the App stop. The App stays on GitHub and its key still works there: arx shows the link to delete it.
+**Disconnect** deletes the key and the webhook secret from arx, and their encrypted bytes from the files of the database. A backup from before the disconnect still has them, encrypted, and so does [the copy that an update saved](#install) before the disconnect, until you delete it: only the key file opens them. Deployments from private repositories and on push with the App stop. The App stays on GitHub and its key still works there: arx shows the link to delete it.
 
 ## Private repositories
 

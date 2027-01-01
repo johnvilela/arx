@@ -10,3 +10,4 @@
 *.db.key
 *.db.logs/
 *.db.lock
+*.db.before-update*
