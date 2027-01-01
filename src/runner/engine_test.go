@@ -18,6 +18,7 @@ import (
 
 	"arx/src/catalog"
 	"arx/src/deploy"
+	dashboard "arx/src/proxy" // The test has a proxy of its own, for Docker.
 )
 
 // Real jobs on the Docker of this computer, with a local scratch image: the
@@ -232,5 +233,60 @@ func main(){if os.Getenv("CRASH")=="yes"{os.Exit(3)};done:=make(chan os.Signal,1
 	output, job = follow(t, r, deployJob())
 	if job.State != "Failed" || state(t, r, web) != "Failed" || !strings.Contains(output, "restart") {
 		t.Errorf("a crash loop must fail the deployment: %s\n%s", job.State, output)
+	}
+
+	// Another program of the server takes the port of the app while the
+	// container does not run. Docker cannot start the app: the proxy would
+	// send the visitors of the domain to that program, so the route goes.
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := free.Addr().String()
+	free.Close()
+	_, port, _ := net.SplitHostPort(address)
+	routes := t.TempDir()
+	if r.Proxy, err = dashboard.New(ctx, r.db, routes, "", "http://127.0.0.1:8080"); err != nil {
+		t.Fatal(err)
+	}
+	public := func(image string) {
+		t.Helper()
+		if _, err := catalog.SaveService(ctx, r.db, catalog.Service{ID: web, ProjectID: 1, Name: "Web", Kind: "image", Source: image, Env: "-", Ports: port + ":80", Domain: "site.example.com"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	public(tag)
+	routed := func() bool {
+		t.Helper()
+		file, _ := os.ReadFile(filepath.Join(routes, "services.yml"))
+		return strings.Contains(string(file), `"http://`+address+`"`)
+	}
+	pull <- struct{}{}
+	if output, job = follow(t, r, deployJob()); job.State != "Done" || !routed() || !marked(t, r, web) {
+		t.Fatalf("job = %+v, the proxy has the route: %v, want a deployed service with its route:\n%s", job, routed(), output)
+	}
+	docker("stop", containers()[0])
+	thief, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer thief.Close()
+	pull <- struct{}{}
+	output, job = follow(t, r, deployJob())
+	if job.State != "Failed" || !strings.Contains(output, "address already in use") || !strings.Contains(output, lost) {
+		t.Errorf("job = %+v, want a failed job that tells about the port and the domain:\n%s", job, output)
+	}
+	if routed() || marked(t, r, web) {
+		t.Errorf("the proxy has the route: %v, the database has it: %v, want no route to the port of another program", routed(), marked(t, r, web))
+	}
+	// A failure with the container from before keeps the site.
+	thief.Close()
+	pull <- struct{}{}
+	if output, job = follow(t, r, deployJob()); job.State != "Done" || !routed() {
+		t.Fatalf("job = %+v, the proxy has the route: %v, want the route again:\n%s", job, routed(), output)
+	}
+	public(strings.Replace(tag, ":job", "-missing:job", 1))
+	if output, job = follow(t, r, deployJob()); job.State != "Failed" || !marked(t, r, web) || strings.Contains(output, lost) {
+		t.Errorf("job = %+v, the database has the route: %v, want a failed job that keeps the site:\n%s", job, marked(t, r, web), output)
 	}
 }

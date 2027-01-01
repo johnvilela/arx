@@ -86,6 +86,17 @@ func (p project) check(ctx context.Context, socket string, id int64) error {
 	}
 }
 
+// Running tells if Docker runs the main container of a service. Only then
+// Docker has the port of the service: without the container, another program
+// of the server can take the port. The fakes of Docker in the tests say more
+// than the state.
+func Running(ctx context.Context, socket string, id int64) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	data, _ := dockerCommand(ctx, socket, "/", "container", "inspect", "--format", "{{.State.Status}}", fmt.Sprintf("arx-s%d-s%d-1", id, id)).Output()
+	return strings.HasPrefix(string(data), "running")
+}
+
 func probe(ctx context.Context, address string) error {
 	ctx, cancel := context.WithTimeout(ctx, probeLimit)
 	defer cancel()

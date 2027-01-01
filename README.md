@@ -198,7 +198,8 @@ A service with a **Port** can have a **Public HTTPS domain**, such as `app.examp
 The page of the service shows if the domain is public. The rules:
 
 - The domain becomes public after a deployment, a start or a restart that ends well, when the settings are the deployed ones.
-- It stays public during a later deployment, and after a deployment that fails: the visitors get the containers that Docker has.
+- It stays public during a later deployment, and after a job that fails while the app still runs: the visitors get the containers that Docker has.
+- A deployment, a start or a restart that fails and leaves the app without a running container takes the domain away. The port of the app is free then, and another program on the server could take it and answer the visitors. The output of the job says so. When Docker says that the address is already in use, another program has the port: find it with `sudo ss -ltnp`. The next deployment that ends well gives the domain back.
 - **Stop** and the deletion of the service take the domain away first. So does a save that changes the domain or the port: the domain is then off until the next deployment. When Docker then fails, the domain stays off too: after a stop that failed, deploy the service again, and after a deletion that failed, delete it again.
 - One domain is for one service. A domain that a service had cannot become the domain of the dashboard later, and a domain that the dashboard had cannot go to a service: a browser keeps data of the old use, such as the session of the admin. Use another name.
 - When the dashboard leaves a domain, arx ends the other sessions.

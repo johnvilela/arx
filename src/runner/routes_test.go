@@ -316,3 +316,75 @@ func TestStopAndRemoveTakeTheMarkWithoutTheProxy(t *testing.T) {
 		t.Errorf("the proxy has a route of a service in deletion: %v", err)
 	}
 }
+
+// taken is a fake Docker after another program took the port of the app:
+// the container cannot start, and the one from before is gone.
+func taken(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(`#!/bin/sh
+if [ "$3" = network ]; then exit 0; fi
+if [ "$3" = container ]; then echo created; exit 0; fi
+echo "failed to bind host port 127.0.0.1:8200/tcp: address already in use"; exit 1
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+}
+
+// A deployment makes the container again, and a restart stops it first: for
+// a moment no program has the port of the app. Another program of the
+// server can take it then. Docker fails, and the proxy would send the
+// visitors of the domain to that program, with the certificate of the site.
+// So a job that fails takes the route away when the app does not run.
+func TestAFailedJobTakesTheRouteWhenTheAppDoesNotRun(t *testing.T) {
+	r, web, file := routed(t)
+	run(t, r)
+	for _, action := range []string{"deploy", "restart", "start"} {
+		docker(t, "exit 0")
+		if out, job := act(t, r, web, "deploy"); job.State != "Done" {
+			t.Fatal(out)
+		}
+		wantRoute(t, r, web, file, "a deployment", true)
+		taken(t)
+		out, job := act(t, r, web, action)
+		if job.State != "Failed" || !strings.Contains(out, "address already in use") || !strings.Contains(out, "arx took its domain away") {
+			t.Errorf("%s: job = %+v, want a failed job that tells why the domain is off:\n%s", action, job, out)
+		}
+		wantRoute(t, r, web, file, "a "+action+" that failed without the app", false)
+	}
+	// The first deployment has no route to lose: the output tells only what
+	// Docker said.
+	if _, err := r.db.Exec("UPDATE services SET state='Draft'"); err != nil {
+		t.Fatal(err)
+	}
+	if out, job := act(t, r, web, "deploy"); job.State != "Failed" || strings.Contains(out, "domain") {
+		t.Errorf("job = %+v, want a failed job with no word about the domain:\n%s", job, out)
+	}
+}
+
+// When the route cannot go, the admin must know it: the output has the
+// reason, and the database still tells that the domain is public.
+func TestAFailedJobTellsThatTheRouteStays(t *testing.T) {
+	r, web, file := routed(t)
+	docker(t, "exit 0")
+	run(t, r)
+	if out, job := act(t, r, web, "deploy"); job.State != "Done" {
+		t.Fatal(out)
+	}
+	// A second route and a folder in the place of the temporary file: see
+	// TestAWithdrawalThatFailsKeepsTheContainers.
+	if _, err := r.db.Exec(`INSERT INTO services(project_id,name,kind,source,volumes,ports,domain,state,published)
+		VALUES(1,'Other','image','nginx','','8300:80','other.example.com','Deployed',1)`); err != nil {
+		t.Fatal(err)
+	}
+	block := file + ".tmp"
+	if err := os.Mkdir(block, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	taken(t)
+	if out, job := act(t, r, web, "deploy"); job.State != "Failed" || !strings.Contains(out, block) || strings.Contains(out, "arx took its domain away") {
+		t.Errorf("job = %+v, want a failed job with the error of the file:\n%s", job, out)
+	}
+	wantRoute(t, r, web, file, "a route that could not go", true)
+}

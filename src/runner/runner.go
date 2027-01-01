@@ -262,9 +262,14 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 	if err == nil {
 		err = actions[job.Action](ctx, r, job.ServiceID, &output{r: r, file: file, left: limit})
 		// Only the end of a job that worked gives the route, and only to
-		// the deployed settings. A failure leaves the route as it was.
-		if err == nil && job.Action != "stop" {
-			err = r.Proxy.Publish(ctx, job.ServiceID, true)
+		// the deployed settings. A failure leaves the route as it was, but
+		// only while the app runs.
+		if job.Action != "stop" {
+			if err == nil {
+				err = r.Proxy.Publish(ctx, job.ServiceID, true)
+			} else {
+				err = errors.Join(err, r.guard(ctx, job.ServiceID))
+			}
 		}
 	}
 	if err != nil {
@@ -274,6 +279,30 @@ func (r *Runner) work(ctx context.Context, job Job) error {
 		}
 	}
 	return err
+}
+
+// lost is the line of a job that failed and left the domain without an app.
+const lost = "The app does not run, so arx took its domain away: another program of the server can take the port of the app, and the proxy would send it the visitors of the domain. When Docker says that the address or the port is already in use, another program has the port now: find it with 'sudo ss -ltnp'. The next deployment that ends well gives the domain back."
+
+// guard takes the route of a service away after a job that failed, when
+// Docker does not run the main container. A deployment makes the container
+// again and a restart stops it first: the port is free for a moment, and
+// another program of the server can take it. Docker then fails, and the
+// proxy would send the visitors of the domain to that program. While the
+// container from before runs, Docker has the port and the route stays: a
+// failure must not take the site away.
+func (r *Runner) guard(ctx context.Context, serviceID int64) error {
+	// A cancel or the end of arx must not stop it.
+	ctx = context.WithoutCancel(ctx)
+	var docker int64
+	var public bool
+	if err := r.db.QueryRowContext(ctx, "SELECT run_id,published FROM services WHERE id=?", serviceID).Scan(&docker, &public); err != nil || !public || deploy.Running(ctx, r.socket, docker) {
+		return err
+	}
+	if err := r.withdraw(ctx, serviceID); err != nil {
+		return err
+	}
+	return errors.New(lost)
 }
 
 // withdraw takes the route of the domain of a service away, before Docker

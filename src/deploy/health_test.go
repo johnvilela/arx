@@ -129,3 +129,14 @@ func TestCancelEndsTheWaitForNewContainers(t *testing.T) {
 		t.Fatalf("%v, want the cancel", err)
 	}
 }
+
+// Docker has the port of a service only while the main container runs. With
+// no answer of Docker nobody knows it: the answer is no.
+func TestRunning(t *testing.T) {
+	for status, want := range map[string]bool{"echo running": true, "echo created": false, "echo restarting": false, "echo exited": false, "exit 1": false} {
+		dockerScript(t, `[ "$*" = "--host unix:///run/docker.sock container inspect --format {{.State.Status}} arx-s7-s7-1" ] && `+status)
+		if got := Running(t.Context(), "/run/docker.sock", 7); got != want {
+			t.Errorf("%s: the main container runs: %v, want %v", status, got, want)
+		}
+	}
+}
