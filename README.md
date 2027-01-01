@@ -297,7 +297,9 @@ Run these commands on the VPS. Arx encrypts both kinds of backup with [age](http
 sudo runuser -u arx -- sh -c 'umask 077; set -C; openssl rand -base64 32 > /var/lib/arx/backup.pass'
 ```
 
-Keep a separate, secure copy of the password off the server. On a replacement server, restore that same file with owner `arx` and mode `0600`. Without it you cannot recover the data. Use a regular file with a single random password of at least 16 bytes, up to 1024 bytes including the line ending.
+Keep a separate, secure copy of the password off the server. On a replacement server, restore that same file with owner `arx` and mode `0600`. Without it you cannot recover the data. Use a regular file with a single random password of at least 24 bytes, up to 1024 bytes including the line ending.
+
+An older version accepted a password from 16 bytes. Such a password still opens the old archives, but arx refuses a new backup with it: the daily backup fails until you set a new password, and `sudo journalctl -u arx-backup.service` shows why. Give the old file another name, keep it for the old archives and run the command above again. To verify or restore an old archive, give the old file in `ARX_BACKUP_PASSWORD_FILE`.
 
 Use a new filename for every backup. Copy completed archives off the VPS and test recovery on an isolated server. Keep archives and the password away from the apps. Anyone with both can read all the saved secrets.
 
