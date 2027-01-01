@@ -45,6 +45,13 @@ var (
 	ErrBusy    = errors.New("too many logins at the same time")
 )
 
+// unchanged is true in SQL while the admin and the second factor are the ones
+// that state read: the same hash of the password, ?1, and the same sealed
+// secret, ?3, or none. Each seal is new, so a secret that comes back is a
+// change too.
+const unchanged = `EXISTS (SELECT 1 FROM admin WHERE password = ?1)
+	AND (SELECT value FROM secrets WHERE name = ?2) IS ?3`
+
 // Login returns the token of a new session. After 5 failures in 15 minutes
 // it refuses the address ip, also with the correct password. It waits for 7
 // hashes at the most: without a place it returns ErrBusy at once. The code
@@ -83,7 +90,8 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 	}
 
 	// Before the password: an error of the key file does not tell if the
-	// password is right.
+	// password is right. The state has the sealed secret from before this
+	// one: a new secret between the two is a change, see unchanged.
 	secret, err := catalog.Secret(ctx, a.db, factorName)
 	if err != nil {
 		return "", err
@@ -93,6 +101,15 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 	codesSince := now.Add(-wrongCodeTime).Unix()
 	// Always check the password: the time must not tell if the email is right.
 	correct := matches(s.password, password) && strings.EqualFold(email, s.email)
+	// The command arx admin is another program: during the hash it can set a
+	// new password, or turn the second factor on or off. The login checked
+	// another admin then: it uses no code and opens no session, also when
+	// the password is enough after the change. This is no good login and no
+	// failure of the address, and the line says what it is.
+	overtaken := func() (string, error) {
+		a.Note("login from %s: refused, the admin or its second factor changed while arx checked the password", ip)
+		return "", ErrWrong
+	}
 	// The second factor. Nobody must learn which one was wrong, the password
 	// or the code: the answer is the same, and a wrong password does the same
 	// work in the database as a wrong code.
@@ -111,13 +128,19 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 		// A code works one time: of the logins with one code, also when they
 		// come together, only the first one finds an older step. The code
 		// counts as used also when the login is closed: a person who guessed
-		// it then cannot keep it for later.
-		err := a.db.QueryRowContext(ctx, `UPDATE second_factor SET step = ?1 WHERE step < ?1
-			RETURNING wrong >= ?2 AND since > ?3`, step, maxWrongCodes, codesSince).Scan(&closed)
+		// it then cannot keep it for later. The step is used before the
+		// session is there, and not together with it: when arx cannot write
+		// the session, the code is used and the admin waits for the next
+		// one. No session is ever there without its used step.
+		var used bool
+		err := a.db.QueryRowContext(ctx, `UPDATE second_factor SET step = iif(`+unchanged+`, ?4, step) WHERE step < ?4
+			RETURNING step = ?4, wrong >= ?5 AND since > ?6`, s.password, factorName, s.sealed, step, maxWrongCodes, codesSince).Scan(&used, &closed)
 		if errors.Is(err, sql.ErrNoRows) {
 			correct = false
 		} else if err != nil {
 			return "", err
+		} else if !used {
+			return overtaken()
 		}
 	}
 	if !correct {
@@ -145,24 +168,20 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 
 	token := rand.Text()
 	// The numbers are necessary: each statement counts a plain ? from 1.
-	// The command arx admin is another program: it can set a new password
-	// during the hash. That change deletes the sessions and the known
-	// addresses, and the last two statements write nothing after it: they
-	// need the admin whose password was checked.
-	result, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE ip = ?1;
-		DELETE FROM sessions WHERE expires_at <= ?2;
-		DELETE FROM login_successes WHERE at <= ?5;
-		REPLACE INTO login_successes (ip, at) SELECT ?1, ?2 FROM admin WHERE password = ?6;
-		INSERT INTO sessions (token, expires_at) SELECT ?3, ?4 FROM admin WHERE password = ?6`,
-		ip, now.Unix(), digest(token), now.Add(SessionTime).Unix(), now.Add(-knownTime).Unix(), s.password)
+	// A new password and a new secret delete the sessions and the known
+	// addresses, and the last two statements write nothing after a change:
+	// they need the admin and the second factor that this login checked.
+	result, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE ip = ?4;
+		DELETE FROM sessions WHERE expires_at <= ?5;
+		DELETE FROM login_successes WHERE at <= ?8;
+		REPLACE INTO login_successes (ip, at) SELECT ?4, ?5 WHERE `+unchanged+`;
+		INSERT INTO sessions (token, expires_at) SELECT ?6, ?7 WHERE `+unchanged,
+		s.password, factorName, s.sealed, ip, now.Unix(), digest(token), now.Add(SessionTime).Unix(), now.Add(-knownTime).Unix())
 	if err != nil {
 		return "", err
 	}
 	if sessions, _ := result.RowsAffected(); sessions == 0 {
-		// The password was correct for the old admin: this is no good login,
-		// and no failure of the address. The line says what it is.
-		a.Note("login from %s: refused, the admin changed while arx checked the password", ip)
-		return "", ErrWrong
+		return overtaken()
 	}
 	// The command `arx admin` is another program, and systemd does not keep
 	// what it writes. It forgets the addresses and ends the sessions: the
@@ -184,6 +203,7 @@ type state struct {
 	first    bool // arx knows no good login: see the line of Login.
 	// The admin, with the hash of its password.
 	email, password string
+	sealed          []byte // The secret of the second factor as it is in the database. nil: it is off.
 }
 
 // state reads what a login needs. After 5 failures in 15 minutes the error
@@ -195,8 +215,9 @@ func (a *Auth) state(ctx context.Context, ip string) (s state, err error) {
 		EXISTS (SELECT 1 FROM login_successes WHERE ip = ?1 AND at > ?3),
 		NOT EXISTS (SELECT 1 FROM login_successes),
 		coalesce((SELECT email FROM admin), ''),
-		coalesce((SELECT password FROM admin), '')`,
-		ip, now.Add(-failureTime).Unix(), now.Add(-knownTime).Unix()).Scan(&s.failures, &s.known, &s.first, &s.email, &s.password)
+		coalesce((SELECT password FROM admin), ''),
+		(SELECT value FROM secrets WHERE name = ?4)`,
+		ip, now.Add(-failureTime).Unix(), now.Add(-knownTime).Unix(), factorName).Scan(&s.failures, &s.known, &s.first, &s.email, &s.password, &s.sealed)
 	if err == nil && s.failures >= maxFailures {
 		err = ErrTooMany
 	}

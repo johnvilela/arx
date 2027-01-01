@@ -73,6 +73,23 @@ func wrongCodes(t *testing.T, a *Auth) (count int) {
 	return count
 }
 
+// during makes a change come while the next login is in its hash: after
+// Login read the database, and before it writes. The command arx admin is
+// another program, and it can change the database at this moment.
+func during(t *testing.T, change func() error) {
+	t.Helper()
+	hash := matches
+	t.Cleanup(func() { matches = hash })
+	matches = func(stored, password string) bool {
+		matches = hash
+		correct := hash(stored, password)
+		if err := change(); err != nil {
+			t.Error(err)
+		}
+		return correct
+	}
+}
+
 // The test values of RFC 6238, appendix B, for SHA-1: their last 6 digits.
 func TestCodeIsTheOneOfRFC6238(t *testing.T) {
 	secret := []byte("12345678901234567890")
@@ -353,6 +370,84 @@ func TestANewPasswordOrANewSecretOpensTheLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantLogin(t, a, codeIn(secret, 0), nil)
+}
+
+// The code is used before the session is there. When arx cannot write the
+// session, the code stays used and the admin waits for the next one: the
+// other order gives a session whose code works a second time.
+func TestACodeIsUsedAlsoWithoutItsSession(t *testing.T) {
+	a, secret := withSecondFactor(t)
+	if _, err := a.db.Exec("CREATE TRIGGER full BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'full'); END"); err != nil {
+		t.Fatal(err)
+	}
+	code := codeIn(secret, 0)
+	if token, err := a.Login(t.Context(), newAddress(), email, password, code); token != "" || err == nil || errors.Is(err, ErrWrong) {
+		t.Errorf("Login = %q, %v, want the error of the database", token, err)
+	}
+	if _, err := a.db.Exec("DROP TRIGGER full"); err != nil {
+		t.Fatal(err)
+	}
+	wantLogin(t, a, code, ErrWrong)
+	wantLogin(t, a, codeIn(secret, 1), nil)
+}
+
+// The attack of the review: a person who knows the password keeps logins in
+// their hash while the admin turns the second factor on. Such a login read
+// the database before the change: it must get nothing. The same holds for
+// each change of the second factor or of the password during the hash.
+func TestLoginRefusesWhatAChangeOfTheSecondFactorOvertakes(t *testing.T) {
+	const changed = "a different long phrase"
+	// refused logs in with the correct password and this code while the
+	// change comes. The login opens no session and makes no address known.
+	// It is no failure and no wrong code: the answer was for another admin.
+	refused := func(t *testing.T, a *Auth, code string, change func() error) {
+		t.Helper()
+		lines, address := journal(a), newAddress()
+		during(t, change)
+		if token, err := a.Login(t.Context(), address, email, password, code); token != "" || !errors.Is(err, ErrWrong) {
+			t.Errorf("the login that the change overtakes = %q, %v, want ErrWrong", token, err)
+		}
+		var sessions, known, failures int
+		if err := a.db.QueryRow(`SELECT (SELECT count(*) FROM sessions), (SELECT count(*) FROM login_successes),
+			(SELECT count(*) FROM login_failures)`).Scan(&sessions, &known, &failures); err != nil || sessions != 0 || known != 0 || failures != 0 {
+			t.Errorf("sessions, known addresses and failures after the change = %d, %d, %d, %v, want none", sessions, known, failures, err)
+		}
+		if want := []string{"login from " + address + ": refused, the admin or its second factor changed while arx checked the password"}; !slices.Equal(*lines, want) {
+			t.Errorf("the journal = %q, want %q", *lines, want)
+		}
+	}
+
+	t.Run("on", func(t *testing.T) {
+		a, secret := withAdmin(t), NewSecret()
+		refused(t, a, "", func() error { return a.SecondFactorOn(t.Context(), secret, codeIn(secret, 0)) })
+		wantLogin(t, a, "", ErrWrong)
+		wantLogin(t, a, codeIn(secret, 0), nil)
+	})
+	t.Run("off and on with a new secret", func(t *testing.T) {
+		a, old := withSecondFactor(t)
+		secret := NewSecret()
+		refused(t, a, codeIn(old, 0), func() error {
+			return errors.Join(a.SecondFactorOff(t.Context()), a.SecondFactorOn(t.Context(), secret, codeIn(secret, 0)))
+		})
+		// The login with the old secret used no code of the new one.
+		wantLogin(t, a, codeIn(secret, 0), nil)
+	})
+	// The password is enough after the change, but this login did not know
+	// it: arx refuses each login that a change overtakes, and the visitor
+	// tries again.
+	t.Run("off", func(t *testing.T) {
+		a, secret := withSecondFactor(t)
+		refused(t, a, codeIn(secret, 0), func() error { return a.SecondFactorOff(t.Context()) })
+		wantLogin(t, a, "", nil)
+	})
+	t.Run("a new password", func(t *testing.T) {
+		a, secret := withSecondFactor(t)
+		refused(t, a, codeIn(secret, 0), func() error { return a.SetAdmin(t.Context(), email, changed) })
+		// The code is not used: the admin logs in with it and the new password.
+		if _, err := a.Login(t.Context(), newAddress(), email, changed, codeIn(secret, 0)); err != nil {
+			t.Errorf("the login with the new password and the same code = %v, want nil", err)
+		}
+	})
 }
 
 func TestSecondFactorOnAndOff(t *testing.T) {

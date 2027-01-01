@@ -192,7 +192,7 @@ func TestLoginRefusesAnOldPasswordAfterTheChange(t *testing.T) {
 		t.Errorf("sessions and known addresses after the change = %d, %d, %v, want 0 and 0", sessions, known, err)
 	}
 	// The journal has what it is: not a good login, and not a wrong password.
-	if want := []string{"login from 192.0.2.1: refused, the admin changed while arx checked the password"}; !slices.Equal(*lines, want) {
+	if want := []string{"login from 192.0.2.1: refused, the admin or its second factor changed while arx checked the password"}; !slices.Equal(*lines, want) {
 		t.Errorf("the journal = %q, want %q", *lines, want)
 	}
 }

@@ -96,8 +96,9 @@ func hash(password string, salt []byte) string {
 }
 
 // matches takes the same time when there is no stored hash, so the time
-// does not tell if an admin exists.
-func matches(stored, password string) bool {
+// does not tell if an admin exists. The tests replace it: they make a change
+// of another program come during the hash.
+var matches = func(stored, password string) bool {
 	var salt []byte
 	if fields := strings.Split(stored, "$"); len(fields) == 6 {
 		salt, _ = base64.RawStdEncoding.DecodeString(fields[4])
