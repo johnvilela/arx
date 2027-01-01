@@ -27,8 +27,11 @@ const ip = "127.0.0.2"
 const byIP, byDomain = "curl -sS -m 5 https://" + ip, "curl -sS -m 5 --resolve arx.example.com:443:127.0.0.1 https://arx.example.com"
 
 // The proxy answers 404 until the arx that started gives it the routes of the
-// dashboard: online waits for them.
-const online = "for i in $(seq 40); do " + byIP + "/healthz 2>/dev/null | grep -qx ok && " + byDomain + "/healthz 2>/dev/null | grep -qx ok && break; sleep 0.25; done; " + byIP + "/healthz; " + byDomain + "/healthz"
+// dashboard. On a slow server it follows the routes of the arx from before
+// for a moment more, then none, then the new ones. So online asks until the
+// two addresses answer in the same turn, for 30 seconds or more, and prints
+// the last answers: it asks no more after them.
+const online = "for i in $(seq 120); do a=$(" + byIP + "/healthz 2>&1); b=$(" + byDomain + "/healthz 2>&1); [ \"$a$b\" = okok ] && break; sleep 0.25; done; echo \"$a\"; echo \"$b\""
 
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
