@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -129,6 +131,26 @@ func TestVolumeCommand(t *testing.T) {
 	got, err = os.ReadFile(dir + "/db")
 	if err != nil || !bytes.Equal(data, got) {
 		t.Fatal("failed to restore file")
+	}
+}
+
+// A newer arx can give another meaning to the tables. The older arx reads
+// none of them, and asks Docker for nothing.
+func TestVolumeRefusesTheDatabaseOfANewerArx(t *testing.T) {
+	path := volumeDB(t)
+	db, err := sql.Open("sqlite", databaseURI(path))
+	if err == nil {
+		_, err = db.Exec("PRAGMA user_version = 99")
+		err = errors.Join(err, db.Close())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second service is not there: the refusal comes before that read.
+	for _, args := range [][]string{{"backup", "1", "data", "file"}, {"restore", "1", "data", "file"}, {"backup", "2", "data", "file"}} {
+		if err := volumeCommand(t.Context(), path, t.TempDir()+"/missing.sock", args); err == nil || !strings.Contains(err.Error(), "the database is from a newer arx") {
+			t.Errorf("%v: %v, want a refusal of the database", args, err)
+		}
 	}
 }
 

@@ -448,6 +448,29 @@ func TestOpenRefusesTheDatabaseOfANewerArx(t *testing.T) {
 	}
 }
 
+// A command that reads the database without Open, such as 'arx volume', asks
+// first.
+func TestCheckVersion(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "arx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := CheckVersion(t.Context(), db); err != nil {
+		t.Errorf("the database of this arx: %v", err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 99"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckVersion(t.Context(), db); err == nil || !strings.Contains(err.Error(), "from a newer arx") {
+		t.Errorf("the database of a newer arx: %v, want a refusal", err)
+	}
+	db.Close()
+	if err := CheckVersion(t.Context(), db); err == nil {
+		t.Error("a database that arx cannot read: want an error")
+	}
+}
+
 // updated makes a database with data, then gives arx one more migration: the
 // next Open is the first start after an update.
 func updated(t *testing.T) (path string) {

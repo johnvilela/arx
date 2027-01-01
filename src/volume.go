@@ -14,6 +14,7 @@ import (
 
 	"arx/src/deploy"
 	"arx/src/docker"
+	"arx/src/storage"
 )
 
 func volumeID(service, name string) (int64, bool) {
@@ -49,6 +50,12 @@ func volumeCommand(ctx context.Context, path, socket string, args []string) erro
 	var volumes string
 	db, err := sql.Open("sqlite", databaseURI(path)+"?mode=ro&immutable=1")
 	if err == nil {
+		// Before any other read: a newer arx can give another meaning to the
+		// tables.
+		if err = storage.CheckVersion(ctx, db); err != nil {
+			db.Close()
+			return err
+		}
 		err = db.QueryRowContext(ctx, "SELECT run_id,volumes FROM services WHERE id=?", id).Scan(&runID, &volumes)
 		db.Close()
 	}

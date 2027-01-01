@@ -201,8 +201,8 @@ func migrate(db *sql.DB, path string) error {
 	if err == nil {
 		err = conn.QueryRowContext(ctx, "SELECT user_version, EXISTS (SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&version, &used)
 	}
-	if err == nil && version > len(migrations) {
-		err = fmt.Errorf("the database is from a newer arx: it has schema version %d, and this arx knows %d", version, len(migrations))
+	if err == nil {
+		err = newer(version)
 	}
 	// A new database has nothing to lose.
 	if err == nil && used && version < len(migrations) {
@@ -218,6 +218,25 @@ func migrate(db *sql.DB, path string) error {
 	}
 	// After an error, Open closes the database: that ends the transaction,
 	// and the database keeps the version that the older arx knows.
+	return err
+}
+
+// newer refuses the schema of a newer arx: this arx does not know its tables.
+func newer(version int) error {
+	if version > len(migrations) {
+		return fmt.Errorf("the database is from a newer arx: it has schema version %d, and this arx knows %d", version, len(migrations))
+	}
+	return nil
+}
+
+// CheckVersion refuses the database of a newer arx. It is for a command that
+// reads the database without Open.
+func CheckVersion(ctx context.Context, db *sql.DB) error {
+	var version int
+	err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	if err == nil {
+		err = newer(version)
+	}
 	return err
 }
 
