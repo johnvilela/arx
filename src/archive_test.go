@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"os"
 	"syscall"
@@ -111,5 +113,35 @@ func TestBackupFilesMustBeRegular(t *testing.T) {
 	}
 	if _, err := openBackupFile(pipe); err == nil {
 		t.Fatal("accepted a pipe")
+	}
+}
+
+func TestCancelVolumeTransfer(t *testing.T) {
+	backupPassword(t)
+	path := t.TempDir() + "/archive"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := writeBackup(ctx, path, func(w io.Writer) error {
+		cancel()
+		_, err := w.Write([]byte("more"))
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("write after cancel = %v", err)
+		}
+		return err
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := writeBackup(t.Context(), path, func(w io.Writer) error { _, err := w.Write([]byte("more")); return err }); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	err := readBackup(ctx, path, func(r io.Reader) error {
+		cancel()
+		_, err := io.ReadAll(r)
+		return err
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("read after cancel = %v", err)
 	}
 }

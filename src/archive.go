@@ -43,6 +43,31 @@ func archivePassword() (string, error) {
 	return pass, nil
 }
 
+// Stop long transfers on SIGINT or SIGTERM, between chunks.
+type backupWriter struct {
+	ctx context.Context
+	dst io.Writer
+}
+
+func (w backupWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.dst.Write(p)
+}
+
+type backupReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r backupReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
+}
+
 // Bound scrypt to 64 MiB, including when the input header is untrusted.
 const backupWorkFactor = 16
 
@@ -61,7 +86,7 @@ func writeBackup(ctx context.Context, file string, write func(io.Writer) error) 
 	recipient.SetWorkFactor(backupWorkFactor)
 	w, err := age.Encrypt(tmp, recipient)
 	if err == nil {
-		err = write(w)
+		err = write(backupWriter{ctx, w})
 	}
 	if err == nil {
 		err = w.Close()
@@ -94,5 +119,5 @@ func readBackup(ctx context.Context, file string, read func(io.Reader) error) er
 	if err != nil || ctx.Err() != nil {
 		return errors.New("cannot open backup, check the file and password")
 	}
-	return read(r)
+	return errors.Join(read(backupReader{ctx, r}), ctx.Err())
 }

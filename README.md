@@ -74,7 +74,7 @@ services:
 The following settings apply to the only container or to `app` in a stack.
 
 - **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. A value can use the address or a variable of another service of the project: see [References in variables](#references-in-variables). Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Use [a platform backup](#backups-and-recovery) to protect the database and its separate key file (default on the VPS is `/var/lib/arx/arx.db.key`). Keep the key private with mode 0600.
-- **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and its stack network but leaves volumes in Docker. A new service gets its own volumes.
+- **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and its stack network but leaves volumes in Docker. A new service gets its own volumes. See [volume backup and restore](#named-volumes).
 - **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. To open the app to visitors, add a public domain: see [Public domains](#public-domains). Without one, use an SSH tunnel. Each service needs its own host port. After a change of the port, the old port stays with the service until its next deployment that ends well: its containers have the old port until then. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
 - **Public domain** and **Health check path** are optional, and both need a port: see [Public domains](#public-domains) and [Health checks](#health-checks).
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
@@ -243,6 +243,30 @@ sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/
 ```
 
 Check that you still control the saved domains. Restore the volumes before deployment. Run `sudo systemctl start arx` and sign in with the admin credentials from the backup. Restore clears sessions, login failures and jobs. Services return to Draft with their original settings. Review credentials and webhooks, then deploy each service to publish it again.
+
+### Named volumes
+
+Back up each named volume separately. Record its service ID (for example, `7` in `/services/7`) and its name (`data` in `data:/var/lib/data`). Keep a matching configuration backup. A new service with the same name gets a different Docker volume.
+
+1. Stop the service in the dashboard. Wait for the job to finish. Stop any other writers to the volume.
+2. Stop Arx with `sudo systemctl stop arx`. Leave Docker running. Keep the service stopped and do not change Docker resources during the copy.
+3. Run the backup as root on the Docker host. Change the ID, volume name and destination for each volume.
+
+```sh
+sudo env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass \
+  /usr/local/bin/arx volume backup 7 data /root/7-data.age
+```
+
+For recovery on a fresh host, restore the configuration first. Before you deploy, with Arx still stopped, restore each volume to its original service. The volume must be empty or absent. Arx refuses to replace existing data.
+
+```sh
+sudo env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass \
+  /usr/local/bin/arx volume restore 7 data /root/7-data.age
+```
+
+Start Arx with `sudo systemctl start arx`. Start the service again after a backup. After recovery, deploy the services and check their data before you send traffic to them.
+
+Only local Docker volumes with standard storage and UTF-8 filenames are supported. A failed restore can leave a new, empty volume. You can retry the restore. Allow space for the uncompressed files. The archive keeps numeric owners, permissions, directories, regular files, hard links and safe relative symbolic links. It excludes ACLs and extended attributes. Directory modification times can change. Special files, special permission bits and unsafe links cause the backup to fail.
 
 ## Development
 

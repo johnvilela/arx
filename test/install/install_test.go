@@ -407,7 +407,7 @@ func TestApp(t *testing.T) {
 	form := func(path, fields string) string {
 		return "curl -sS -m 60 -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Cookie: " + session + "' -d '" + fields + "' https://" + ip + path
 	}
-	const web = "action=service&project=1&kind=image&source=arx-test-app&name=Web&ports=8081:80&id="
+	const web = "action=service&project=1&kind=image&source=arx-test-app&name=Web&volumes=data:/data&ports=8081:80&id="
 	s.want(t, form("/projects", "action=project&id=0&name=Shop"), "303 https://"+ip+"/projects")
 	s.want(t, form("/projects", web+"0&domain=app.example.com"), "303 https://"+ip+"/services/1")
 	// job runs an action of the service. The page of the job ends with the job.
@@ -437,10 +437,35 @@ func TestApp(t *testing.T) {
 	answers("404 page not found")
 	job("start")
 	answers("hello from the app")
+	// Recover a real Compose volume after loss of its container and data.
+	const volume = "ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/release/password arx volume "
+	const backup = volume + "backup 1 data /release/data.age"
+	s.ok(t, "systemctl stop arx && umask 077 && head -c 32 /dev/urandom | base64 > /release/password")
+	s.fails(t, backup, "stop the service")
+	s.ok(t, `set -e
+	app=$(docker ps -q --filter label=com.docker.compose.project)
+	docker stop "$app"
+	name=$(docker inspect --format '{{(index .Mounts 0).Name}}' "$app")
+	echo "$name" > /release/test-volume
+	dir=$(docker volume inspect --format '{{.Mountpoint}}' "$name")
+	echo 'data to recover' > "$dir/rows"
+	chown 1001:101 "$dir/rows"
+	chmod 640 "$dir/rows"
+	`+backup+`
+	docker rm "$app"
+	docker volume rm "$name"
+	`+volume+`restore 1 data /release/data.age
+	test "$(stat -c '%u:%g:%a' "$dir/rows")" = "1001:101:640"
+	grep -qx 'data to recover' "$dir/rows"
+	systemctl start arx`)
+	s.want(t, "for i in $(seq 60); do "+byDomain+"/healthz 2>/dev/null | grep -x ok && break; sleep 0.5; done", "ok")
+	job("deploy")
+	answers("hello from the app")
+	s.ok(t, `dir=$(docker inspect --format '{{(index .Mounts 0).Source}}' $(docker ps -q --filter label=com.docker.compose.project)) && grep -qx 'data to recover' "$dir/rows"`)
 	s.want(t, form("/services/1/delete", "action=delete-service&id=1"), "303 https://"+ip+"/projects")
 	answers("404 page not found")
 	s.want(t, byIP+"/healthz; "+byDomain+"/healthz; "+routes, "ok\nok\n/var/lib/arx-routes/dashboard.yml:arx.example.com")
-	s.ok(t, "systemctl stop registry && rm /etc/docker/daemon.json")
+	s.ok(t, `docker volume rm "$(cat /release/test-volume)" && systemctl stop registry && rm /etc/docker/daemon.json`)
 }
 
 // The script without its last line only defines its functions.
