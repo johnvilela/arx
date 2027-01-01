@@ -255,6 +255,22 @@ sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/
 
 Check that you still control the saved domains. Restore the volumes before deployment. Run `sudo systemctl start arx` and sign in with the admin credentials from the backup. Restore clears sessions, login failures and jobs. Services return to Draft with their original settings. Review credentials and webhooks, then deploy each service to publish it again.
 
+### Daily configuration backups
+
+The installer adds a systemd timer. After you create the password file above, run one backup and enable the timer.
+
+```sh
+sudo systemctl start arx-backup.service
+sudo systemctl enable --now arx-backup.timer
+sudo systemctl list-timers arx-backup.timer
+```
+
+The timer runs at midnight on the server and catches up after downtime. It starts disabled. Updates keep your choice. The service runs as `arx` and keeps seven encrypted configuration backups in `/var/lib/arx-backups`. It names them `config-YYYYMMDDTHHMMSSZ.age` in UTC. Reserve that filename pattern for the service. Back up named volumes separately.
+
+For off-server copies, install your own executable at `/usr/local/bin/arx-backup-copy` with owner `root` and mode `0755`. After local rotation, the service runs it as `arx` with the absolute path of the new archive as its only argument. The hook can use the network. Home directories are hidden. Keep credentials out of the script. Return a nonzero status if the copy fails.
+
+The service has a one-hour timeout. A failed copy leaves the new archive on the server and marks the run as failed. Check `sudo journalctl -u arx-backup.service` for failures. The service discards hook output. To stop scheduled backups, run `sudo systemctl disable --now arx-backup.timer`.
+
 ### Named volumes
 
 Back up each named volume separately. Record its service ID (for example, `7` in `/services/7`) and its name (`data` in `data:/var/lib/data`). Keep a matching configuration backup. A new service with the same name gets a different Docker volume.

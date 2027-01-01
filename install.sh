@@ -258,6 +258,7 @@ place() {
 install_files() {
   place 755 "$binary" <"$temporary/$asset"
   write_unit | place 644 "$unit"
+  install_backups
   # arx writes the routes here, and the proxy can only read them.
   install -d -o arx -g arx-proxy -m 2750 "$routes"
   if [ -f "$temporary/$traefik" ]; then
@@ -268,6 +269,76 @@ install_files() {
     touch "$proxy_changed"
     write_proxy_unit | place 644 "$proxy_unit"
   fi
+}
+
+# The operator sets up a private password file before enabling this timer.
+# Updates keep both the timer's enabled state and the optional copy hook.
+install_backups() {
+  place 644 /etc/systemd/system/arx-backup.timer <<'EOF'
+[Unit]
+Description=Daily arx configuration backup
+
+[Timer]
+OnCalendar=daily
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
+EOF
+  place 644 /etc/systemd/system/arx-backup.service <<'EOF'
+[Unit]
+Description=Back up the arx configuration
+After=arx.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1h
+User=arx
+Group=arx
+UMask=0077
+StateDirectory=arx-backups
+StateDirectoryMode=0700
+Environment=ARX_DB=/var/lib/arx/arx.db
+Environment=ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass
+ExecStart=/usr/local/bin/arx-backup
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/arx
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+EOF
+  place 755 /usr/local/bin/arx-backup <<'EOF'
+#!/bin/sh
+set -eu
+export LC_ALL=C
+dir=/var/lib/arx-backups
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+archive="$dir/config-$stamp.age"
+/usr/local/bin/arx backup "$archive"
+
+# Keep this backup and the six most recent others, even if the clock moved
+# back. Match only scheduled filenames, in timestamp order.
+set --
+for file in "$dir"/config-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.age; do
+  [ "$file" != "$archive" ] && [ -f "$file" ] && [ ! -L "$file" ] || continue
+  set -- "$@" "$file"
+  if [ "$#" -gt 6 ]; then
+    rm "$1"
+    shift
+  fi
+done
+
+hook=/usr/local/bin/arx-backup-copy
+if [ -e "$hook" ] || [ -L "$hook" ]; then
+  "$hook" "$archive" >/dev/null 2>&1 || {
+    echo "cannot copy $archive with $hook" >&2
+    exit 1
+  }
+fi
+EOF
 }
 
 write_unit() {
