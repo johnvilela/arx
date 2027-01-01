@@ -25,7 +25,11 @@ const (
 	// A guess is correct 3 times in a million: arx accepts the codes of three
 	// steps. The limit of an address does not stop a person who knows the
 	// password and has many addresses, so this limit is for all addresses
-	// together: at the most 5 guesses in 24 hours.
+	// together. After 5 wrong codes no code opens a session until 24 hours
+	// after the first of them. The next wrong code after that is the first
+	// of the next 5. That is 5 guesses for each 24 hours over a long time, and
+	// 9 at the most in any 24 hours: 4 at the end of the 24 hours of the
+	// first one, and 5 after them.
 	maxWrongCodes = 5
 	wrongCodeTime = 24 * time.Hour
 )

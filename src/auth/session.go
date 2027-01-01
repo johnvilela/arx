@@ -96,11 +96,17 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 	// The second factor. Nobody must learn which one was wrong, the password
 	// or the code: the answer is the same, and a wrong password does the same
 	// work in the database as a wrong code.
-	var wrongCode, closed bool
+	var guess, closed bool
 	if secret != "" {
 		var step int64 // 0: no code is good.
 		if correct {
 			step = codeStep([]byte(secret), code, now)
+			// Only a guess counts for the limit of all addresses: 6 digits
+			// that are the code of no step near now. Another form is never a
+			// code. And a code of a step that is not newer than the last one
+			// of a login is a second use, or the clock went back. So the
+			// admin cannot close the login alone.
+			guess = step == 0 && len(code) == 6 && strings.Trim(code, "0123456789") == ""
 		}
 		// A code works one time: of the logins with one code, also when they
 		// come together, only the first one finds an older step. The code
@@ -109,17 +115,18 @@ func (a *Auth) Login(ctx context.Context, ip, email, password, code string) (str
 		err := a.db.QueryRowContext(ctx, `UPDATE second_factor SET step = ?1 WHERE step < ?1
 			RETURNING wrong >= ?2 AND since > ?3`, step, maxWrongCodes, codesSince).Scan(&closed)
 		if errors.Is(err, sql.ErrNoRows) {
-			wrongCode, correct = correct, false
+			correct = false
 		} else if err != nil {
 			return "", err
 		}
 	}
 	if !correct {
-		// The 24 hours of the wrong codes start with the first one.
+		// The 24 hours of the wrong codes start with the first one, and the
+		// next 24 hours with the first one after them.
 		if _, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE at <= ?1;
 			INSERT INTO login_failures (ip, at) VALUES (?2, ?3);
 			UPDATE second_factor SET wrong = iif(since > ?4, wrong, 0) + ?5, since = iif(since > ?4 OR NOT ?5, since, ?3)`,
-			now.Add(-failureTime).Unix(), ip, now.Unix(), codesSince, wrongCode); err != nil {
+			now.Add(-failureTime).Unix(), ip, now.Unix(), codesSince, guess); err != nil {
 			return "", err
 		}
 		a.Note("login from %s: wrong email or password, %d of %d", ip, s.failures+1, maxFailures)

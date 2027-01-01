@@ -181,7 +181,8 @@ func TestSecondFactorCommandFailsWithoutTheDatabase(t *testing.T) {
 }
 
 // A restored server keeps its second factor: the secret, which the key in
-// the backup opens, and the code that a login used before the backup.
+// the backup opens, the code that a login used before the backup, and the
+// count of the wrong codes. A restore must not give new guesses.
 func TestBackupKeepsTheSecondFactor(t *testing.T) {
 	backupPassword(t)
 	ctx := t.Context()
@@ -198,6 +199,22 @@ func TestBackupKeepsTheSecondFactor(t *testing.T) {
 	}
 	if _, err := accounts.Login(ctx, "192.0.2.1", adminEmail, adminPassword, used); err != nil {
 		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := accounts.Login(ctx, "192.0.2.1", adminEmail, adminPassword, codeIn(secret, 3)); !errors.Is(err, auth.ErrWrong) {
+			t.Fatalf("Login with a wrong code = %v, want ErrWrong", err)
+		}
+	}
+	state := func(db *sql.DB) (state string) {
+		t.Helper()
+		if err := db.QueryRow("SELECT concat_ws(' ', step, wrong, since) FROM second_factor").Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before := state(db)
+	if !strings.Contains(before, " 2 ") {
+		t.Fatalf("step, wrong codes and their start = %q, want 2 wrong codes", before)
 	}
 
 	file, dest := filepath.Join(t.TempDir(), "backup"), filepath.Join(t.TempDir(), "arx.db")
@@ -218,6 +235,9 @@ func TestBackupKeepsTheSecondFactor(t *testing.T) {
 	accounts = auth.New(restored)
 	if on, err := accounts.HasSecondFactor(ctx); !on || err != nil {
 		t.Fatalf("the second factor of the restored server is on: %t, %v, want true", on, err)
+	}
+	if after := state(restored); after != before {
+		t.Errorf("step, wrong codes and their start on the restored server = %q, want %q", after, before)
 	}
 	for code, want := range map[string]error{"": auth.ErrWrong, used: auth.ErrWrong, codeIn(secret, 1): nil} {
 		if _, err := accounts.Login(ctx, "192.0.2.1", adminEmail, adminPassword, code); !errors.Is(err, want) {

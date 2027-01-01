@@ -102,7 +102,7 @@ func TestLoginWithASecondFactor(t *testing.T) {
 		t.Errorf("a login with a wrong password = %d, want 401 with the reason and the email:\n%s", wrongPassword.Code, body)
 	}
 	good := codeIn(secret, 0)
-	for name, code := range map[string]string{"no code": "", "an old code": codeIn(secret, -3), "the code of another secret": codeIn(auth.NewSecret(), 0)} {
+	for name, code := range map[string]string{"no code": "", "5 digits": good[:5], "an old code": codeIn(secret, -3), "the code of another secret": codeIn(auth.NewSecret(), 0)} {
 		rec := answer(password, code)
 		if rec.Code != wrongPassword.Code || rec.Body.String() != wrongPassword.Body.String() || !reflect.DeepEqual(rec.Header(), wrongPassword.Header()) {
 			t.Errorf("a login with the correct password and %s = %d %v, want the answer of a wrong password:\n%s", name, rec.Code, rec.Header(), rec.Body)
@@ -169,5 +169,32 @@ func TestLoginTellsOnlyTheAdminThatTheCodesAreClosed(t *testing.T) {
 	guess()
 	if rec := send(db, codeRequest("a wrong password", codeIn(secret, 1))); rec.Code != wrongPassword.Code || rec.Body.String() != wrongPassword.Body.String() {
 		t.Errorf("a login with a wrong password while the codes are closed = %d, want the same answer as before:\n%s", rec.Code, rec.Body)
+	}
+}
+
+// The password and the code come only from the body of the request. The
+// address of a request is in the log of the proxy and in the history of the
+// browser: what is there must never open a session.
+func TestLoginTakesNothingFromTheAddress(t *testing.T) {
+	db := openDB(t)
+	secret := withSecondFactor(t, db)
+	code := codeIn(secret, 0)
+	all := url.Values{"email": {email}, "password": {password}, "code": {code}}
+	for field, body := range map[string]url.Values{
+		"email":                               {"password": {password}, "code": {code}},
+		"password":                            {"email": {email}, "code": {code}},
+		"code":                                {"email": {email}, "password": {password}},
+		"code, and an empty one in the body,": {"email": {email}, "password": {password}, "code": {""}},
+	} {
+		req := httptest.NewRequest("POST", "/login?"+all.Encode(), strings.NewReader(body.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.RemoteAddr = fmt.Sprintf("[2001:db8:1:%x::1]:5", visitors.Add(1))
+		if rec := send(db, req); rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 {
+			t.Errorf("a login with the %s only in the address = %d, %v, want 401 without a cookie", field, rec.Code, rec.Header())
+		}
+	}
+	// The code was correct, and no login used it.
+	if rec := send(db, codeRequest(password, code)); rec.Code != http.StatusSeeOther || len(rec.Result().Cookies()) != 1 {
+		t.Errorf("a login with the same code in the body = %d, want a redirect with a session", rec.Code)
 	}
 }

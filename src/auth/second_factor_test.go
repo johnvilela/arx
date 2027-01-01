@@ -196,10 +196,10 @@ func TestOneCodeOpensOneOfTheLoginsThatComeTogether(t *testing.T) {
 }
 
 // The attack: a person who knows the password tries codes from many
-// addresses, each one below its own limit. After 5 wrong codes in 24 hours no
-// code opens a session, from no address. The answer stays the one of a
-// wrong password: only the correct password with a correct code gets
-// ErrClosed, so only the admin learns it.
+// addresses, each one below its own limit. After 5 guesses no code opens a
+// session, from no address, until 24 hours after the first of them. The
+// answer stays the one of a wrong password: only the correct password with a
+// correct code gets ErrClosed, so only the admin learns it.
 func TestWrongCodesCloseTheLoginForAllAddresses(t *testing.T) {
 	a, secret := withSecondFactor(t)
 	// A wrong password is no wrong code: a stranger cannot close the login.
@@ -212,7 +212,7 @@ func TestWrongCodesCloseTheLoginForAllAddresses(t *testing.T) {
 		t.Fatalf("wrong codes after the wrong passwords = %d, want 0", count)
 	}
 
-	for _, code := range []string{wrongCode(secret), "", codeIn(secret, 3), codeIn(secret, -3), "12345"} {
+	for _, code := range []string{wrongCode(secret), wrongCode(secret), codeIn(secret, 3), codeIn(secret, -3), codeIn(NewSecret(), 0)} {
 		wantLogin(t, a, code, ErrWrong)
 	}
 	if count := wrongCodes(t, a); count != maxWrongCodes {
@@ -244,6 +244,75 @@ func TestWrongCodesCloseTheLoginForAllAddresses(t *testing.T) {
 	}
 }
 
+// The 24 hours start with the first wrong code, and not again with each one:
+// the login opens 24 hours after the first, also when the last one is new.
+func TestTheLoginOpens24HoursAfterTheFirstWrongCode(t *testing.T) {
+	a, secret := withSecondFactor(t)
+	later := func(seconds int) {
+		t.Helper()
+		if _, err := a.db.Exec("UPDATE second_factor SET since = since - ?", seconds); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantLogin(t, a, wrongCode(secret), ErrWrong)
+	later(24*3600 - 300) // 5 minutes before the end of the 24 hours.
+	for range maxWrongCodes - 1 {
+		wantLogin(t, a, wrongCode(secret), ErrWrong)
+	}
+	wantLogin(t, a, codeIn(secret, 0), ErrClosed)
+	later(600) // 5 minutes after it.
+	wantLogin(t, a, codeIn(secret, 1), nil)
+}
+
+// The admin cannot close the login alone. Only a guess counts for the limit
+// of all addresses: 6 digits that are the code of no step near now. A code
+// that is empty or has another form is never correct, so it is no guess. A
+// code that is correct for its step, but not newer than the last one of a
+// login, is a second use, or the clock of the server went back. They all
+// fail like a wrong password and count for the address. A good login does
+// not start the count again.
+func TestOnlyAGuessCountsAsAWrongCode(t *testing.T) {
+	a, secret := withSecondFactor(t)
+	first, second := codeIn(secret, 0), codeIn(secret, 1)
+	noGuess := func(name, code string) {
+		t.Helper()
+		address := newAddress()
+		if token, err := a.Login(t.Context(), address, email, password, code); token != "" || !errors.Is(err, ErrWrong) {
+			t.Errorf("Login with %s = %q, %v, want ErrWrong", name, token, err)
+		}
+		var failures int
+		if err := a.db.QueryRow("SELECT count(*) FROM login_failures WHERE ip = ?", address).Scan(&failures); err != nil || failures != 1 {
+			t.Errorf("the failures of the address after %s = %d, %v, want 1", name, failures, err)
+		}
+		if count := wrongCodes(t, a); count != 1 {
+			t.Errorf("wrong codes after %s = %d, want 1: only the guess", name, count)
+		}
+	}
+	wantLogin(t, a, wrongCode(secret), ErrWrong)
+	wantLogin(t, a, first, nil)
+	noGuess("a good login before", first) // The second use of a code.
+	noGuess("no code", "")
+	noGuess("5 digits", second[:5])
+	noGuess("7 digits", second+"0")
+	noGuess("letters", "abcdef")
+	noGuess("a code with a space", second[:5]+" ")
+
+	a.since = a.since.Add(-time.Minute) // A minute later: new hashes.
+	// The clock of the server went back: the last code of a login is from
+	// the future, and every code of now is older.
+	if _, err := a.db.Exec("UPDATE second_factor SET step = step + 1000"); err != nil {
+		t.Fatal(err)
+	}
+	noGuess("the code of now after the clock went back", second)
+	if _, err := a.db.Exec("UPDATE second_factor SET step = step - 1000"); err != nil {
+		t.Fatal(err)
+	}
+	// After 7 failures that are no guess, the login is open.
+	wantLogin(t, a, second, nil)
+	noGuess("an older code than the last one of a login", first)
+	noGuess("the second use of the last code", second)
+}
+
 // The two ways out on the server, where only the admin is: a new password,
 // because the person who tried the codes knew the old one, and a new secret.
 func TestANewPasswordOrANewSecretOpensTheLogin(t *testing.T) {
@@ -268,10 +337,11 @@ func TestANewPasswordOrANewSecretOpensTheLogin(t *testing.T) {
 	// The attack: a guess was correct while the login was closed, and the
 	// person keeps the code for the moment that the login opens again. The
 	// code counts as used.
-	for code, want := range map[string]error{code: ErrWrong, codeIn(secret, 1): nil} {
-		if _, err := a.Login(t.Context(), newAddress(), email, newPassword, code); !errors.Is(err, want) {
-			t.Errorf("Login with the new password and the code %q = %v, want %v", code, err, want)
-		}
+	if _, err := a.Login(t.Context(), newAddress(), email, newPassword, code); !errors.Is(err, ErrWrong) {
+		t.Errorf("Login with the new password and the code of the closed login = %v, want ErrWrong", err)
+	}
+	if _, err := a.Login(t.Context(), newAddress(), email, newPassword, codeIn(secret, 1)); err != nil {
+		t.Errorf("Login with the new password and a new code = %v, want nil", err)
 	}
 	if err := a.SetAdmin(t.Context(), email, password); err != nil {
 		t.Fatal(err)

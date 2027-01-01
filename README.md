@@ -94,13 +94,25 @@ The command shows a secret, one time only, as text and as an `otpauth://` link. 
 
 The codes depend on the time. The clock of the server and the clock of the phone must be correct: arx accepts the code of this moment, the one of 30 seconds before and the one of 30 seconds after. Check the clock of the server with `timedatectl`. A code works one time: for a second login, wait for the next code.
 
+The clock of the server must not go back. Arx refuses every code that is not newer than the last one of a login. So after the clock went back, no code works until the clock passes the time of your last login. To log in before that, turn the second factor on again.
+
 If you lose the phone, turn the second factor off on the server, log in with the password, and turn it on again with the new phone. There are no recovery codes: the access to the server is the recovery.
 
 ```sh
 sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin second-factor off
 ```
 
-A person who knows your password can try codes from many addresses. So after 5 wrong codes in 24 hours, from all addresses together, arx accepts no code until 24 hours after the first of them. Only a wrong code with the correct password counts: a stranger cannot close your login. Only a login with the correct password and a correct code gets a page that says that the login is closed. Every other login gets the same answer as before, so nobody learns from it that a password is correct. If the wrong codes were not yours, somebody knows your password: set a new one with [the command of the admin](#admin). It opens the login at once. If they were yours, wait, or turn the second factor on again.
+A person who knows your password can try codes from many addresses. So 5 wrong codes close the login, for all addresses together. Arx then accepts no code until you set a new password on the server with [the command of the admin](#admin), or until 24 hours after the first of the 5 wrong codes. The next wrong code after these 24 hours is the first of the next 5.
+
+A wrong code counts only when it is a guess: the correct password with 6 digits that are the code of no moment near now. These logins do not count:
+
+- A wrong password, with any code: a stranger cannot close your login.
+- No code, or a code that is not 6 digits.
+- A code that a login used before, or an older one. After the clock of the server went back, every code is one of these.
+
+Arx refuses them with the same answer as a wrong password, and they count for the limit of the address. A good login does not start the count again. `arx restore` keeps the count, and a login that was closed in the backup is closed on the restored server: a restore gives no new guesses.
+
+Only a login with the correct password and a correct code gets a page that says that the login is closed. Every other login gets the same answer as before, so nobody learns from it that a password is correct. If the wrong codes were not yours, somebody knows your password, and the new password keeps that person out. If they were yours, you can also wait, or turn the second factor on again.
 
 ## Projects and services
 
@@ -316,7 +328,7 @@ sudo systemctl stop arx
 sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass /usr/local/bin/arx restore /var/lib/arx/config.age
 ```
 
-Check that you still control the saved domains. Restore the volumes before deployment. Run `sudo systemctl start arx` and sign in with the admin credentials from the backup. A [second factor](#second-factor) that was on stays on, with the same secret. Restore clears sessions, login failures and jobs. Services return to Draft with their original settings. Review credentials and webhooks, then deploy each service to publish it again.
+Check that you still control the saved domains. Restore the volumes before deployment. Run `sudo systemctl start arx` and sign in with the admin credentials from the backup. A [second factor](#second-factor) that was on stays on, with the same secret and the same count of wrong codes. Restore clears sessions, login failures and jobs. Services return to Draft with their original settings. Review credentials and webhooks, then deploy each service to publish it again.
 
 ### Daily configuration backups
 
