@@ -355,19 +355,22 @@ func TestLoginRefusesAtOnceWhenThePlacesAreTaken(t *testing.T) {
 // of good logins and for the SSH tunnel, and nobody gets hash 21.
 func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 	a := withAdmin(t)
-	a.since = time.Now().Add(time.Hour) // The minute does not end in this test.
-	login(t, a)                         // The address of the admin is known now.
+	login(t, a) // The address of the admin is known now.
+	// The minute started 30 seconds ago and had n hashes. A slow test does
+	// not end the minute: each step starts from here.
+	used := func(n int) { a.since, a.hashes = time.Now().Add(-30*time.Second), n }
 	try := func(address, password string) error {
 		_, err := a.Login(t.Context(), address, email, password)
 		return err
 	}
-	a.hashes = 14 // The flood had 14 hashes of this minute.
+	used(14)
 	if err := try("198.51.100.1", "wrong"); !errors.Is(err, ErrWrong) {
 		t.Fatalf("hash 15 of the minute, for the flood = %v, want ErrWrong", err)
 	}
 	// A wrong password does not make an address known, and the correct
 	// password from a new address gets no hash. The loopback address is an
 	// address like the others: only the name Local is the tunnel.
+	used(a.hashes)
 	for address, password := range map[string]string{"198.51.100.2": "wrong", "198.51.100.1": password, "203.0.113.1": password, "127.0.0.1": password} {
 		if err := try(address, password); !errors.Is(err, ErrBusy) {
 			t.Errorf("hash 16 of the minute, for %s = %v, want ErrBusy", address, err)
@@ -383,15 +386,16 @@ func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 	if err := try(Local, password); err != nil {
 		t.Errorf("hash 16 of the minute, for the tunnel = %v, want nil", err)
 	}
-	a.hashes = 19 // The known addresses had 3 more.
+	used(19)
 	login(t, a)
+	used(a.hashes)
 	for _, address := range []string{ip, Local} {
 		if err := try(address, password); !errors.Is(err, ErrBusy) {
 			t.Errorf("hash 21 of the minute, for %s = %v, want ErrBusy", address, err)
 		}
 	}
 
-	a.since = time.Now().Add(-time.Minute) // A minute later.
+	a.since = time.Now().Add(-time.Minute) // The minute is over.
 	if err := try("203.0.113.1", password); err != nil {
 		t.Errorf("a login from a new address in the next minute = %v, want nil", err)
 	}
