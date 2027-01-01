@@ -66,6 +66,30 @@ func TestRejectAStackThatBuilds(t *testing.T) {
 	}
 }
 
+// Arx drops capabilities of every container: a stack cannot give them back,
+// take the place of the drop or go around it.
+func TestRejectAStackThatChangesPrivileges(t *testing.T) {
+	for _, setting := range []string{
+		"cap_add: [NET_RAW]", "cap_add: [ALL]", "cap_add:\n      - MKNOD", "cap_drop: []", "cap_drop: !reset []", "privileged: true",
+		"security_opt: [\"no-new-privileges:false\"]", "security_opt:\n      - seccomp:unconfined", "devices: [\"/dev/sda:/dev/sda\"]",
+		"extends: {file: /tmp/file, service: app}", "<<: {cap_add: [NET_RAW]}",
+	} {
+		for _, source := range []string{
+			stack + "\n    " + setting,
+			"services:\n  app:\n    " + setting + "\n    image: nginx",
+			"services:\n  app:\n    " + setting,
+			"services:\n  app:\n    image: nginx\n  " + setting,
+		} {
+			if Valid("compose", source) {
+				t.Errorf("accepted %q", source)
+			}
+			if err := Up(t.Context(), "/nonexistent", Spec{ID: 1, Network: 1, Slug: "app", Kind: "compose", Source: source}, nil); err == nil || err.Error() != "invalid deployment settings" {
+				t.Errorf("deployed %q: %v", source, err)
+			}
+		}
+	}
+}
+
 func TestSettings(t *testing.T) {
 	for _, setting := range [][3]string{
 		{}, {"PORT=80\nTOKEN=abc=xyz$HOME\nEMPTY=", "data:/var/lib/db\nassets:/public", "1024:80"},

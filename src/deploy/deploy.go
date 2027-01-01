@@ -49,6 +49,7 @@ type container struct {
 	Volumes     []string            `json:"volumes,omitempty"`
 	Ports       []string            `json:"ports,omitempty"`
 	Security    []string            `json:"security_opt"`
+	CapDrop     []string            `json:"cap_drop"`
 	Restart     string              `json:"restart"`
 	Logging     logging             `json:"logging"`
 	Pids        int                 `json:"pids_limit"`
@@ -92,6 +93,8 @@ func (s Spec) project() (project, error) {
 	}
 	for id, c := range p.Services {
 		c.Security = []string{"no-new-privileges:true"}
+		// No raw packets, which can imitate another container, and no device files.
+		c.CapDrop = []string{"NET_RAW", "MKNOD"}
 		c.Restart = "unless-stopped"
 		c.Logging = logging{Driver: "local", Options: map[string]string{"max-size": "10m", "max-file": "3"}}
 		c.Pids = 512

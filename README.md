@@ -132,6 +132,8 @@ The history of a service keeps its last 20 jobs. Arx keeps the output of each jo
 
 Cancel the jobs of a service before deleting it: a service with a job that waits or runs stays. Deleting a service also removes its history. When Docker refuses the deletion, the service stays in the state **Deleting**: it takes no job and no change of its settings. Check that Docker runs, then delete the service again. A webhook on GitHub or GitLab that calls the service stays there: remove it there. Remove all services before deleting a project.
 
+Each container runs with `no-new-privileges`, at most 512 processes, and without the capabilities `NET_RAW` and `MKNOD`. An app cannot open raw sockets or create device files, also as root; `ping` still works. Deploy existing services again to apply this.
+
 Use only sources you trust. The deployed code can read its variables, mounted data and network. Arx supports three sources.
 
 - **Docker image** pulls a public Docker Hub or GHCR image on deployment. Use a digest to pin a version.

@@ -36,6 +36,9 @@ func TestProject(t *testing.T) {
 				if got := string(settings["logging"]); got != `{"driver":"local","options":{"max-file":"3","max-size":"10m"}}` {
 					t.Errorf("%s logging = %s", name, got)
 				}
+				if got := string(settings["cap_drop"]); got != `["NET_RAW","MKNOD"]` {
+					t.Errorf("%s drops the capabilities %s", name, got)
+				}
 			}
 			app := project.Services["s12"]
 			if app.Environment["KEY"] != "abc$$HOME=ok" || app.Volumes[0] != "data:/data" || app.Ports[0] != "127.0.0.1:8080:80" {
