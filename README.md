@@ -44,7 +44,15 @@ A Docker Engine that the server already has must be 28.3.3 or newer: an older on
 
 Arx runs as the service `arx`, with its own user. It can use Docker, which is the same as root access to the server: protect your access to arx like your access to root.
 
-Run the install command again to update. It keeps your data in `/var/lib/arx` and the settings that you change with `systemctl edit arx` and `systemctl edit arx-proxy`.
+Use the server only for arx and its apps: give no account to another person, and run no other program there. The proxy sends the visitors to ports on `127.0.0.1`, and such a port belongs to the first program that takes it. A program of another user could take a port while it is free, and get the password of the admin or the visitors of an app. Arx closes the ways that it can:
+
+- systemd keeps the port of arx, as the unit `arx.socket`, from the start of the server until you stop arx, also while arx starts again after a failure.
+- When arx ends in any way, the routes of the dashboard go, and the proxy sends nothing to the port of arx.
+- When a job leaves an app without a running container, the domain of the app goes: see [Public domains](#public-domains).
+
+It cannot close all of them: the port of an app is free for a moment in each deployment, and a program of another user can take it then and make the deployment fail.
+
+Run the install command again to update. It keeps your data in `/var/lib/arx` and the settings that you change with `systemctl edit arx`, `systemctl edit arx.socket` and `systemctl edit arx-proxy`.
 
 Before an update changes the schema of the database, arx saves a copy of the database next to it, which only arx can read (default on the VPS is `/var/lib/arx/arx.db.before-update`). The next such update replaces the copy. Until then the copy keeps, next to the key file that opens them, the encrypted secrets that you delete later: a webhook secret, the variables of a service, the key of a GitHub App. A stop of arx during the copy can leave a part of it, with `.new` at the end of the name. When the update works, you can delete the two files.
 
@@ -67,6 +75,20 @@ After the install, open `https://` and the IP address of the server, for example
 - If HTTPS does not come back, for example after a full disk, the file of the certificates can be damaged. Get new ones with `sudo systemctl stop arx-proxy`, `sudo rm /var/lib/arx-proxy/acme.json` and `sudo systemctl start arx-proxy`.
 
 [Traefik](https://traefik.io/traefik/) receives the visitors, as the service `arx-proxy`. It has its own user, and no access to Docker or to the data of arx. It uses about 120 MB of memory. An update of arx restarts it only when Traefik or its settings change.
+
+### Port of arx
+
+Arx listens on `127.0.0.1:8080`, and the proxy sends the visitors of the dashboard there. systemd opens the port and gives it to arx. For another port, run `sudo systemctl edit arx.socket` and write these lines. The empty value removes the port from before.
+
+```ini
+[Socket]
+ListenStream=
+ListenStream=127.0.0.1:9090
+```
+
+Then run `sudo systemctl restart arx.socket arx`.
+
+The setting `ARX_ADDR` of `systemctl edit arx` continues to work, but it is less safe: arx then opens the port itself, and systemd does not keep it. When arx ends without a stop, such as after a kill, the port is free until arx starts again, and only the removal of the routes keeps the proxy away from it. Run the installer again after you add or remove `ARX_ADDR`: it turns `arx.socket` off or on.
 
 ### Admin
 
@@ -152,7 +174,7 @@ The following settings apply to the only container or to `app` in a stack.
 
 - **Variables** use one `KEY=value` per line. Blank keeps existing values. A new list replaces all values. A single `-` clears them. A value can use the address or a variable of another service of the project: see [References in variables](#references-in-variables). Arx encrypts values in SQLite. Docker administrators can inspect the running container's environment. Use [a platform backup](#backups-and-recovery) to protect the database and its separate key file (default on the VPS is `/var/lib/arx/arx.db.key`). Keep the key private with mode 0600.
 - **Volumes** use one `name:/container/path` per line. Renaming or redeploying a service preserves its named volumes. Deleting a service removes its containers and its stack network but leaves volumes in Docker. A new service gets its own volumes. See [volume backup and restore](#named-volumes).
-- **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. To open the app to visitors, add a public domain: see [Public domains](#public-domains). Without one, use an SSH tunnel. Each service needs its own host port. After a change of the port, the old port stays with the service until its next deployment that ends well: its containers have the old port until then. Arx refuses its own port (8080, or the port of `ARX_ADDR`) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
+- **Port** accepts one TCP mapping such as `8081:80`. This binds port 8081 on the server's loopback address only. To open the app to visitors, add a public domain: see [Public domains](#public-domains). Without one, use an SSH tunnel. Each service needs its own host port. After a change of the port, the old port stays with the service until its next deployment that ends well: its containers have the old port until then. Arx refuses its own port (8080, or the one that you set: see [Port of arx](#port-of-arx)) and the ports below 1024: an app on the port of arx would get the password of the admin from the proxy.
 - **Public domain** and **Health check path** are optional, and both need a port: see [Public domains](#public-domains) and [Health checks](#health-checks).
 - **Limits** accept a number of CPU cores, such as `0.5` or `2`, and an amount of memory in MB, from 6. Blank means no limit. Docker refuses more cores than the server has. The container gets no swap past the memory limit: the kernel stops an app that needs more.
 
@@ -419,7 +441,7 @@ After the checks pass, the workflow signs `install.sh` and the versioned `checks
 
 | Variable   | Default          | Use                      |
 | ---------- | ---------------- | ------------------------ |
-| `ARX_ADDR` | `127.0.0.1:8080` | Address of the web page  |
+| `ARX_ADDR` | `127.0.0.1:8080` | Address of the web page, when arx opens the port itself. Without it, arx uses the socket that systemd gives: see [Port of arx](#port-of-arx) |
 | `ARX_BACKUP_PASSWORD_FILE` | None | Private password file for backup, verification and restore commands |
 | `ARX_DB`   | `arx.db`         | Path of the database file. Only one arx server can use a database: its lock is the file with `.lock` at the end, and a second server does not start |
 | `ARX_DOCKER_SOCKET` | `/var/run/docker.sock` | Socket of Docker Engine |

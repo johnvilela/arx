@@ -12,7 +12,7 @@
 # visitors on ports 80 and 443, and gets the HTTPS certificates from Let's
 # Encrypt, so you accept the terms of Let's Encrypt.
 # Run it again to update: it keeps the data in /var/lib/arx and the settings
-# of 'systemctl edit arx'.
+# of 'systemctl edit arx' and 'systemctl edit arx.socket'.
 #
 # Environment variables:
 #   ARX_RELEASE_URL   Folder with the files of the release, for a mirror.
@@ -33,6 +33,7 @@ release_key=/etc/arx/release.pub
 release_version=/etc/arx/release.version
 binary=/usr/local/bin/arx
 unit=/etc/systemd/system/arx.service
+socket_unit=/etc/systemd/system/arx.socket
 
 # The checksums are here, so a mirror cannot change Traefik.
 traefik_version=v3.8.3
@@ -367,7 +368,16 @@ install_files() {
     place 644 "$release_version" <"$temporary/release.version"
   fi
   place 755 "$binary" <"$temporary/$asset"
+  # systemd keeps the port of arx: see write_socket. With ARX_ADDR, a setting
+  # of 'systemctl edit arx', arx listens itself as before: systemd must not
+  # keep a port that arx does not use. The reload reads the newest settings.
+  requires=Requires=arx.socket
+  systemctl daemon-reload
+  case " $(systemctl show -p Environment --value arx)" in
+    *[\ \"]ARX_ADDR=*) requires="" ;;
+  esac
   write_unit | place 644 "$unit"
+  write_socket | place 644 "$socket_unit"
   install_backups
   # arx writes the routes here, and the proxy can only read them.
   install -d -o arx -g arx-proxy -m 2750 "$routes"
@@ -457,12 +467,19 @@ write_unit() {
 # Change the settings with 'systemctl edit arx'.
 [Unit]
 Description=arx
-After=network-online.target docker.service
+# After the proxy, which removes the routes of an arx that ended with the
+# server: see ExecStartPre there.
+After=network-online.target docker.service arx-proxy.service
 Wants=network-online.target docker.service
+$requires
 
 [Service]
 Type=notify
 ExecStart=/usr/local/bin/arx
+# The proxy sends the password of the admin to the address in this file. arx
+# removes it at its end. systemd removes it when arx ends in another way,
+# such as a kill or a server without memory.
+ExecStopPost=/bin/rm -f $routes/dashboard.yml
 Environment=ARX_DB=/var/lib/arx/arx.db
 Environment=ARX_ROUTES=$routes
 Environment=ARX_PUBLIC_IP=$public_ip
@@ -515,6 +532,24 @@ WantedBy=multi-user.target
 EOF
 }
 
+# While arx does not run, another program of the server could take its port,
+# and the proxy would send it the password of the admin. So systemd keeps the
+# port: it opens the socket before arx starts, gives it to each new arx, and
+# keeps it while arx starts again after a failure. A stop of arx frees the
+# port: nothing needs the socket then.
+write_socket() {
+  cat <<'EOF'
+# install.sh writes this file again on each update.
+# Change the address with 'systemctl edit arx.socket'.
+[Unit]
+Description=Port of arx
+StopWhenUnneeded=yes
+
+[Socket]
+ListenStream=127.0.0.1:8080
+EOF
+}
+
 write_proxy_unit() {
   cat <<'EOF'
 # install.sh writes this file again on each update.
@@ -527,12 +562,20 @@ Wants=network-online.target
 [Service]
 Type=notify
 Environment=ARX_ACME_URL=https://acme-v02.api.letsencrypt.org/directory
+# The routes of an arx that ended with the server, such as without power,
+# have the address of arx. They go before the proxy reads them: arx writes
+# them again when it starts. Only root can do it: the proxy cannot write
+# the folder.
+ExecStartPre=+/bin/sh -c 'systemctl is-active --quiet arx || rm -f /var/lib/arx-routes/dashboard.yml'
 # Port 80 answers Let's Encrypt and sends the visitors to port 443. A
 # certificate for an address, and not for a domain, is always a short one.
+# The proxy follows each change of the routes at once, and not 2 seconds
+# after the change before: a route that arx removed must not stay.
 ExecStart=/usr/local/bin/arx-proxy \
   --global.checknewversion=false \
   --global.sendanonymoususage=false \
   --log.nocolor=true \
+  --providers.providersthrottleduration=0 \
   --providers.file.directory=/var/lib/arx-routes \
   --entrypoints.web.address=:80 \
   --entrypoints.web.http.redirections.entrypoint.to=websecure \
@@ -595,9 +638,19 @@ start_service() {
   systemctl daemon-reload
   systemctl enable "$1"
   systemctl "$2" "$1" || {
-    journalctl -u "$1" -n 10 --no-pager -o cat
+    # Not -u: it can lose the line of the helper of systemd that says why
+    # the socket got no port. Only root writes the lines with UNIT here.
+    journalctl -n 10 --no-pager -o cat _SYSTEMD_UNIT="$1.service" + _UID=0 UNIT="$1.service" UNIT="$1.socket"
     return 1
   }
+}
+
+# An arx that listens itself has the port of ARX_ADDR: systemd frees the one
+# that it kept for the arx from before. See install_files.
+start_arx() {
+  systemctl daemon-reload
+  grep -q '^Requires=arx.socket$' "$unit" || systemctl stop arx.socket
+  start_service arx restart
 }
 
 # The apps are offline while the proxy restarts, so do it only when needed.
@@ -732,7 +785,7 @@ main() {
   if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status | grep -q "Status: active"; then
     step "Open ports 80 and 443 in ufw" open_ufw
   fi
-  step "Start arx" start_service arx restart
+  step "Start arx" start_arx
   step "Start the proxy" start_proxy
   https=""
   if [ -n "$public_ip" ]; then

@@ -16,7 +16,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,6 +109,156 @@ func TestRunListensOnLocalhostByDefault(t *testing.T) {
 		t.Errorf("output = %q, want the address 127.0.0.1:8080", line)
 	}
 }
+
+// given makes the descriptor of file the one that systemd gives, as the
+// copy that a new process gets: it stays open in the programs that arx
+// starts. It returns what the descriptor is, and the variables of systemd.
+func given(t *testing.T, file interface {
+	File() (*os.File, error)
+	Close() error
+}) (string, map[string]string) {
+	t.Helper()
+	defer file.Close()
+	own, err := file.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	fd, err := syscall.Dup(int(own.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := inherited
+	inherited = uintptr(fd)
+	t.Cleanup(func() { inherited = before })
+	return open(fd), map[string]string{"LISTEN_PID": strconv.Itoa(os.Getpid()), "LISTEN_FDS": "1"}
+}
+
+// open tells what a descriptor is, or nothing when it is closed. Each
+// socket has another number.
+func open(fd int) string {
+	name, _ := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+	return name
+}
+
+// systemd keeps the port of arx and gives the socket to each new arx: no
+// other program of the server can take the port between two runs.
+func TestRunServesOnTheSocketOfSystemd(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket, settings := given(t, ln.(*net.TCPListener))
+	line, stop := start(t, settings)
+	if want := "arx is listening on http://" + ln.Addr().String() + " "; !strings.HasPrefix(line, want) {
+		t.Fatalf("output = %q, want %q", line, want)
+	}
+	res, err := http.Get("http://" + ln.Addr().String() + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want 200", res.StatusCode)
+	}
+	// Docker and Git must not get the socket: arx serves on a copy that
+	// closes in each program that it starts.
+	if now := open(int(inherited)); now == socket {
+		t.Errorf("the descriptor of systemd is still %s: the programs that arx starts get it", now)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+}
+
+// The variables of systemd stay in the environment of the programs that a
+// service starts. They are for arx only when they name its process and one
+// socket: with other values, the descriptor is a file of somebody else.
+func TestRunIgnoresADescriptorThatIsNotForIt(t *testing.T) {
+	for name, values := range map[string]map[string]string{
+		"another process": {"LISTEN_PID": strconv.Itoa(os.Getppid())},
+		"no process":      {"LISTEN_PID": ""},
+		"no socket":       {"LISTEN_FDS": "0"},
+		"two sockets":     {"LISTEN_FDS": "2"},
+		"not a number":    {"LISTEN_FDS": "1 "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			socket, settings := given(t, ln.(*net.TCPListener))
+			defer syscall.Close(int(inherited))
+			maps.Copy(settings, values)
+			// The port is in use or free: the address is in the output or in the error.
+			line, stop := start(t, settings)
+			if err := stop(); err != nil {
+				line += err.Error()
+			}
+			if !strings.Contains(line, "127.0.0.1:8080") || strings.Contains(line, ln.Addr().String()) {
+				t.Errorf("output = %q, want the address 127.0.0.1:8080", line)
+			}
+			if now := open(int(inherited)); now != socket {
+				t.Errorf("the descriptor is %q, want %q as before", now, socket)
+			}
+		})
+	}
+}
+
+// With ARX_ADDR, arx listens itself, as before systemd kept the port: the
+// setting of 'systemctl edit arx' continues to work. The socket of systemd
+// closes also then.
+func TestRunListensOnItsOwnAddressWhenItHasOne(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket, settings := given(t, ln.(*net.TCPListener))
+	settings["ARX_ADDR"] = "127.0.0.1:0"
+	line, stop := start(t, settings)
+	if !strings.HasPrefix(line, "arx is listening on http://127.0.0.1:") || strings.Contains(line, ln.Addr().String()) {
+		t.Errorf("output = %q, want another port than the one of systemd", line)
+	}
+	if now := open(int(inherited)); now == socket {
+		t.Errorf("the descriptor of systemd is still %s: the programs that arx starts get it", now)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run after cancel = %v, want nil", err)
+	}
+}
+
+// A descriptor that is no TCP socket, such as after a wrong edit of
+// arx.socket: arx tells it and does not serve.
+func TestRunRefusesADescriptorThatIsNoTCPSocket(t *testing.T) {
+	t.Run("a file", func(t *testing.T) {
+		file, err := os.Create(filepath.Join(t.TempDir(), "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, settings := given(t, plain{file})
+		_, stop := start(t, settings)
+		if err := stop(); err == nil || !strings.Contains(err.Error(), "the socket of systemd") {
+			t.Errorf("error = %v, want the socket of systemd", err)
+		}
+	})
+	t.Run("a Unix socket", func(t *testing.T) {
+		ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "socket"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, settings := given(t, ln.(*net.UnixListener))
+		_, stop := start(t, settings)
+		if err := stop(); err == nil || !strings.Contains(err.Error(), "TCP") {
+			t.Errorf("error = %v, want the reason", err)
+		}
+	})
+}
+
+// plain gives the file itself: only a socket makes a copy.
+type plain struct{ file *os.File }
+
+func (p plain) File() (*os.File, error) { return p.file, nil }
+func (plain) Close() error              { return nil }
 
 func TestRunFailsOnBadSettings(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing", "file")

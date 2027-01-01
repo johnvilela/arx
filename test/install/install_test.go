@@ -6,6 +6,7 @@ package install
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -25,6 +26,10 @@ const ip = "127.0.0.2"
 // The dashboard, by the address of the server and by its domain.
 const byIP, byDomain = "curl -sS -m 5 https://" + ip, "curl -sS -m 5 --resolve arx.example.com:443:127.0.0.1 https://arx.example.com"
 
+// The proxy answers 404 until the arx that started gives it the routes of the
+// dashboard: online waits for them.
+const online = "for i in $(seq 40); do " + byIP + "/healthz 2>/dev/null | grep -qx ok && " + byDomain + "/healthz 2>/dev/null | grep -qx ok && break; sleep 0.25; done; " + byIP + "/healthz; " + byDomain + "/healthz"
+
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
 	out, err := exec.Command("docker", args...).CombinedOutput()
@@ -32,6 +37,13 @@ func docker(t *testing.T, args ...string) string {
 		t.Fatalf("docker %s: %v\n%s", args[0], err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// holder is a script that names the user of the socket that listens on a
+// port of 127.0.0.1. It says nothing when the port is free. /proc has the
+// port in hexadecimal.
+func holder(port int) string {
+	return fmt.Sprintf(`awk '$2 == "0100007F:%04X" && $4 == "0A" { print $8 }' /proc/net/tcp | xargs -r id -nu`, port)
 }
 
 type server struct{ id string }
@@ -214,6 +226,10 @@ func TestInstall(t *testing.T) {
 			s.want(t, login, "401")
 
 			s.ok(t, "systemctl stop arx") // like a new server
+			// A stop is a stop: systemd frees the port of arx, and a connection
+			// does not start arx again.
+			s.fails(t, "curl -sS -m 2 http://127.0.0.1:8080/healthz", "onnect")
+			s.want(t, "systemctl is-active arx arx.socket; "+holder(8080), "inactive\ninactive")
 			screen := s.inTerminal(t, pipe, [2]string{"Email: ", "admin@example.com"},
 				[2]string{"Password: ", "weak"}, [2]string{"Password: ", "gardenriverlantern"}, [2]string{"Repeat the password: ", "gardenriverlantern"})
 			if strings.Contains(screen, "gardenriverlantern") {
@@ -231,6 +247,8 @@ func TestInstall(t *testing.T) {
 			s.want(t, home("8080"), "Log out")
 			s.want(t, "systemctl is-active arx", "active")
 			s.want(t, "systemctl is-enabled arx", "enabled")
+			// The port is of systemd, which gives the socket to arx.
+			s.want(t, "systemctl is-active arx.socket; "+holder(8080), "active\nroot")
 			s.want(t, "curl -fsS http://127.0.0.1:8080/healthz", "ok")
 			s.want(t, "stat -c %U /proc/$(pidof arx)", "arx")
 			s.want(t, "systemctl is-enabled docker", "enabled")
@@ -279,6 +297,41 @@ func TestInstall(t *testing.T) {
 			s.want(t, byIP+"/healthz", "ok")
 			s.want(t, "curl -sS -m 10 -H 'Cookie: "+session+"' https://"+ip+"/ | grep -o 'HTTPS works'", "HTTPS works")
 
+			// arx ends without its clean exit, like after a kill or on a server
+			// without memory. The proxy has the routes of the dashboard no more,
+			// and systemd keeps the port for the next arx: another user of the
+			// server cannot take it, and gets no password of the admin.
+			const since = "systemctl show -p ActiveEnterTimestampMonotonic --value arx.socket"
+			const status = "curl -sk -m 2 -o /dev/null -w '%{http_code}' "
+			const login404 = status + "https://" + ip + "/login; echo; " + status + "--resolve arx.example.com:443:127.0.0.1 https://arx.example.com/login"
+			// After a kill, arx stays down during the checks, and not for 5 seconds.
+			const slow = "mkdir -p /etc/systemd/system/arx.service.d && printf '[Service]\\nRestartSec=60\\n' > /etc/systemd/system/arx.service.d/slow.conf && systemctl daemon-reload"
+			const fast = "rm /etc/systemd/system/arx.service.d/slow.conf && systemctl daemon-reload && systemctl start arx"
+			kept := s.ok(t, since)
+			s.ok(t, slow+" && kill -KILL $(pidof arx)")
+			// The proxy follows the change a moment later.
+			s.want(t, "for i in $(seq 20); do [ \"$("+status+"https://"+ip+"/login)\" = 404 ] && break; sleep 0.2; done; "+login404, "404\n404")
+			s.want(t, "ls /var/lib/arx-routes; "+holder(8080)+"; "+since, "root\n"+kept)
+			for _, address := range []string{"127.0.0.1:8080", "0.0.0.0:8080", "8080"} {
+				s.fails(t, "timeout 5 runuser -u guest -- systemd-socket-activate -l "+address+" true", "Address already in use")
+			}
+			// The next arx gets the socket. So does each arx after a restart: the
+			// port is never free.
+			s.ok(t, fast+" && systemctl restart arx")
+			s.want(t, since+"; "+online, kept+"\nok\nok")
+
+			// The server ended without a stop of arx, like without power, and the
+			// routes of the dashboard stayed. The proxy removes them before it
+			// reads them, but not the routes of an arx that runs.
+			s.ok(t, "systemctl restart arx-proxy && test -e /var/lib/arx-routes/dashboard.yml")
+			s.ok(t, "systemctl stop arx && runuser -u arx -- cp /etc/hostname /var/lib/arx-routes/dashboard.yml && systemctl restart arx-proxy && test ! -e /var/lib/arx-routes/dashboard.yml")
+			// A server from before arx.socket, where arx has the port itself: the
+			// update gives the port to systemd.
+			s.ok(t, "sed -i '/^Requires=arx.socket$/d' /etc/systemd/system/arx.service && rm /etc/systemd/system/arx.socket && systemctl daemon-reload && systemctl start arx")
+			s.want(t, holder(8080), "arx")
+			s.ok(t, pipe)
+			s.want(t, "systemctl is-active arx.socket; "+holder(8080)+"; "+online, "active\nroot\nok\nok")
+
 			// A bad download keeps the version that runs.
 			pid := s.ok(t, "pidof arx")
 			s.fails(t, "cp -r /release /bad && for f in /bad/arx-*; do echo x >> $f; done; cat /repo/install.sh | ARX_RELEASE_URL=file:///bad sh", "checksum")
@@ -298,6 +351,15 @@ func TestInstall(t *testing.T) {
 			if s.ok(t, "pidof arx") == pid {
 				t.Error("the update did not start the new version")
 			}
+			// With ARX_ADDR arx listens itself, as before arx.socket, and systemd
+			// keeps no port. After a kill another user can take the port of arx,
+			// but the proxy sends nothing there: the routes are gone.
+			s.want(t, "systemctl is-active arx.socket; "+holder(8080)+"; "+holder(9090), "inactive\narx")
+			s.ok(t, slow+" && kill -KILL $(pidof arx); for i in $(seq 50); do [ -e /var/lib/arx-routes/dashboard.yml ] || break; sleep 0.1; done; sleep 0.5")
+			s.ok(t, "systemd-run --unit=thief --uid=guest systemd-socket-activate -l 127.0.0.1:9090 touch /tmp/stolen && sleep 0.5")
+			s.want(t, holder(9090)+"; "+login404+"; echo; ls /tmp/stolen 2>/dev/null", "guest\n404\n404")
+			s.ok(t, "systemctl stop thief && "+fast)
+			s.want(t, holder(9090)+"; curl -fsS http://127.0.0.1:9090/healthz", "arx\nok")
 
 			// The installer starts a Docker that is installed and stopped.
 			s.ok(t, "systemctl disable --now docker.service docker.socket")
@@ -320,8 +382,10 @@ func TestInstall(t *testing.T) {
 			s.ok(t, "echo '# old' >> /etc/systemd/system/arx-proxy.service && printf '[Service]\\nEnvironment=ARX_ADDR=bad\\n' > /etc/systemd/system/arx.service.d/z.conf")
 			s.fails(t, pipe, "address bad")
 			s.want(t, "pidof arx-proxy", proxyPID)
-			s.ok(t, "rm /etc/systemd/system/arx.service.d/z.conf")
+			// The port moves from ARX_ADDR to arx.socket, so systemd keeps it.
+			s.ok(t, "rm /etc/systemd/system/arx.service.d/*.conf && mkdir /etc/systemd/system/arx.socket.d && printf '[Socket]\\nListenStream=\\nListenStream=127.0.0.1:9090\\n' > /etc/systemd/system/arx.socket.d/override.conf")
 			s.ok(t, pipe)
+			s.want(t, "systemctl is-active arx.socket; "+holder(8080)+"; "+holder(9090), "active\nroot")
 			unitPID := s.ok(t, "pidof arx-proxy")
 			s.ok(t, "printf '#!/bin/sh\\necho Version: 1.0.0\\n' > /old && chmod 755 /old && mv /old /usr/local/bin/arx-proxy")
 			s.ok(t, pipe)
@@ -338,8 +402,8 @@ func TestInstall(t *testing.T) {
 			docker(t, "restart", "-t", "30", s.id)
 			s.waitForBoot(t)
 			s.want(t, "ls /run/before-reboot 2>/dev/null", "")
-			s.want(t, "systemctl is-active arx docker arx-proxy", "active\nactive\nactive")
-			s.want(t, "for i in $(seq 20); do "+byIP+"/healthz 2>/dev/null && break; sleep 0.5; done; "+byDomain+"/healthz; "+redirect, "ok\nok\n301 https://"+ip+"/login")
+			s.want(t, "systemctl is-active arx docker arx-proxy arx.socket; "+holder(9090), "active\nactive\nactive\nactive\nroot")
+			s.want(t, online+"; "+redirect, "ok\nok\n301 https://"+ip+"/login")
 			if after := serials(); after != before {
 				t.Errorf("the certificates changed after a reboot:\n%s\n%s", before, after)
 			}
@@ -357,8 +421,8 @@ func TestInstall(t *testing.T) {
 			s.want(t, byIP+"/healthz", "ok")
 
 			// The port of the new settings is in use.
-			s.ok(t, "systemctl stop arx && rm -r /etc/systemd/system/arx.service.d && printf '[Service]\\nEnvironment=ARX_DB=/var/lib/other.db ARX_ADDR=127.0.0.1:8080\\nExecStart=/usr/local/bin/arx\\n' > /etc/systemd/system/other.service && systemctl daemon-reload && systemctl start other && sleep 1 && curl -fsS http://127.0.0.1:8080/healthz")
-			s.fails(t, pipe, "address already in use")
+			s.ok(t, "systemctl stop arx && rm -r /etc/systemd/system/arx.service.d /etc/systemd/system/arx.socket.d && printf '[Service]\\nEnvironment=ARX_DB=/var/lib/other.db ARX_ADDR=127.0.0.1:8080\\nExecStart=/usr/local/bin/arx\\n' > /etc/systemd/system/other.service && systemctl daemon-reload && systemctl start other && sleep 1 && curl -fsS http://127.0.0.1:8080/healthz")
+			s.fails(t, pipe, "Address already in use")
 			// The other program would get the password of the admin: without
 			// the routes, the proxy sends it no request.
 			s.want(t, "ls /var/lib/arx-routes; curl -sk -m 5 -o /dev/null -w '%{http_code}' https://"+ip+"/healthz", "404")

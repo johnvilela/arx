@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"runtime"
 	"slices"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -26,6 +27,10 @@ import (
 
 // The tests replace exit.
 var exit = os.Exit
+
+// inherited is the descriptor of the socket that systemd gives to arx: see
+// sd_listen_fds(3). The tests replace it.
+var inherited uintptr = 3
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -101,10 +106,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 		return fmt.Errorf("connect to Docker Engine: %w", err)
 	}
 
-	// Only this machine can connect, unless the user sets another address.
-	ln, err := net.Listen("tcp", cmp.Or(getenv("ARX_ADDR"), "127.0.0.1:8080"))
+	ln, err := listen(getenv)
 	if err != nil {
 		return err
+	}
+	// The routes and the check of the ports need a TCP port. A wrong edit
+	// of arx.socket can give another kind of socket.
+	address, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return fmt.Errorf("arx needs a TCP socket, and systemd gave %s: correct ListenStream in arx.socket", ln.Addr().Network())
 	}
 	var dashboard *proxy.Dashboard
 	if routes != "" {
@@ -122,7 +132,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	jobs := runner.New(db, socket, path+".logs")
 	// No service can have the port where arx really listens.
 	jobs.Proxy = dashboard
-	jobs.Port = ln.Addr().(*net.TCPAddr).Port
+	jobs.Port = address.Port
 	worker := make(chan struct{})
 	go func() {
 		defer close(worker)
@@ -133,6 +143,30 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	cancel()
 	<-worker
 	return err
+}
+
+// listen returns the socket where arx serves. On a server, systemd keeps
+// the port and gives the socket to each new arx: see arx.socket in
+// install.sh. While arx does not run, no other program of the server can
+// take the port and get the password of the admin from the proxy. Without
+// systemd, or with ARX_ADDR, arx opens the socket itself.
+func listen(getenv func(string) string) (net.Listener, error) {
+	addr := getenv("ARX_ADDR")
+	// systemd sets the variables for one process, and that process gives
+	// them to the programs that it starts, where the descriptor is another
+	// file. They are for arx only when LISTEN_PID names it. arx.socket has
+	// one socket.
+	if getenv("LISTEN_PID") == strconv.Itoa(os.Getpid()) && getenv("LISTEN_FDS") == "1" {
+		// arx serves on a copy. The descriptor closes here: it would stay
+		// open in the programs that arx starts, such as Docker and Git.
+		socket := os.NewFile(inherited, "the socket of systemd")
+		defer socket.Close()
+		if addr == "" {
+			return net.FileListener(socket)
+		}
+	}
+	// Only this machine can connect, unless the user sets another address.
+	return net.Listen("tcp", cmp.Or(addr, "127.0.0.1:8080"))
 }
 
 // notifyReady tells systemd that arx accepts connections. The socket is
