@@ -224,6 +224,17 @@ Keep a separate, secure copy of the password off the server. On a replacement se
 
 Use a new filename for every backup. Copy completed archives off the VPS and test recovery on an isolated server. Keep archives and the password away from the apps. Anyone with both can read all the saved secrets.
 
+### Verify an archive
+
+Run `arx verify FILE` with the backup password file. The command detects the archive type and checks the entire encrypted file. You can run it while arx and the apps are online. It needs read access to both files and a writable temporary directory.
+
+```sh
+sudo runuser -u arx -- env ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass /usr/local/bin/arx verify /var/lib/arx/config.age
+sudo env ARX_BACKUP_PASSWORD_FILE=/var/lib/arx/backup.pass /usr/local/bin/arx verify /root/7-data.age
+```
+
+Success is silent and returns exit code 0. For configuration backups, arx checks a temporary copy of the database, its schema version and the key for encrypted settings. For volumes, arx checks the archive entries and links in a temporary directory with empty files. It discards file contents as it reads them. A test restore on a separate server also checks that your apps can use the data.
+
 ### Platform configuration
 
 Run this while arx is online. Use a new file for each backup.
@@ -304,7 +315,7 @@ Push a tag, for example `v0.1.0`, to publish a release.
 | Variable   | Default          | Use                      |
 | ---------- | ---------------- | ------------------------ |
 | `ARX_ADDR` | `127.0.0.1:8080` | Address of the web page  |
-| `ARX_BACKUP_PASSWORD_FILE` | None | Private password file for backup and restore commands |
+| `ARX_BACKUP_PASSWORD_FILE` | None | Private password file for backup, verification and restore commands |
 | `ARX_DB`   | `arx.db`         | Path of the database file. Only one arx server can use a database: its lock is the file with `.lock` at the end, and a second server does not start |
 | `ARX_DOCKER_SOCKET` | `/var/run/docker.sock` | Socket of Docker Engine |
 | `ARX_ROUTES` | | Folder of the routes for Traefik. Without it, the page has no domain section |

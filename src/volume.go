@@ -16,13 +16,18 @@ import (
 	"arx/src/docker"
 )
 
+func volumeID(service, name string) (int64, bool) {
+	id, _ := strconv.ParseInt(service, 10, 64)
+	return id, id > 0 && strconv.FormatInt(id, 10) == service && deploy.ValidSettings("", name+":/data", "") && !strings.ContainsAny(name, "\n:")
+}
+
 func volumeCommand(ctx context.Context, path, socket string, args []string) error {
 	if len(args) != 4 || args[0] != "backup" && args[0] != "restore" {
 		return errors.New("usage: arx volume backup|restore SERVICE_ID NAME FILE")
 	}
-	id, _ := strconv.ParseInt(args[1], 10, 64)
 	name, file := args[2], args[3]
-	if id <= 0 || strconv.FormatInt(id, 10) != args[1] || !deploy.ValidSettings("", name+":/data", "") || strings.ContainsAny(name, "\n:") {
+	id, ok := volumeID(args[1], name)
+	if !ok {
 		return errors.New("invalid service or volume")
 	}
 	// As root, never create a lock or SQLite sidecar that the server user

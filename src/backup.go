@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -17,6 +18,28 @@ import (
 // The encrypted stream holds a header, a key length (zero or 32), the
 // key, and one complete SQLite database with no WAL.
 const configHeader = "arx config 1\n"
+
+func verifyBackup(ctx context.Context, file string) error {
+	dir, err := os.MkdirTemp("", ".arx-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	return readBackup(ctx, file, func(r io.Reader) error {
+		stream := bufio.NewReader(r)
+		header, _ := stream.Peek(len(configHeader))
+		if string(header) != configHeader {
+			return extractVolume(stream, dir, "")
+		}
+		stage := filepath.Join(dir, "arx.db")
+		if err := unpackConfig(stream, stage); err != nil {
+			return err
+		}
+		// unpackConfig has authenticated the entire stream before SQLite opens it.
+		_, err := checkSnapshot(ctx, stage, stage+".key")
+		return err
+	})
+}
 
 func configuration(ctx context.Context, action, path, file string) error {
 	dir, err := os.MkdirTemp(filepath.Dir(path), ".arx-")
@@ -61,14 +84,7 @@ func snapshot(ctx context.Context, path, stage, file string) error {
 	if err != nil {
 		return err
 	}
-	var key []byte
-	db, err := sql.Open("sqlite", databaseURI(stage)+"?mode=ro")
-	if err == nil {
-		if err = storage.CheckBackup(ctx, db); err == nil {
-			key, err = catalog.BackupKey(ctx, db, path+".key")
-		}
-		err = errors.Join(err, db.Close())
-	}
+	key, err := checkSnapshot(ctx, stage, path+".key")
 	if err != nil {
 		return err
 	}
@@ -82,6 +98,18 @@ func snapshot(ctx context.Context, path, stage, file string) error {
 		})
 	}
 	return err
+}
+
+func checkSnapshot(ctx context.Context, stage, keyPath string) ([]byte, error) {
+	var key []byte
+	db, err := sql.Open("sqlite", databaseURI(stage)+"?mode=ro")
+	if err == nil {
+		if err = storage.CheckBackup(ctx, db); err == nil {
+			key, err = catalog.BackupKey(ctx, db, keyPath)
+		}
+		err = errors.Join(err, db.Close())
+	}
+	return key, err
 }
 
 func unpackConfig(r io.Reader, stage string) error {

@@ -46,10 +46,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 	if len(args) == 2 && (args[0] == "backup" || args[0] == "restore") {
 		return configuration(ctx, args[0], path, args[1])
 	}
+	if len(args) == 2 && args[0] == "verify" {
+		return verifyBackup(ctx, args[1])
+	}
 	ifMissing := slices.Equal(args, []string{"admin", "--if-missing"})
 	isAdmin := ifMissing || slices.Equal(args, []string{"admin"})
 	if len(args) > 0 && !isAdmin {
-		return errors.New("usage: arx [admin [--if-missing] | backup FILE | restore FILE | volume backup|restore SERVICE_ID NAME FILE]")
+		return errors.New("usage: arx [admin [--if-missing] | backup FILE | restore FILE | verify FILE | volume backup|restore SERVICE_ID NAME FILE]")
 	}
 	routes := getenv("ARX_ROUTES")
 	if !isAdmin {

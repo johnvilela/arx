@@ -99,7 +99,10 @@ func safeVolumeLink(root *os.Root, path, target string) bool {
 
 // dir is a new, private staging directory. Even a link followed by a
 // second entry below it cannot write outside the staging directory.
+// An empty name verifies the archive using only a temporary tree of
+// directories, links and empty files. No Docker access or root required.
 func extractVolume(r io.Reader, dir, name string) error {
+	verify := name == ""
 	var space syscall.Statfs_t
 	root, err := os.OpenRoot(dir)
 	if err == nil {
@@ -112,7 +115,18 @@ func extractVolume(r io.Reader, dir, name string) error {
 	free := int64(space.Bavail) * space.Bsize
 	tr := tar.NewReader(r)
 	h, err := tr.Next()
-	if err != nil || h.Name != name || h.Typeflag != tar.TypeDir || !safeVolumeHeader(h) {
+	if err != nil || h.Typeflag != tar.TypeDir || !safeVolumeHeader(h) {
+		return errVolumeArchive
+	}
+	if verify {
+		project, volume, _ := strings.Cut(h.Name, "_")
+		id, prefix := strings.CutPrefix(project, "arx-s")
+		if _, valid := volumeID(id, volume); !prefix || !valid {
+			return errVolumeArchive
+		}
+		name = h.Name
+	}
+	if h.Name != name {
 		return errVolumeArchive
 	}
 	directory := h
@@ -132,17 +146,22 @@ func extractVolume(r io.Reader, dir, name string) error {
 					return fmt.Errorf("%w: %q", errVolumeArchive, path)
 				}
 			}
+			if verify {
+				return nil
+			}
 			return volumeMetadata(root, ".", directory)
 		}
 		if err != nil {
 			return err
 		}
 		path, ok := strings.CutPrefix(h.Name, name+"/")
-		if !ok || path == "." || !fs.ValidPath(path) || !safeVolumeHeader(h) || h.Size > free || !directories[filepath.Dir(path)] {
+		if !ok || path == "." || !fs.ValidPath(path) || !safeVolumeHeader(h) || !directories[filepath.Dir(path)] || !verify && h.Size > free {
 			return fmt.Errorf("%w: %q", errVolumeArchive, h.Name)
 		}
-		free -= h.Size
-		if err := extractEntry(root, path, name, h, tr); err != nil {
+		if !verify {
+			free -= h.Size
+		}
+		if err := extractEntry(root, path, name, h, tr, verify); err != nil {
 			return fmt.Errorf("%q: %w", path, err)
 		}
 		switch h.Typeflag {
@@ -154,7 +173,7 @@ func extractVolume(r io.Reader, dir, name string) error {
 	}
 }
 
-func extractEntry(root *os.Root, path, name string, h *tar.Header, r io.Reader) error {
+func extractEntry(root *os.Root, path, name string, h *tar.Header, r io.Reader, verify bool) error {
 	var err error
 	switch h.Typeflag {
 	case tar.TypeDir:
@@ -163,7 +182,9 @@ func extractEntry(root *os.Root, path, name string, h *tar.Header, r io.Reader) 
 		var f *os.File
 		f, err = root.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if err == nil {
-			_, err = io.Copy(f, r)
+			if !verify {
+				_, err = io.Copy(f, r)
+			}
 			err = errors.Join(err, f.Close())
 		}
 	case tar.TypeSymlink:
@@ -183,7 +204,7 @@ func extractEntry(root *os.Root, path, name string, h *tar.Header, r io.Reader) 
 	default:
 		return errVolumeArchive
 	}
-	if err != nil {
+	if err != nil || verify {
 		return err
 	}
 	return volumeMetadata(root, path, h)

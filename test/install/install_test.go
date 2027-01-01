@@ -452,6 +452,7 @@ func TestApp(t *testing.T) {
 	chown 1001:101 "$dir/rows"
 	chmod 640 "$dir/rows"
 	`+backup+`
+	ARX_BACKUP_PASSWORD_FILE=/release/password arx verify /release/data.age
 	docker rm "$app"
 	docker volume rm "$name"
 	`+volume+`restore 1 data /release/data.age
