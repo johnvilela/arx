@@ -40,6 +40,8 @@ Before replacing the binary, the installer records the signed version in `/etc/a
 
 The installer adds [Docker Engine](https://docs.docker.com/engine/) from the packages of Docker when the server does not have it (Debian, Ubuntu, Fedora, RHEL, CentOS, Rocky Linux and AlmaLinux). On another distribution, install Docker Engine, the Compose and Buildx plugins, and Git first.
 
+A Docker Engine that the server already has must be 28.3.3 or newer: an older one lets other hosts of the same network segment reach the ports of the apps, which arx publishes only on `127.0.0.1`. The installer stops on an older one before it changes the server: update Docker Engine, then run the installer again.
+
 Arx runs as the service `arx`, with its own user. It can use Docker, which is the same as root access to the server: protect your access to arx like your access to root.
 
 Run the install command again to update. It keeps your data in `/var/lib/arx` and the settings that you change with `systemctl edit arx` and `systemctl edit arx-proxy`.

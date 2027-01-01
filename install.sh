@@ -7,9 +7,10 @@
 #
 # The script downloads the newest release, checks it, and runs it as a
 # service with its own user. It installs Docker Engine from the packages of
-# Docker when the server does not have it. Traefik runs as the service
-# arx-proxy: it receives the visitors on ports 80 and 443, and gets the HTTPS
-# certificates from Let's Encrypt, so you accept the terms of Let's Encrypt.
+# Docker when the server does not have it, and stops when the server has one
+# older than 28.3.3. Traefik runs as the service arx-proxy: it receives the
+# visitors on ports 80 and 443, and gets the HTTPS certificates from Let's
+# Encrypt, so you accept the terms of Let's Encrypt.
 # Run it again to update: it keeps the data in /var/lib/arx and the settings
 # of 'systemctl edit arx'.
 #
@@ -255,9 +256,24 @@ find_public_ip() {
   fi
 }
 
+# Docker publishes the port of each app only on 127.0.0.1, for the proxy.
+# Docker Engine before 28.0.0 lets the hosts of the same network segment reach
+# such a port, and a reload of firewalld opens it again before 28.3.3. A
+# version that the installer cannot read counts as an old one.
+check_docker() {
+  engine=$(dockerd --version 2>/dev/null | sed -n '1s/^Docker version \([^ ,]*\).*/\1/p')
+  # A test version comes before its release: 28.3.3-rc.1 is older than 28.3.3.
+  minimum=28.3.3
+  case "$engine" in *-*) minimum=28.3.4 ;; esac
+  echo "${engine%%[-+]*}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' &&
+    printf '%s\n' "$minimum" "${engine%%[-+]*}" | sort -V -C ||
+    fail "Docker Engine ${engine:-of an unknown version} is not safe for arx: before 28.3.3, other hosts of the same network can reach the ports of the apps, which arx opens only on 127.0.0.1. Update Docker Engine to 28.3.3 or newer and run the installer again"
+}
+
 set_up_docker() {
   if ! command -v dockerd; then
     install_docker "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin git"
+    check_docker
   elif ! docker compose version || ! docker buildx version || ! command -v git; then
     install_docker "docker-buildx-plugin docker-compose-plugin git"
   fi
@@ -688,6 +704,9 @@ main() {
   flock -n 9 || fail "an arx installer is already running"
   [ -z "${ARX_PUBLIC_IP:-}" ] || is_ipv4 "$ARX_PUBLIC_IP" || fail "ARX_PUBLIC_IP is not an IPv4 address"
   check_ports
+  # Before the first change: the installer installs Docker Engine, and never
+  # updates the one that the server already has.
+  if command -v dockerd >/dev/null 2>&1; then check_docker; fi
   public_ip=$(find_public_ip)
 
   update=""

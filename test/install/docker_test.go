@@ -79,3 +79,46 @@ func TestDockerKey(t *testing.T) {
 		})
 	}
 }
+
+// Docker Engine before 28.3.3 lets a neighbour in the network of the server
+// reach the ports of the apps, which arx publishes only on 127.0.0.1. The
+// installer stops on a server that has one, before it changes the server.
+func TestOldDocker(t *testing.T) {
+	t.Parallel()
+	s := start(t, vps(t, "debian:12")...)
+	s.waitForBoot(t)
+	// A program in the place of Docker Engine: it answers with the text of /answer.
+	s.ok(t, `sed '$d' /repo/install.sh > /functions.sh
+	printf '#!/bin/sh\ncat /answer\n' > /dockerd
+	chmod 755 /dockerd
+	cp /dockerd /usr/local/bin/dockerd`)
+	answer := func(version string) string {
+		return "echo 'Docker version " + version + ", build 0123abc' > /answer; "
+	}
+	const check = ". /functions.sh; set_style; check_docker"
+	for _, version := range []string{"28.3.3", "28.3.4", "28.10.0", "29.10.2", "100.0.0", "28.3.3+dfsg1", "28.3.4-rc.1", "29.0.0-rc.1"} {
+		s.ok(t, answer(version)+check)
+	}
+	// A version that the installer cannot read is an old one, and a test
+	// version of 28.3.3 comes before 28.3.3.
+	for _, version := range []string{"28.3.2", "28.2.99", "27.5.1", "9.99.99", "20.10.24+dfsg1", "26.1.5+dfsg1", "28.3.3-rc.1", "28.3.3+dfsg1-rc.1",
+		"28.3", "29", "29.0.0.1", "29.x.0", "v29.0.0", "dev", ""} {
+		s.fails(t, answer(version)+check, "Update Docker Engine to 28.3.3 or newer and run the installer again")
+	}
+	s.fails(t, ": > /answer; "+check, "Docker Engine of an unknown version")
+
+	// The users of arx, its data, and each file of the settings and of the programs.
+	const state = "id arx arx-proxy 2>&1; ls -d /var/lib/arx* 2>&1; find /etc /usr/local | sort"
+	before, _ := s.sh(state)
+	s.fails(t, answer("27.5.1")+pipe, "Docker Engine 27.5.1 is not safe")
+	s.want(t, state, before)
+	// A new one passes: the installer goes on, and this test has no release for it.
+	s.fails(t, answer("29.10.2")+pipe, "cannot download")
+
+	// The installer checks the Docker Engine that it installs too, and does not start an old one.
+	s.fails(t, answer("27.5.1")+`rm /usr/local/bin/dockerd; . /functions.sh; set_style
+	install_docker() { cp /dockerd /usr/local/bin/dockerd; }
+	systemctl() { echo "$*" >> /started; }
+	set_up_docker`, "Docker Engine 27.5.1 is not safe")
+	s.want(t, "ls /usr/local/bin/dockerd /started 2>/dev/null", "/usr/local/bin/dockerd")
+}
