@@ -21,7 +21,7 @@ import (
 
 const (
 	adminEmail    = "admin@example.com"
-	adminPassword = "Corr3ct-horse"
+	adminPassword = "garden river lantern"
 	answers       = adminEmail + "\n" + adminPassword + "\n" + adminPassword + "\n"
 )
 
@@ -59,14 +59,14 @@ func hasAdmin(t *testing.T, db *sql.DB) bool {
 func TestAdminAsksAgainUntilTheAnswersAreGood(t *testing.T) {
 	db := openDB(t)
 	var out strings.Builder
-	in := pipeOf(t, "admin\n"+adminEmail+"\nweak\n"+adminPassword+"\ndifferent\n"+adminPassword+"\n"+adminPassword+"\n")
+	in := pipeOf(t, "admin\n"+adminEmail+"\nweak\nPasswordPassword\n"+adminPassword+"\ndifferent\n"+adminPassword+"\n")
 	if err := admin(t.Context(), db, in, &out, false); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	if !hasAdmin(t, db) {
 		t.Error("the admin was not created")
 	}
-	for _, want := range []string{"valid email", "8 characters", "not the same"} {
+	for _, want := range []string{"valid email", "Use at least 15 characters", "too common", "not the same"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output does not contain %q:\n%s", want, out.String())
 		}

@@ -33,7 +33,7 @@ After the install, open `https://` and the IP address of the server, for example
 
 ### Admin
 
-The installer asks for the email and the password of the admin. The password needs at least 8 characters, with a number, a lower case letter, an upper case letter and a symbol. To change the email or the password, or if you forget it, run this on the server. It also ends all sessions:
+The installer asks for the email and the password of the admin. New passwords need at least 15 characters. You can use a passphrase with spaces. Arx rejects some common passwords. Existing passwords still work after an update. To change the email or the password, or if you forget it, run this on the server. It also ends all sessions:
 
 ```sh
 sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin

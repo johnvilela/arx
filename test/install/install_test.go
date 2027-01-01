@@ -210,13 +210,13 @@ func TestInstall(t *testing.T) {
 			s.ok(t, "grep 'ufw allow 80/tcp' /firewall && grep 'ufw allow 443/tcp' /firewall && grep 'firewall-cmd --permanent .*http.*https' /firewall && grep 'firewall-cmd --add.*http.*https' /firewall")
 			// Start Pebble with a wrong DNS record that fails immediately.
 			s.ok(t, "rm -r /fake && cp /etc/hosts /hosts.good && sed '/arx.example.com/s/^127[.]0[.]0[.]1/255.255.255.255/' /hosts.good > /etc/hosts && systemctl start pebble")
-			const login = "curl -s -o /dev/null -w '%{http_code}' -d 'email=admin@example.com&password=Corr3ct-horse' http://127.0.0.1:8080/login"
+			const login = "curl -s -o /dev/null -w '%{http_code}' -d 'email=admin@example.com&password=gardenriverlantern' http://127.0.0.1:8080/login"
 			s.want(t, login, "401")
 
 			s.ok(t, "systemctl stop arx") // like a new server
 			screen := s.inTerminal(t, pipe, [2]string{"Email: ", "admin@example.com"},
-				[2]string{"Password: ", "weak"}, [2]string{"Password: ", "Corr3ct-horse"}, [2]string{"Repeat the password: ", "Corr3ct-horse"})
-			if strings.Contains(screen, "Corr3ct-horse") {
+				[2]string{"Password: ", "weak"}, [2]string{"Password: ", "gardenriverlantern"}, [2]string{"Repeat the password: ", "gardenriverlantern"})
+			if strings.Contains(screen, "gardenriverlantern") {
 				t.Errorf("the screen shows the password:\n%s", screen)
 			}
 			if !strings.Contains(screen, "arx is ready") || !strings.Contains(screen, "https://"+ip) || strings.Contains(screen, newAdmin) {
@@ -224,7 +224,7 @@ func TestInstall(t *testing.T) {
 			}
 			s.want(t, login, "303")
 			s.want(t, "ls -l /var/lib/arx | grep -v ^total | grep -vc 'arx arx'", "0")
-			session := s.ok(t, "curl -si -d 'email=admin@example.com&password=Corr3ct-horse' http://127.0.0.1:8080/login | grep -io '__Host-arx_session=[A-Z0-9]*'")
+			session := s.ok(t, "curl -si -d 'email=admin@example.com&password=gardenriverlantern' http://127.0.0.1:8080/login | grep -io '__Host-arx_session=[A-Z0-9]*'")
 			home := func(port string) string {
 				return "curl -s -H 'Cookie: " + session + "' http://127.0.0.1:" + port + "/ | grep -o 'Log out'"
 			}
@@ -394,8 +394,8 @@ func TestApp(t *testing.T) {
 	docker(t, "cp", "../../dist", s.id+":/release")
 	s.ok(t, "cat /install.sh | ARX_RELEASE_URL=file:///release sh")
 	s.inTerminal(t, "runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin",
-		[2]string{"Email: ", "admin@example.com"}, [2]string{"Password: ", "Corr3ct-horse"}, [2]string{"Repeat the password: ", "Corr3ct-horse"})
-	session := s.ok(t, "curl -si -d 'email=admin@example.com&password=Corr3ct-horse' http://127.0.0.1:8080/login | grep -io '__Host-arx_session=[A-Z0-9]*'")
+		[2]string{"Email: ", "admin@example.com"}, [2]string{"Password: ", "gardenriverlantern"}, [2]string{"Repeat the password: ", "gardenriverlantern"})
+	session := s.ok(t, "curl -si -d 'email=admin@example.com&password=gardenriverlantern' http://127.0.0.1:8080/login | grep -io '__Host-arx_session=[A-Z0-9]*'")
 	s.want(t, "curl -sS -m 20 -o /dev/null -w '%{http_code}' -H 'Cookie: "+session+"' -d domain=arx.example.com https://"+ip+"/domain", "303")
 	s.want(t, "for i in $(seq 60); do "+byDomain+"/healthz 2>/dev/null && break; sleep 0.5; done", "ok")
 

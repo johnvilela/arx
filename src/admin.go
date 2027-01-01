@@ -66,8 +66,7 @@ func admin(ctx context.Context, db *sql.DB, in *os.File, out io.Writer, ifMissin
 		}
 	}
 
-	fmt.Fprint(out, "\n  Create the admin of arx. The password needs at least 8 characters, with a\n"+
-		"  number, a lower case letter, an upper case letter and a symbol.\n\n")
+	fmt.Fprint(out, "\n  Create the admin of arx. Use at least 15 characters for the password.\n\n")
 	email, err := ask("Email", readLine, auth.CheckEmail)
 	if err != nil {
 		return err

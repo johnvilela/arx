@@ -13,7 +13,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
-	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -35,27 +34,22 @@ func CheckEmail(email string) error {
 	return nil
 }
 
-// CheckPassword returns an error that names everything that is missing.
+// CheckPassword applies only when setting a new admin password.
 func CheckPassword(password string) error {
-	var missing []string
-	if utf8.RuneCountInString(password) < 8 {
-		missing = append(missing, "at least 8 characters")
+	if !utf8.ValidString(password) {
+		return errors.New("the password must be valid UTF-8")
 	}
-	for _, rule := range []struct {
-		name string
-		is   func(rune) bool
-	}{
-		{"a number", unicode.IsDigit},
-		{"a lower case letter", unicode.IsLower},
-		{"an upper case letter", unicode.IsUpper},
-		{"a symbol", func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }},
-	} {
-		if !strings.ContainsFunc(password, rule.is) {
-			missing = append(missing, rule.name)
-		}
+	if utf8.RuneCountInString(password) < 15 {
+		return errors.New("the password needs at least 15 characters")
 	}
-	if missing != nil {
-		return errors.New("the password needs " + strings.Join(missing, ", "))
+	// Compare whole passwords. Keep the original bytes for the hash.
+	switch strings.ToLower(strings.TrimSpace(password)) {
+	case "", "password", "passwordpassword", "password1234567", "password12345678",
+		"123456789012345", "1234567890123456", "12345678901234567890",
+		"1234567812345678", "111111111111111", "000000000000000",
+		"aaaaaaaaaaaaaaa", "abcdefghijklmno", "qwertyuiopasdfg", "qwertyuiopasdfghjkl",
+		"correcthorsebatterystaple", "correct horse battery staple":
+		return errors.New("this password is too common, choose another one")
 	}
 	return nil
 }

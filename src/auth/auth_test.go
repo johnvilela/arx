@@ -13,7 +13,7 @@ import (
 
 const (
 	email    = "admin@example.com"
-	password = "Corr3ct-horse"
+	password = "garden river lantern"
 )
 
 func openDB(t *testing.T) *sql.DB {
@@ -28,17 +28,19 @@ func openDB(t *testing.T) *sql.DB {
 
 func TestCheckPassword(t *testing.T) {
 	for password, want := range map[string]string{
-		"Abcdef1!":   "",
-		"Ábcdéf1€":   "",
-		"Abcde1!":    "8 characters",
-		"Ábcdé1!":    "8 characters", // 7 characters in 9 bytes
-		"Abcdefg!":   "a number",
-		"ABCDEF1!":   "a lower case letter",
-		"abcdef1!":   "an upper case letter",
-		"Abcdefg1":   "a symbol",
-		"Abc def 1":  "a symbol",
-		"":           "8 characters",
-		"abcdefghij": "a number, an upper case letter, a symbol",
+		"":                        "15 characters",
+		"Password1!":              "15 characters",
+		"Ábcdéf1€ghijkl":          "15 characters", // 14 characters in 18 bytes
+		"Ábcdéf1€ghijklm":         "",
+		"fifteen letters":         "",
+		"watermelonsalad":         "",
+		"391672905852714":         "",
+		"123456789012345":         "too common",
+		"PasswordPassword":        "too common",
+		"qwertyuiopasdfghjkl":     "too common",
+		"                ":        "too common",
+		"passwordpassword forest": "",
+		"valid characters\xff":    "UTF-8",
 	} {
 		err := CheckPassword(password)
 		if want == "" && err != nil {
@@ -66,6 +68,7 @@ func TestCheckEmail(t *testing.T) {
 }
 
 func TestHashIsStrongArgon2id(t *testing.T) {
+	const password = "Corr3ct-horse"
 	// The command argon2, the reference tool, made this value.
 	const want = "$argon2id$v=19$m=65536,t=3,p=4$AQEBAQEBAQEBAQEBAQEBAQ$ehh7DRGLkxmy9ZVIJZ8FTfCT9wYV8q81B/i2XASKSLo"
 	stored := hash(password, bytes.Repeat([]byte{1}, 16))
@@ -82,6 +85,21 @@ func TestHashIsStrongArgon2id(t *testing.T) {
 	}
 	if matches(stored, password+"x") {
 		t.Error("a wrong password matches")
+	}
+}
+
+func TestLoginWithOldPassword(t *testing.T) {
+	db := openDB(t)
+	const old = "Corr3ct-horse"
+	if _, err := db.Exec("INSERT INTO admin (id, email, password) VALUES (1, ?, ?)", email, hash(old, bytes.Repeat([]byte{1}, 16))); err != nil {
+		t.Fatal(err)
+	}
+	a := New(db)
+	if err := a.SetAdmin(t.Context(), email, old); err == nil {
+		t.Fatal("accepted the short password on reset")
+	}
+	if _, err := a.Login(t.Context(), ip, email, old); err != nil {
+		t.Fatal(err)
 	}
 }
 

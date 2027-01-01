@@ -32,7 +32,7 @@ func openDB(t *testing.T) *sql.DB {
 
 const (
 	email    = "admin@example.com"
-	password = "Corr3ct-horse"
+	password = "garden river lantern"
 )
 
 func send(db *sql.DB, req *http.Request) *httptest.ResponseRecorder {

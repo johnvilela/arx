@@ -128,7 +128,7 @@ func TestEndOthersKeepsOnlyOneSession(t *testing.T) {
 func TestNewPasswordEndsTheSessions(t *testing.T) {
 	a := withAdmin(t)
 	token := login(t, a)
-	if err := a.SetAdmin(t.Context(), email, "N3w-password"); err != nil {
+	if err := a.SetAdmin(t.Context(), email, "a different long phrase"); err != nil {
 		t.Fatal(err)
 	}
 	wantValid(t, a, token, false)
