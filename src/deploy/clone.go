@@ -32,6 +32,9 @@ func clone(ctx context.Context, source, token, dir string, out io.Writer) error 
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 		// No settings of the server or of a user, and no question.
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+		// Only the protocol of the addresses that Valid accepts: Git itself
+		// refuses a file of the server and every other protocol.
+		"GIT_ALLOW_PROTOCOL=https",
 	}
 	if token != "" {
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1",

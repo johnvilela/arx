@@ -210,8 +210,9 @@ func main(){
 		}
 	}
 
-	// Serve a known, harmless Git repository over loopback to Git. Production
-	// accepts only validated GitHub or GitLab HTTPS URLs.
+	// Serve a known, harmless Git repository over loopback to Git, with HTTPS:
+	// arx lets Git speak nothing else. Production accepts only validated
+	// GitHub or GitLab HTTPS URLs.
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +230,7 @@ func main(){
 	// reaches. BuildKit gets the submodules of the address of a repository,
 	// in the network of the server: Docker must get a folder.
 	var asked atomic.Int32
-	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	internal := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		http.NotFound(w, r)
 	}))
@@ -241,15 +242,30 @@ func main(){
 	run("add", "app", "Dockerfile", ".gitmodules")
 	run("update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",lib")
 	run("-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "local fixture")
-	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root}}
+	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root, "PATH=/usr/bin:/bin"}}
 	var leaked atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
 			leaked.Store(true)
 		}
 		backend.ServeHTTP(w, r)
 	}))
 	defer server.Close()
+	// Git must believe the certificate of these servers: arx finds a Git that
+	// says it, and the real Docker, and nothing else.
+	script, _ := realGit(t, server)
+	tools := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tools, "git"), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := exec.LookPath("docker")
+	if err == nil {
+		err = os.Symlink(engine, filepath.Join(tools, "docker"))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools)
 	// The folder of arx for the code.
 	temporary := t.TempDir()
 	// Only the address of the repository changes here: production adds the branch.
@@ -292,7 +308,7 @@ func main(){
 
 	// A private repository: this server wants the token, as GitHub does. At
 	// /moved it sends Git to the open server.
-	locked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	locked := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, password, _ := r.BasicAuth(); password != token {
 			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
 			http.Error(w, "no access", http.StatusUnauthorized)

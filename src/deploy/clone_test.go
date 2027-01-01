@@ -3,6 +3,7 @@ package deploy
 import (
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/cgi"
@@ -66,9 +67,57 @@ func got(t *testing.T, record, tool string) string {
 	return string(data)
 }
 
-// realGit is a script for fakeTools that runs the real Git, which the
-// script finds as arx does on a server.
-const realGit = `exec git "$@"`
+// The real Git, which the start of the tests finds: a test then hides it
+// behind a fake one. A script names it with its folder, so a script never
+// finds itself.
+var gitPath, _ = exec.LookPath("git")
+
+// realGit returns a script for fakeTools that runs the real Git. arx lets
+// Git speak only HTTPS: the script tells Git the certificate of server, and
+// all the local servers of the tests have the same one.
+func realGit(t *testing.T, server *httptest.Server) (script, certificate string) {
+	t.Helper()
+	certificate = filepath.Join(t.TempDir(), "certificate")
+	if err := os.WriteFile(certificate, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return "export GIT_SSL_CAINFO=" + certificate + "\nexec " + gitPath + ` "$@"`, certificate
+}
+
+// repository makes a real repository with a Dockerfile in the folder app.git
+// of a new folder, and returns the new folder. The repository names a
+// submodule at the address submodule.
+func repository(t *testing.T, submodule string) (root string) {
+	t.Helper()
+	root = t.TempDir()
+	dir := filepath.Join(root, "app.git")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"Dockerfile":  "FROM scratch\n",
+		".gitmodules": "[submodule \"lib\"]\n\tpath = lib\n\turl = " + submodule + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"add", "."},
+		// The place of the submodule, at a commit that no one has.
+		{"update-index", "--add", "--cacheinfo", "160000," + strings.Repeat("1", 40) + ",lib"},
+		{"-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "attack"},
+	} {
+		cmd := exec.Command(gitPath, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "PATH=/usr/bin:/bin"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	return root
+}
 
 // local deploys s from the address of a server of the test: arx itself
 // accepts only an address of GitHub or GitLab.
@@ -106,8 +155,10 @@ func TestSource(t *testing.T) {
 		if want := "-c http.followRedirects=false clone --depth 1 --no-tags --branch=release/1.2 -- https://github.com/example/demo.git " + dir; args != want || filepath.Dir(dir) != s.Dir {
 			t.Errorf("git got the arguments %q, want %q with a folder in %s", args, want, s.Dir)
 		}
-		// Git has no settings of the server or of a user, and asks no question.
+		// Git has no settings of the server or of a user, asks no question, and
+		// speaks only HTTPS.
 		want := []string{
+			"GIT_ALLOW_PROTOCOL=https",
 			"GIT_CONFIG_GLOBAL=/dev/null",
 			"GIT_CONFIG_NOSYSTEM=1",
 			"GIT_TERMINAL_PROMPT=0",
@@ -188,55 +239,25 @@ func TestSourceKeepsTheSettings(t *testing.T) {
 // submodule, and Docker gets a folder, so BuildKit gets none too.
 func TestSourceGetsNoSubmodule(t *testing.T) {
 	var asked atomic.Int32
-	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	internal := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		http.NotFound(w, r)
 	}))
 	defer internal.Close()
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	dir := filepath.Join(root, "app.git")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range map[string]string{
-		"Dockerfile":  "FROM scratch\n",
-		".gitmodules": "[submodule \"lib\"]\n\tpath = lib\n\turl = " + internal.URL + "/internal.git\n",
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run := func(dir string, args ...string) ([]byte, error) {
-		cmd := exec.Command(git, args...)
-		cmd.Dir = dir
-		cmd.Env = []string{"HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
-		return cmd.CombinedOutput()
-	}
-	for _, args := range [][]string{
-		{"init", "-q"},
-		{"add", "."},
-		// The place of the submodule, at a commit that no one has.
-		{"update-index", "--add", "--cacheinfo", "160000," + strings.Repeat("1", 40) + ",lib"},
-		{"-c", "user.name=local", "-c", "user.email=test@example.invalid", "commit", "-qm", "attack"},
-	} {
-		if out, err := run(dir, args...); err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
-		}
-	}
+	root := repository(t, internal.URL+"/internal.git")
 	// The server gives the repository as GitHub does.
-	server := httptest.NewServer(&cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root, "PATH=/usr/bin:/bin"}})
+	server := httptest.NewTLSServer(&cgi.Handler{Path: gitPath, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + root, "PATH=/usr/bin:/bin"}})
 	defer server.Close()
+	git, certificate := realGit(t, server)
 	// The attack is real: Git asks the address when it gets the submodules,
 	// as BuildKit does with the address of a repository.
-	if out, _ := run(t.TempDir(), "clone", "-q", "--recurse-submodules", server.URL+"/app.git", "copy"); asked.Swap(0) == 0 {
+	control := exec.Command(gitPath, "clone", "-q", "--recurse-submodules", server.URL+"/app.git", filepath.Join(t.TempDir(), "copy"))
+	control.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_SSL_CAINFO=" + certificate, "PATH=/usr/bin:/bin"}
+	if out, _ := control.CombinedOutput(); asked.Swap(0) == 0 {
 		t.Fatalf("Git asked nothing of the address of the submodule:\n%s", out)
 	}
 	for _, secret := range []string{"", token} {
-		record := fakeTools(t, realGit, `ls -A "$build"`)
+		record := fakeTools(t, git, `ls -A "$build"`)
 		s := private(t)
 		s.Branch, s.Token = "", secret
 		out, err := local(t, s, server.URL+"/app.git")
@@ -245,12 +266,12 @@ func TestSourceGetsNoSubmodule(t *testing.T) {
 		}
 		// Docker gets the folder with the place of the submodule, empty, and no
 		// address: BuildKit has nothing to get.
-		if docker := got(t, record, "docker"); !strings.Contains(docker, `"build":"`+s.Dir+`/`) || strings.Contains(docker, "http://") || !strings.HasSuffix(out, ".gitmodules\nDockerfile\nlib\n") {
+		if docker := got(t, record, "docker"); !strings.Contains(docker, `"build":"`+s.Dir+`/`) || strings.Contains(docker, "https://") || !strings.HasSuffix(out, ".gitmodules\nDockerfile\nlib\n") {
 			t.Errorf("token %t: Docker did not get the folder of the code:\n%s\noutput: %q", secret != "", docker, out)
 		}
 		wantNoCode(t, s)
 		// The code goes away also when Docker fails after Git.
-		fakeTools(t, realGit, "exit 1")
+		fakeTools(t, git, "exit 1")
 		if out, err := local(t, s, server.URL+"/app.git"); err == nil {
 			t.Errorf("token %t: the build did not fail:\n%s", secret != "", out)
 		}
@@ -263,11 +284,12 @@ func TestSourceGetsNoSubmodule(t *testing.T) {
 // password. Git stops there, and its output tells why.
 func TestSourceFollowsNoRedirectAndAsksNoPassword(t *testing.T) {
 	var asked atomic.Int32
-	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	internal := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		http.NotFound(w, r)
 	}))
 	defer internal.Close()
+	git, _ := realGit(t, internal)
 	for want, answer := range map[string]http.HandlerFunc{
 		"The requested URL returned error: 302": func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, internal.URL+r.URL.RequestURI(), http.StatusFound)
@@ -277,9 +299,9 @@ func TestSourceFollowsNoRedirectAndAsksNoPassword(t *testing.T) {
 			http.Error(w, "no access", http.StatusUnauthorized)
 		},
 	} {
-		server := httptest.NewServer(answer)
+		server := httptest.NewTLSServer(answer)
 		for _, secret := range []string{"", token} {
-			record := fakeTools(t, realGit, "")
+			record := fakeTools(t, git, "")
 			s := private(t)
 			s.Branch, s.Token = "", secret
 			out, err := local(t, s, server.URL+"/app.git")
@@ -292,6 +314,29 @@ func TestSourceFollowsNoRedirectAndAsksNoPassword(t *testing.T) {
 			wantNoCode(t, s)
 		}
 		server.Close()
+	}
+}
+
+// Git itself speaks only HTTPS, the one protocol of the addresses that arx
+// accepts: also for an address that did not pass the check of arx.
+func TestGitSpeaksOnlyHTTPS(t *testing.T) {
+	var asked atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer plain.Close()
+	// Git can get this repository from the disk of the server.
+	onDisk := filepath.Join(repository(t, "https://example.invalid/lib.git"), "app.git")
+	for _, source := range []string{"file://" + onDisk, onDisk, plain.URL + "/app.git", "git://127.0.0.1:1/app.git"} {
+		fakeTools(t, "exec "+gitPath+` "$@"`, "")
+		dir := t.TempDir()
+		var out strings.Builder
+		err := clone(t.Context(), source, "", dir, &out)
+		left, readErr := os.ReadDir(dir)
+		if err == nil || !strings.Contains(out.String(), "not allowed") || len(left) != 0 || readErr != nil || asked.Load() != 0 {
+			t.Errorf("%s: %v, Git got %d files and asked the server %d times, want a refusal of Git:\n%s", source, err, len(left), asked.Load(), &out)
+		}
 	}
 }
 
