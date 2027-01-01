@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -11,6 +12,25 @@ import (
 	"path/filepath"
 	"strings"
 )
+
+// errMoved is for a repository with a new name: its old address redirects.
+var errMoved = errors.New("The address of the repository redirects, and arx follows no redirect: use the new address of the repository in the settings of the service.")
+
+// tail gives the output of Git to out, which can be nil, and keeps the end
+// of it: Git says there why it failed.
+type tail struct {
+	out io.Writer
+	end []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.end = append(t.end, p...)
+	t.end = t.end[max(0, len(t.end)-1024):]
+	if t.out == nil {
+		return len(p), nil
+	}
+	return t.out.Write(p)
+}
 
 // clone gets the code of a repository into the empty folder dir, without
 // the folder of Git and without the submodules: a repository names any
@@ -41,8 +61,13 @@ func clone(ctx context.Context, source, token, dir string, out io.Writer) error 
 			"GIT_CONFIG_KEY_0=http."+remote+".extraHeader",
 			"GIT_CONFIG_VALUE_0=Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
 	}
-	cmd.Stdout, cmd.Stderr = out, out
+	git := &tail{out: out}
+	cmd.Stdout, cmd.Stderr = git, git
 	if err := cmd.Run(); err != nil {
+		// Git has no language in its environment: it says this in English.
+		if bytes.Contains(git.end, []byte("The requested URL returned error: 30")) {
+			return errMoved
+		}
 		return err
 	}
 	err := os.RemoveAll(filepath.Join(dir, ".git"))

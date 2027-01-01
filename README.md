@@ -225,7 +225,7 @@ These pages get new values every 5 seconds while they are open in a visible tab.
 
 ## Git repositories
 
-Arx gets the code of a repository, public or private, with Git on the server, and Docker then builds the folder. Docker never gets the address of a repository: it would get the code, and more, in the network of the server. During the build, the code is on the disk in a folder that only arx can read, next to the output of the jobs (default on the VPS is `/var/lib/arx/arx.db.logs/source`). Arx removes it at the end of the build, also when the build fails, and when arx starts after a crash.
+Arx gets the code of a repository, public or private, with Git on the server, without its submodules and without following a redirect, and Docker then builds the folder. Docker never gets the address of a repository: it would get the code, with the submodules, in the network of the server. This is only about the code: the build itself still downloads in the network of the server. `ADD <url>` in a Dockerfile reaches the services that only the server reaches. During the build, the code is on the disk in a folder that only arx can read, next to the output of the jobs (default on the VPS is `/var/lib/arx/arx.db.logs/source`). Arx removes it at the end of the build, also when the build fails, and when arx starts after a crash.
 
 A repository has these limits:
 
@@ -233,7 +233,8 @@ A repository has these limits:
 - At the top of the repository, `Dockerfile`, `.dockerignore` and each name that starts with `Dockerfile` must not be a link: the Docker CLI can follow a link to a file of the server. A folder with such a name is no problem.
 - The top of the repository must have no file `Dockerfile.rego`: Docker would run it on the server, as a policy of the build.
 - The top of the repository must have no file or link with the name `HEAD`: Git would take the code for a repository of its own, and obey the settings in it. A folder with this name is no problem.
-- Arx follows no redirect. After a new name of the repository, enter the new address in the service.
+- Arx follows no redirect. After a new name of the repository, the deployment fails and says so: enter the new address in the service.
+- Files of Git LFS stay pointers: arx does not download them.
 
 ## Connect GitHub
 

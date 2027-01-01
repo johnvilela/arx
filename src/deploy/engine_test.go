@@ -399,7 +399,8 @@ func main(){
 		}
 	}
 	// Git must not follow a redirect: it sends the token to the new address.
-	if out, err := private(locked.URL+"/moved/app.git", "private", token); err == nil || leaked.Load() {
+	// The error says what to do.
+	if out, err := private(locked.URL+"/moved/app.git", "private", token); err != errMoved || leaked.Load() || strings.Contains(out, token) {
 		t.Errorf("redirect: %v, the open server got the token: %t:\n%s", err, leaked.Load(), out)
 	}
 	// The top of a folder is itself a Git repository, and its settings name a

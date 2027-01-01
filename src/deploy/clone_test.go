@@ -317,6 +317,58 @@ func TestSourceFollowsNoRedirectAndAsksNoPassword(t *testing.T) {
 	}
 }
 
+// A repository with a new name answers with a redirect. arx does not follow
+// it, and the error of the deployment says what to do: also after a long
+// output of Git, and only for a redirect.
+func TestSourceWithANewAddress(t *testing.T) {
+	const advice = "use the new address of the repository"
+	var asked atomic.Int32
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer other.Close()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/old.git/") {
+			http.Redirect(w, r, other.URL+r.URL.RequestURI(), http.StatusMovedPermanently)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	git, _ := realGit(t, server)
+	for _, secret := range []string{"", token} {
+		record := fakeTools(t, git, "")
+		s := private(t)
+		s.Branch, s.Token = "", secret
+		out, err := local(t, s, server.URL+"/old.git")
+		if err == nil || !strings.Contains(err.Error(), advice) || asked.Load() != 0 || got(t, record, "docker") != "" {
+			t.Errorf("token %t: %v, the new address got %d requests, Docker ran: %t, want the advice:\n%s", secret != "", err, asked.Load(), got(t, record, "docker") != "", out)
+		}
+		for _, secret := range []string{token, base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))} {
+			if strings.Contains(out+fmt.Sprint(err), secret) {
+				t.Errorf("the token is in the error or the output:\n%s", out)
+			}
+		}
+		wantNoCode(t, s)
+		// A repository that is not there has no new address.
+		if out, err := local(t, s, server.URL+"/none.git"); err == nil || strings.Contains(err.Error(), advice) {
+			t.Errorf("token %t: no repository: %v:\n%s", secret != "", err, out)
+		}
+	}
+	// Git can say much before the reason: all of it reaches the page.
+	const long = 100000
+	fakeTools(t, `head -c `+strconv.Itoa(long)+` /dev/zero | tr '\0' x; echo "fatal: unable to access 'https://github.com/example/demo.git/': The requested URL returned error: 301" >&2; exit 128`, "")
+	var out strings.Builder
+	if err := Up(t.Context(), "/run/docker.sock", private(t), &out); err == nil || !strings.Contains(err.Error(), advice) || out.Len() < long {
+		t.Errorf("a long output: %v, with %d bytes", err, out.Len())
+	}
+	// And the reason is there without a page.
+	if err := Up(t.Context(), "/run/docker.sock", private(t), nil); err == nil || !strings.Contains(err.Error(), advice) {
+		t.Errorf("no output: %v", err)
+	}
+}
+
 // Git itself speaks only HTTPS, the one protocol of the addresses that arx
 // accepts: also for an address that did not pass the check of arx.
 func TestGitSpeaksOnlyHTTPS(t *testing.T) {
