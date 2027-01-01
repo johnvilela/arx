@@ -193,8 +193,6 @@ func (r *Runner) take(ctx context.Context) (Job, context.Context, error) {
 		return Job{}, nil, err
 	}
 	// No line of Docker tells why the output of these jobs ends there.
-	// shortcut: a page that reads a job between its end and this line shows
-	// the line at its next load, give the line first if a user sees it.
 	for _, job := range lost {
 		reason := stopped
 		if job.ID == r.unsaved {
@@ -372,8 +370,10 @@ func (r *Runner) Follow(ctx context.Context, jobID int64, w io.Writer) (Job, err
 		// Before the read: a change after this point closes the channel.
 		r.mu.Lock()
 		changed, stopped := r.changed, r.stopped
-		r.mu.Unlock()
+		// take holds this lock until the last line of a recovered job is
+		// on disk. Never see its final state before that line is ready.
 		job, err := Get(ctx, r.db, jobID)
+		r.mu.Unlock()
 		if err != nil {
 			return job, err
 		}
