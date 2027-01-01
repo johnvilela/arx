@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,13 @@ func wantValid(t *testing.T, a *Auth, token string, want bool) {
 	if got, err := a.Valid(t.Context(), token); got != want || err != nil {
 		t.Errorf("Valid = %v, %v, want %v", got, err, want)
 	}
+}
+
+// journal returns the lines that Login writes for the journal of arx.
+func journal(a *Auth) *[]string {
+	lines := new([]string)
+	a.Note = func(format string, args ...any) { *lines = append(*lines, fmt.Sprintf(format, args...)) }
+	return lines
 }
 
 // start begins a login and returns when the login has a place or an answer.
@@ -167,6 +175,7 @@ func TestNewPasswordEndsTheSessions(t *testing.T) {
 // of the old one, so this login gets none, and its address is not known.
 func TestLoginRefusesAnOldPasswordAfterTheChange(t *testing.T) {
 	a := withAdmin(t)
+	lines := journal(a)
 	// The change comes after the hash and before the new session: the login
 	// deletes this old session first, and the trigger changes the admin then.
 	if _, err := a.db.Exec(`INSERT INTO sessions (token, expires_at) VALUES (x'00', 1);
@@ -181,6 +190,10 @@ func TestLoginRefusesAnOldPasswordAfterTheChange(t *testing.T) {
 	var sessions, known int
 	if err := a.db.QueryRow("SELECT (SELECT count(*) FROM sessions), (SELECT count(*) FROM login_successes)").Scan(&sessions, &known); err != nil || sessions != 0 || known != 0 {
 		t.Errorf("sessions and known addresses after the change = %d, %d, %v, want 0 and 0", sessions, known, err)
+	}
+	// The journal has what it is: not a good login, and not a wrong password.
+	if want := []string{"login from 192.0.2.1: refused, the admin changed while arx checked the password"}; !slices.Equal(*lines, want) {
+		t.Errorf("the journal = %q, want %q", *lines, want)
 	}
 }
 
@@ -267,6 +280,7 @@ func TestLoginLimitHoldsForParallelRequests(t *testing.T) {
 // hashes of all the others.
 func TestLoginCountsAVisitorWhoWentAway(t *testing.T) {
 	a := withAdmin(t)
+	lines := journal(a)
 	a.since = time.Now().Add(time.Hour) // The minute does not end in this test.
 	for range 5 {
 		a.login.Lock()
@@ -277,6 +291,17 @@ func TestLoginCountsAVisitorWhoWentAway(t *testing.T) {
 		if err := <-result; !errors.Is(err, ErrWrong) {
 			t.Fatalf("the login of a visitor who went away = %v, want ErrWrong", err)
 		}
+	}
+	// The journal has each of these logins too, and the block.
+	if want := []string{
+		"login from 192.0.2.1: wrong email or password, 1 of 5",
+		"login from 192.0.2.1: wrong email or password, 2 of 5",
+		"login from 192.0.2.1: wrong email or password, 3 of 5",
+		"login from 192.0.2.1: wrong email or password, 4 of 5",
+		"login from 192.0.2.1: wrong email or password, 5 of 5",
+		"192.0.2.1 is blocked for 15 minutes: too many wrong logins",
+	}; !slices.Equal(*lines, want) {
+		t.Errorf("the journal:\n%s\nwant:\n%s", strings.Join(*lines, "\n"), strings.Join(want, "\n"))
 	}
 	// After its 5 failures the address gets no place and no hash.
 	for range 2 * maxHashes {
@@ -356,6 +381,7 @@ func TestLoginRefusesAtOnceWhenThePlacesAreTaken(t *testing.T) {
 func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 	a := withAdmin(t)
 	login(t, a) // The address of the admin is known now.
+	lines := journal(a)
 	// The minute started 30 seconds ago and had n hashes. A slow test does
 	// not end the minute: each step starts from here.
 	used := func(n int) { a.since, a.hashes = time.Now().Add(-30*time.Second), n }
@@ -399,6 +425,16 @@ func TestLoginLimitsTheHashesOfOneMinute(t *testing.T) {
 	if err := try("203.0.113.1", password); err != nil {
 		t.Errorf("a login from a new address in the next minute = %v, want nil", err)
 	}
+	// Only the passwords that arx checked are in the journal: the logins
+	// without a hash do not fill it. The tunnel has its name there.
+	if want := []string{
+		"login from 198.51.100.1: wrong email or password, 1 of 5",
+		"login from local: ok",
+		"login from 192.0.2.1: ok",
+		"login from 203.0.113.1: ok",
+	}; !slices.Equal(*lines, want) {
+		t.Errorf("the journal:\n%s\nwant:\n%s", strings.Join(*lines, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 // Only a good login makes an address known, for 30 days. A new password
@@ -407,11 +443,11 @@ func TestKnownAddress(t *testing.T) {
 	a := withAdmin(t)
 	known := func(address string) bool {
 		t.Helper()
-		known, _, _, err := a.state(t.Context(), address)
+		state, err := a.state(t.Context(), address)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return known
+		return state.known
 	}
 	if _, err := a.Login(t.Context(), ip, email, "wrong"); !errors.Is(err, ErrWrong) {
 		t.Fatalf("Login = %v, want ErrWrong", err)
@@ -477,5 +513,61 @@ func TestSessionErrorsOfTheDatabase(t *testing.T) {
 	}
 	if err := a.Logout(t.Context(), "x"); err == nil {
 		t.Error("Logout: want an error")
+	}
+}
+
+// The journal has the address and the result of each login that checked the
+// password, and the block of an address. It has no text of the form: the
+// email of a stranger can be a password, or the start of a false line.
+func TestLoginWritesTheJournal(t *testing.T) {
+	a := withAdmin(t)
+	lines := journal(a)
+	tokens := []string{login(t, a), login(t, a)}
+	const stranger, evil = "198.51.100.1", "mallory@example.com\n2027/01/01 00:00:00 login from 203.0.113.9: ok"
+	for range maxFailures {
+		if _, err := a.Login(t.Context(), stranger, evil, "Wr0ng-password"); !errors.Is(err, ErrWrong) {
+			t.Fatalf("Login = %v, want ErrWrong", err)
+		}
+	}
+	// Anybody can send these without an end, and arx checks no password for
+	// them: they make no line here. The server counts the refused logins.
+	if _, err := a.Login(t.Context(), stranger, email, password); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("Login from a blocked address = %v, want ErrTooMany", err)
+	}
+	if _, err := a.Login(t.Context(), ip, evil, ""); !errors.Is(err, ErrWrong) {
+		t.Fatalf("Login without a password = %v, want ErrWrong", err)
+	}
+	const first = ": ok, the first login of a new or changed admin"
+	if want := []string{
+		"login from 192.0.2.1" + first,
+		"login from 192.0.2.1: ok",
+		"login from 198.51.100.1: wrong email or password, 1 of 5",
+		"login from 198.51.100.1: wrong email or password, 2 of 5",
+		"login from 198.51.100.1: wrong email or password, 3 of 5",
+		"login from 198.51.100.1: wrong email or password, 4 of 5",
+		"login from 198.51.100.1: wrong email or password, 5 of 5",
+		"198.51.100.1 is blocked for 15 minutes: too many wrong logins",
+	}; !slices.Equal(*lines, want) {
+		t.Errorf("the journal:\n%s\nwant:\n%s", strings.Join(*lines, "\n"), strings.Join(want, "\n"))
+	}
+
+	// The command `arx admin` is another program: it does not write to the
+	// journal of the server. It ends the sessions, so a login comes next, and
+	// that line tells the change.
+	const changed = "a different long phrase"
+	if err := a.SetAdmin(t.Context(), email, changed); err != nil {
+		t.Fatal(err)
+	}
+	token, err := a.Login(t.Context(), "192.0.2.2", email, changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (*lines)[len(*lines)-1]; got != "login from 192.0.2.2"+first {
+		t.Errorf("the login after a change of the admin = %q, want the line that tells the change", got)
+	}
+	for _, secret := range append(tokens, token, password, changed, "Wr0ng-password", "mallory", "203.0.113.9", "$argon2id") {
+		if text := strings.Join(*lines, "\n"); strings.Contains(text, secret) {
+			t.Errorf("the journal has %q, a secret or a text of the form:\n%s", secret, text)
+		}
 	}
 }

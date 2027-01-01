@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net/mail"
 	"runtime/debug"
 	"strings"
@@ -21,7 +22,10 @@ import (
 
 // Auth reads and changes the admin in the database.
 type Auth struct {
-	db    *sql.DB
+	db *sql.DB
+	// Note writes a line about a login to the journal of arx. The server
+	// gives its own. Never give Note a text of the login form.
+	Note  func(format string, args ...any)
 	login sync.Mutex // One hash at a time.
 
 	places  sync.Mutex // For the fields below.
@@ -30,7 +34,7 @@ type Auth struct {
 	since   time.Time
 }
 
-func New(db *sql.DB) *Auth { return &Auth{db: db} }
+func New(db *sql.DB) *Auth { return &Auth{db: db, Note: log.Printf} }
 
 // CheckEmail accepts only a plain address, without a name.
 func CheckEmail(email string) error {

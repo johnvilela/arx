@@ -76,14 +76,16 @@ const sessionCookie = "__Host-arx_session"
 // dashboard is nil when arx runs without a proxy. The socket is the one of
 // Docker Engine. The jobs run the changes that the admin asks for.
 func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runner.Runner) *http.Server {
+	record := new(journal)
 	sessions := auth.New(db)
+	sessions.Note = record.print
 
 	// The routes for the admin.
 	private := http.NewServeMux()
 	monitor := &docker.Monitor{Socket: socket}
-	registerProjects(private, db, jobs, monitor)
+	registerProjects(private, db, jobs, monitor, record)
 	registerJobs(private, db, jobs, monitor)
-	registerHooks(private, db)
+	registerHooks(private, db, record)
 	// The pages that follow logs end when the server stops.
 	stopping, stop := context.WithCancel(context.Background())
 	registerLogs(private, db, socket, stopping)
@@ -91,13 +93,14 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 		showHome(db, dashboard, socket, w, r, http.StatusOK, homeData{})
 	})
 	if dashboard != nil {
-		private.HandleFunc("POST /domain", func(w http.ResponseWriter, r *http.Request) { handleDomain(db, dashboard, socket, w, r) })
+		private.HandleFunc("POST /domain", func(w http.ResponseWriter, r *http.Request) { handleDomain(db, dashboard, socket, record, w, r) })
 	}
 	private.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		if err := sessions.Logout(r.Context(), token(r)); err != nil {
 			internalError(w, err)
 			return
 		}
+		record.print("logout from %s", visitor(r))
 		setSession(w, "", -1)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	})
@@ -105,7 +108,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	// The routes for everybody. All others need a session.
 	mux := http.NewServeMux()
 	mux.Handle("/", requireSession(sessions, private))
-	registerGitHub(private, mux, db, dashboard, socket)
+	registerGitHub(private, mux, db, dashboard, socket, record)
 	for _, name := range assets {
 		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			serveFile(w, r, name, r.FormValue("v") == version)
@@ -125,8 +128,8 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
 		loginPage.Execute(w, nil)
 	})
-	mux.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) { handleLogin(sessions, w, r) })
-	hooks := newHooks(db, jobs)
+	mux.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) { handleLogin(sessions, record, w, r) })
+	hooks := newHooks(db, jobs, record)
 	mux.HandleFunc("POST /hooks/{id}", hooks.limit(hooks.service))
 	mux.HandleFunc("POST /hooks/github", hooks.limit(hooks.app))
 
@@ -154,6 +157,7 @@ func NewServer(db *sql.DB, dashboard *proxy.Dashboard, socket string, jobs *runn
 		IdleTimeout:       2 * time.Minute,
 	}
 	server.RegisterOnShutdown(stop)
+	server.RegisterOnShutdown(record.end)
 	return server
 }
 
@@ -176,10 +180,11 @@ func parseForm(w http.ResponseWriter, r *http.Request) bool {
 // proxy: see NewServer.
 type tunnel struct{}
 
-// visitor returns the address that the limits of the logins count. Only the
-// proxy, on this server, can name another address. One IPv6 user has at
-// least a /64 network, so it counts as one address. The SSH tunnel has a
-// name that is no address: no header gives it to a visitor of the proxy.
+// visitor returns the address that the limits of the logins count, and that
+// the journal has. Only the proxy, on this server, can name another address.
+// One IPv6 user has at least a /64 network, so it counts as one address. The
+// SSH tunnel has a name that is no address: no header gives it to a visitor
+// of the proxy.
 func visitor(r *http.Request) string {
 	if r.Context().Value(tunnel{}) != nil {
 		return auth.Local
@@ -196,7 +201,7 @@ func visitor(r *http.Request) string {
 	return network.String()
 }
 
-func handleLogin(sessions *auth.Auth, w http.ResponseWriter, r *http.Request) {
+func handleLogin(sessions *auth.Auth, record *journal, w http.ResponseWriter, r *http.Request) {
 	if !parseForm(w, r) {
 		return
 	}
@@ -212,10 +217,12 @@ func handleLogin(sessions *auth.Auth, w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		page.Problem = "The email or the password is wrong."
 	case errors.Is(err, auth.ErrTooMany):
+		record.count("refused logins from blocked addresses")
 		w.WriteHeader(http.StatusTooManyRequests)
 		page.Problem = "Too many attempts. Try again in 15 minutes."
 	case errors.Is(err, auth.ErrBusy):
 		// Not 429: the limit is the one of the server, for all addresses.
+		record.count("refused logins, too many at the same time")
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		page.Problem = "Too many logins at the moment. Try again in a minute."

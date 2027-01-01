@@ -185,7 +185,7 @@ func publicHosts(ctx context.Context, dashboard *proxy.Dashboard) (hosts []strin
 }
 
 // registerGitHub adds the pages that connect arx to a GitHub App.
-func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy.Dashboard, socket string) {
+func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy.Dashboard, socket string, record *journal) {
 	pending := new(connection)
 	// One connection at a time takes its App, from the check for an App to
 	// the end of the storage: two at the same time each keep a part of their
@@ -278,6 +278,9 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			internalError(w, errors.Join(err, forgetApp(ctx, db)))
 			return
 		}
+		// The names are from GitHub. The journal never has the code, the key
+		// or the secret.
+		record.print("%s connected the GitHub App %q of %q", visitor(r), app.Slug, app.Owner)
 		// GitHub has the address of the manifest. arx sends it again: this also
 		// asks for the JSON form of the events, the one that arx reads. When it
 		// fails, the home page tells it.
@@ -348,6 +351,7 @@ func registerGitHub(private, public *http.ServeMux, db *sql.DB, dashboard *proxy
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
+		record.print("%s disconnected the GitHub App %q", visitor(r), app.Slug)
 		pages.ExecuteTemplate(w, "github.html", gitHubPage{Gone: app.Slug, Delete: appSettings(app.Owner, app.Slug, app.Org)})
 	})
 	private.HandleFunc("GET /github", func(w http.ResponseWriter, r *http.Request) {

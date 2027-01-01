@@ -968,7 +968,7 @@ func TestGitHubAppChangeFinishesWithoutTheBrowser(t *testing.T) {
 	s := newSite(t, ip)
 	// Without the check of the session: a closed browser ends that too.
 	arx := http.NewServeMux()
-	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket)
+	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket, new(journal))
 	state := browser{arx, s}.start(t, s.cookie)
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -997,7 +997,7 @@ func TestGitHubAppKeepsTheAddressThatGitHubTook(t *testing.T) {
 	s := newSite(t, ip)
 	// Without the check of the session: a closed browser ends that too.
 	arx := http.NewServeMux()
-	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket)
+	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket, new(journal))
 	browser{arx, s}.connectApp(t, s.cookie)
 	s.wantApp(t, noHook, appKey(), "the-hook-secret")
 	api.status = http.StatusOK
@@ -1427,7 +1427,7 @@ func TestGitHubAppConnectionThatWaitsEndsWithItsBrowser(t *testing.T) {
 	s := newSite(t, ip)
 	// Without the check of the session: a closed browser ends that too.
 	arx := http.NewServeMux()
-	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket)
+	registerGitHub(arx, http.NewServeMux(), s.db, s.proxy, s.socket, new(journal))
 	b := browser{arx, s}
 	target := "/github/connect?code=good-code&state=" + b.start(t, s.cookie)
 	first := make(chan int)

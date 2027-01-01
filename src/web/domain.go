@@ -45,7 +45,7 @@ type homeData struct {
 }
 
 // handleDomain changes, removes (empty) or tries again (the same) the domain.
-func handleDomain(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, r *http.Request) {
+func handleDomain(db *sql.DB, dashboard *proxy.Dashboard, socket string, record *journal, w http.ResponseWriter, r *http.Request) {
 	if !parseForm(w, r) {
 		return
 	}
@@ -85,6 +85,9 @@ func handleDomain(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.
 	if err != nil {
 		internalError(w, err)
 		return
+	}
+	if name != old {
+		record.print("%s changed the domain of arx from %q to %q", visitor(r), old, name)
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

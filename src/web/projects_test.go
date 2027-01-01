@@ -165,7 +165,7 @@ func TestFailedChangeLogsTheReasonWithoutTheForm(t *testing.T) {
 func TestProjectChangesDoNotOverlap(t *testing.T) {
 	s := newSite(t, ip)
 	mux := http.NewServeMux()
-	registerProjects(mux, s.db, s.jobs, &docker.Monitor{Socket: s.socket})
+	registerProjects(mux, s.db, s.jobs, &docker.Monitor{Socket: s.socket}, new(journal))
 	save := func() int {
 		req := projectPost(url.Values{"action": {"project"}, "name": {"App"}, "id": {"0"}})
 		res := httptest.NewRecorder()

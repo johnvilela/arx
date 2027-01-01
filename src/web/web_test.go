@@ -209,14 +209,15 @@ func TestLoginShowsTheProblem(t *testing.T) {
 // below its own limit: arx checks 15 passwords in one minute and refuses the
 // other logins at once, with a page that tells why. The admin still logs in
 // from the address of a good login, and always through the SSH tunnel. A
-// visitor who claims to be on this server stays a stranger.
+// visitor who claims to be on this server stays a stranger. The journal has
+// a line for each password that arx checked, and only the count of the other
+// logins: the flood does not fill it.
 func TestLoginDuringAFlood(t *testing.T) {
 	s := newSite(t, ip)
 	login(t, s.db) // The address 192.0.2.1 of the admin is known now.
-	var output bytes.Buffer
-	log.SetOutput(&output)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	server := NewServer(s.db, s.proxy, "missing.sock", s.jobs).Handler
+	events := hear(t)
+	arx := NewServer(s.db, s.proxy, "missing.sock", s.jobs)
+	server := arx.Handler
 	// post sends a login to the loopback address, as the proxy and the SSH
 	// tunnel do. The proxy sends its key and names the address of the visitor.
 	post := func(password, real string, keys ...string) *httptest.ResponseRecorder {
@@ -279,9 +280,20 @@ func TestLoginDuringAFlood(t *testing.T) {
 	if rec := post(password, ""); rec.Code != http.StatusSeeOther || len(rec.Result().Cookies()) != 1 {
 		t.Errorf("the login through the tunnel during the flood = %d, want 303 with a session", rec.Code)
 	}
-	if output.Len() != 0 {
-		t.Errorf("the flood wrote to the log: %q", output.String())
+	// The SSH tunnel has its name in the journal, in the place of an address.
+	// The logins without a hash are 7: the last one of the flood and the 6 of
+	// the attack.
+	want := []string{"login from local: ok"}
+	for i := range checked {
+		want = append(want, fmt.Sprintf("login from 198.51.100.%d: wrong email or password, 1 of 5", i))
 	}
+	want = append(want, "login from 192.0.2.1: ok", "login from local: ok")
+	events.want(t, want, password, "Wr0ng-password")
+	const count = "refused logins, too many at the same time: 7 in the minute from "
+	if got := events.end(t, arx, len(want)+1); len(got) != len(want)+1 || !strings.HasPrefix(got[len(want)], count) {
+		t.Errorf("the journal after the end has %d lines, want one more, %q:\n%s", len(got), count, strings.Join(got, "\n"))
+	}
+	events.want(t, events.all(), password, "Wr0ng-password")
 }
 
 func TestLoginRefusesABigForm(t *testing.T) {

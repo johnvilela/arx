@@ -46,17 +46,21 @@ var (
 // Login returns the token of a new session. After 5 failures in 15 minutes
 // it refuses the address ip, also with the correct password. It waits for 7
 // hashes at the most: without a place it returns ErrBusy at once.
+// The journal gets a line for each password that Login checked, also when
+// the visitor went away: the hashes of a minute limit them. A login that it
+// refused before makes no line here, because anybody can send such logins
+// without an end. The SSH tunnel has its name, Local, in the lines.
 func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, error) {
 	// Before the wait, the checks that cost little. Nobody has an empty email
 	// or an empty password.
 	if email == "" || password == "" {
 		return "", ErrWrong
 	}
-	known, _, _, err := a.state(ctx, ip)
+	s, err := a.state(ctx, ip)
 	if err != nil {
 		return "", err
 	}
-	if !a.enter(known || ip == Local) {
+	if !a.enter(s.known || ip == Local) {
 		return "", ErrBusy
 	}
 	defer a.leave()
@@ -70,17 +74,20 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 	// cannot pass the limit of the address.
 	a.login.Lock()
 	defer a.login.Unlock()
-	_, adminEmail, stored, err := a.state(ctx, ip)
-	if err != nil {
+	if s, err = a.state(ctx, ip); err != nil {
 		return "", err
 	}
 
 	now := time.Now()
 	// Always check the password: the time must not tell if the email is right.
-	if correct := matches(stored, password); !correct || !strings.EqualFold(email, adminEmail) {
+	if correct := matches(s.password, password); !correct || !strings.EqualFold(email, s.email) {
 		if _, err := a.db.ExecContext(ctx, `DELETE FROM login_failures WHERE at <= ?1;
 			INSERT INTO login_failures (ip, at) VALUES (?2, ?3)`, now.Add(-failureTime).Unix(), ip, now.Unix()); err != nil {
 			return "", err
+		}
+		a.Note("login from %s: wrong email or password, %d of %d", ip, s.failures+1, maxFailures)
+		if s.failures+1 == maxFailures {
+			a.Note("%s is blocked for 15 minutes: too many wrong logins", ip)
 		}
 		return "", ErrWrong
 	}
@@ -96,31 +103,51 @@ func (a *Auth) Login(ctx context.Context, ip, email, password string) (string, e
 		DELETE FROM login_successes WHERE at <= ?5;
 		REPLACE INTO login_successes (ip, at) SELECT ?1, ?2 FROM admin WHERE password = ?6;
 		INSERT INTO sessions (token, expires_at) SELECT ?3, ?4 FROM admin WHERE password = ?6`,
-		ip, now.Unix(), digest(token), now.Add(SessionTime).Unix(), now.Add(-knownTime).Unix(), stored)
+		ip, now.Unix(), digest(token), now.Add(SessionTime).Unix(), now.Add(-knownTime).Unix(), s.password)
 	if err != nil {
 		return "", err
 	}
 	if sessions, _ := result.RowsAffected(); sessions == 0 {
+		// The password was correct for the old admin: this is no good login,
+		// and no failure of the address. The line says what it is.
+		a.Note("login from %s: refused, the admin changed while arx checked the password", ip)
 		return "", ErrWrong
 	}
+	// The command `arx admin` is another program, and systemd does not keep
+	// what it writes. It forgets the addresses and ends the sessions: the
+	// next good login is here, and its line tells the change.
+	line := "ok"
+	if s.first {
+		line = "ok, the first login of a new or changed admin"
+	}
+	a.Note("login from %s: %s", ip, line)
 	return token, nil
 }
 
-// state reads what a login needs: if the address ip is known, and the admin.
-// After 5 failures in 15 minutes the error is ErrTooMany.
-func (a *Auth) state(ctx context.Context, ip string) (known bool, adminEmail, stored string, err error) {
+// state is what a login needs.
+type state struct {
+	failures int  // The failures of the address in the last 15 minutes.
+	known    bool // The address had a good login in the last 30 days.
+	first    bool // arx knows no good login: the admin is new or changed.
+	// The admin, with the hash of its password.
+	email, password string
+}
+
+// state reads what a login needs. After 5 failures in 15 minutes the error
+// is ErrTooMany.
+func (a *Auth) state(ctx context.Context, ip string) (s state, err error) {
 	now := time.Now()
-	var failures int
 	err = a.db.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM login_failures WHERE ip = ?1 AND at > ?2),
 		EXISTS (SELECT 1 FROM login_successes WHERE ip = ?1 AND at > ?3),
+		NOT EXISTS (SELECT 1 FROM login_successes),
 		coalesce((SELECT email FROM admin), ''),
 		coalesce((SELECT password FROM admin), '')`,
-		ip, now.Add(-failureTime).Unix(), now.Add(-knownTime).Unix()).Scan(&failures, &known, &adminEmail, &stored)
-	if err == nil && failures >= maxFailures {
+		ip, now.Add(-failureTime).Unix(), now.Add(-knownTime).Unix()).Scan(&s.failures, &s.known, &s.first, &s.email, &s.password)
+	if err == nil && s.failures >= maxFailures {
 		err = ErrTooMany
 	}
-	return known, adminEmail, stored, err
+	return s, err
 }
 
 // enter takes a place and one hash of this minute for a login. When there is

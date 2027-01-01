@@ -16,7 +16,7 @@ import (
 	"arx/src/runner"
 )
 
-func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner, monitor *docker.Monitor) {
+func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner, monitor *docker.Monitor, record *journal) {
 	mux.HandleFunc("GET /projects", func(w http.ResponseWriter, r *http.Request) {
 		projects, err := catalog.Projects(r.Context(), db)
 		if err != nil {
@@ -38,7 +38,7 @@ func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner, monit
 			return
 		}
 		defer changes.Unlock()
-		service, err := changeProject(w, r, db, jobs)
+		service, err := changeProject(w, r, db, jobs, record)
 		if err != nil {
 			changeFailed(w, r, db, err)
 			return
@@ -114,8 +114,9 @@ func changeFailed(w http.ResponseWriter, r *http.Request, db *sql.DB, err error)
 }
 
 // changeProject makes the change of a form. It returns the ID of the service
-// that it saved, or 0.
-func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *runner.Runner) (saved int64, err error) {
+// that it saved, or 0. The journal gets a deletion, with the names: nobody
+// knows them after it.
+func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *runner.Runner, record *journal) (saved int64, err error) {
 	ctx := r.Context()
 	field := r.PostForm.Get
 	id, err := strconv.ParseInt(field("id"), 10, 64)
@@ -127,7 +128,11 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 	case "project":
 		_, err = catalog.SaveProject(ctx, db, catalog.Project{ID: id, Name: field("name")})
 	case "delete-project":
-		err = jobs.RemoveProject(ctx, id)
+		var name string
+		db.QueryRowContext(ctx, "SELECT name FROM projects WHERE id=?", id).Scan(&name)
+		if err = jobs.RemoveProject(ctx, id); err == nil {
+			record.print("%s deleted the project %q", visitor(r), name)
+		}
 	case "service":
 		if err := jobs.CheckPort(field("ports")); err != nil {
 			return 0, err
@@ -165,7 +170,11 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 	case "delete-service":
 		// Docker can need more time than other answers have.
 		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
-		err = jobs.Remove(ctx, id)
+		var name, project string
+		db.QueryRowContext(ctx, "SELECT s.name,p.name FROM services s JOIN projects p ON p.id=s.project_id WHERE s.id=?", id).Scan(&name, &project)
+		if err = jobs.Remove(ctx, id); err == nil {
+			record.print("%s deleted the service %q of the project %q", visitor(r), name, project)
+		}
 	default:
 		return 0, catalog.ErrRefused
 	}

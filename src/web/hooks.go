@@ -23,7 +23,7 @@ import (
 )
 
 // registerHooks adds the buttons of the webhook on the page of a service.
-func registerHooks(mux *http.ServeMux, db *sql.DB) {
+func registerHooks(mux *http.ServeMux, db *sql.DB, record *journal) {
 	// The answer shows the new secret, this one time. It is in no address.
 	mux.HandleFunc("POST /services/{id}/hook", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(w, r)
@@ -60,6 +60,7 @@ func registerHooks(mux *http.ServeMux, db *sql.DB) {
 			changeFailed(w, r, db, err)
 			return
 		}
+		record.print("%s removed the webhook of the service %d", visitor(r), id)
 		http.Redirect(w, r, "/services/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 	})
 }
@@ -73,11 +74,13 @@ var hookWait = 5 * time.Second
 
 // hooks answers the webhooks. Their callers have no session, and everybody
 // can send a body: arx hears only as many callers at the same time as it has
-// slots, so their bodies cannot fill the memory.
+// slots, so their bodies cannot fill the memory. The journal counts the
+// requests that arx refused.
 type hooks struct {
-	db    *sql.DB
-	jobs  *runner.Runner
-	slots chan struct{}
+	db     *sql.DB
+	jobs   *runner.Runner
+	record *journal
+	slots  chan struct{}
 
 	// The signatures of the last deliveries that added a job.
 	// shortcut: 256 of them, in memory: arx forgets them when it starts
@@ -87,10 +90,10 @@ type hooks struct {
 	next int
 }
 
-func newHooks(db *sql.DB, jobs *runner.Runner) *hooks {
+func newHooks(db *sql.DB, jobs *runner.Runner, record *journal) *hooks {
 	// shortcut: 8 callers at the same time, and slow ones can take all slots
 	// for a short time. Count the callers of one address when that happens.
-	return &hooks{db: db, jobs: jobs, slots: make(chan struct{}, 8)}
+	return &hooks{db: db, jobs: jobs, record: record, slots: make(chan struct{}, 8)}
 }
 
 // limit refuses a body that is too big, and a caller that comes while all
@@ -99,6 +102,7 @@ func newHooks(db *sql.DB, jobs *runner.Runner) *hooks {
 func (h *hooks) limit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength > hookSize {
+			h.refuse()
 			http.NotFound(w, r)
 			return
 		}
@@ -108,6 +112,7 @@ func (h *hooks) limit(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 		default:
 			// GitHub shows a delivery that failed: the admin sends it again.
+			h.refuse()
 			w.Header().Set("Retry-After", "5")
 			http.Error(w, "arx is busy. Send the request again.", http.StatusServiceUnavailable)
 		}
@@ -121,7 +126,7 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 	// An unknown address, a service without a webhook and a wrong secret get
 	// the same status and text.
 	var service catalog.Service
-	body, signature, ok := hookBody(w, r, true, func() (secret string, err error) {
+	body, signature, ok := h.body(w, r, true, func() (secret string, err error) {
 		runID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			return "", nil
@@ -178,7 +183,7 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 // request.
 func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 	// Without the App there is no secret.
-	body, signature, ok := hookBody(w, r, false, func() (string, error) { return catalog.AppHook(r.Context(), h.db) })
+	body, signature, ok := h.body(w, r, false, func() (string, error) { return catalog.AppHook(r.Context(), h.db) })
 	if !ok {
 		return
 	}
@@ -264,7 +269,11 @@ func (h *hooks) first(signature string, add func() bool) bool {
 	return true
 }
 
-// hookBody returns the body of a request that has the secret, and the
+// refuse counts a request that arx refused. Everybody can send these without
+// an end: the journal has their count, and never a part of them.
+func (h *hooks) refuse() { h.record.count("refused webhooks") }
+
+// body returns the body of a request that has the secret, and the
 // signature of a caller that did not send the secret itself. Every other
 // request gets the same status and text, also when there is no secret: then
 // nobody reads its body.
@@ -281,7 +290,7 @@ func (h *hooks) first(signature string, add func() bool) bool {
 // shortcut: the network shows if arx reads a body, so a caller learns that an
 // address has a webhook, and nothing about the secret. To hide it, arx must
 // read every body: do that only if the address of a webhook becomes a secret.
-func hookBody(w http.ResponseWriter, r *http.Request, tokens bool, secret func() (string, error)) (body []byte, signature string, ok bool) {
+func (h *hooks) body(w http.ResponseWriter, r *http.Request, tokens bool, secret func() (string, error)) (body []byte, signature string, ok bool) {
 	proof, err := secret()
 	if err == nil && proof != "" {
 		// A slow caller does not keep its slot. After that time the server
@@ -303,6 +312,7 @@ func hookBody(w http.ResponseWriter, r *http.Request, tokens bool, secret func()
 	case err != nil:
 		internalError(w, err)
 	default:
+		h.refuse()
 		http.NotFound(w, r)
 	}
 	return nil, "", false
