@@ -88,7 +88,9 @@ ListenStream=127.0.0.1:9090
 
 Then run `sudo systemctl restart arx.socket arx`.
 
-The setting `ARX_ADDR` of `systemctl edit arx` continues to work, but it is less safe: arx then opens the port itself, and systemd does not keep it. When arx ends without a stop, such as after a kill, the port is free until arx starts again, and only the removal of the routes keeps the proxy away from it. Run the installer again after you add or remove `ARX_ADDR`: it turns `arx.socket` off or on.
+The setting `ARX_ADDR` continues to work, but it is less safe: arx then opens the port itself, and systemd does not keep it. When arx ends without a stop, such as after a kill, the port is free until arx starts again, and only the removal of the routes keeps the proxy away from it.
+
+Write `ARX_ADDR` only as an `Environment=` line of `systemctl edit arx`, and run the installer again after you add or remove it: it turns `arx.socket` off or on. The installer does not see `ARX_ADDR` in another place, such as a file of `EnvironmentFile=`. Arx does not start with `ARX_ADDR` and the socket of systemd together: its message in `journalctl -u arx` tells what to change.
 
 ### Admin
 

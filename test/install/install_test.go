@@ -399,6 +399,13 @@ func TestInstall(t *testing.T) {
 			s.ok(t, "rm /etc/systemd/system/arx.service.d/*.conf && mkdir /etc/systemd/system/arx.socket.d && printf '[Socket]\\nListenStream=\\nListenStream=127.0.0.1:9090\\n' > /etc/systemd/system/arx.socket.d/override.conf")
 			s.ok(t, pipe)
 			s.want(t, "systemctl is-active arx.socket; "+holder(8080)+"; "+holder(9090), "active\nroot")
+			// The installer does not see ARX_ADDR in a file of EnvironmentFile,
+			// and gives the socket to arx. arx does not serve on a port that
+			// systemd does not keep: it tells what to change.
+			s.ok(t, "echo ARX_ADDR=127.0.0.1:9191 > /etc/arx.env && printf '[Service]\\nEnvironmentFile=/etc/arx.env\\n' > /etc/systemd/system/arx.service.d/file.conf")
+			s.fails(t, pipe, "keep ARX_ADDR as an Environment line of 'systemctl edit arx' and run the installer again")
+			s.want(t, holder(9191)+"; "+holder(9090), "root")
+			s.ok(t, "rm /etc/systemd/system/arx.service.d/file.conf /etc/arx.env")
 			unitPID := s.ok(t, "pidof arx-proxy")
 			s.ok(t, "printf '#!/bin/sh\\necho Version: 1.0.0\\n' > /old && chmod 755 /old && mv /old /usr/local/bin/arx-proxy")
 			s.ok(t, pipe)

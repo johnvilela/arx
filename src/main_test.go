@@ -205,10 +205,13 @@ func TestRunIgnoresADescriptorThatIsNotForIt(t *testing.T) {
 	}
 }
 
-// With ARX_ADDR, arx listens itself, as before systemd kept the port: the
-// setting of 'systemctl edit arx' continues to work. The socket of systemd
-// closes also then.
-func TestRunListensOnItsOwnAddressWhenItHasOne(t *testing.T) {
+// ARX_ADDR and the socket of systemd are two ports: systemd would keep one
+// that arx does not use, and nothing would keep the one that arx uses. The
+// installer gives no socket to an arx with ARX_ADDR, but it does not see a
+// setting from another place, such as a file of EnvironmentFile. So arx
+// serves on no port and tells what to change. The socket of systemd closes
+// also then.
+func TestRunRefusesItsOwnAddressWithTheSocketOfSystemd(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -216,14 +219,17 @@ func TestRunListensOnItsOwnAddressWhenItHasOne(t *testing.T) {
 	socket, settings := given(t, ln.(*net.TCPListener))
 	settings["ARX_ADDR"] = "127.0.0.1:0"
 	line, stop := start(t, settings)
-	if !strings.HasPrefix(line, "arx is listening on http://127.0.0.1:") || strings.Contains(line, ln.Addr().String()) {
-		t.Errorf("output = %q, want another port than the one of systemd", line)
+	err = stop()
+	for _, want := range []string{"ARX_ADDR", "systemctl edit arx.socket", "run the installer again"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+	}
+	if line != "" {
+		t.Errorf("output = %q, want no server", line)
 	}
 	if now := open(int(inherited)); now == socket {
 		t.Errorf("the descriptor of systemd is still %s: the programs that arx starts get it", now)
-	}
-	if err := stop(); err != nil {
-		t.Errorf("run after cancel = %v, want nil", err)
 	}
 }
 

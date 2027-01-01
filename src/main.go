@@ -149,24 +149,30 @@ func run(ctx context.Context, args []string, getenv func(string) string, in *os.
 // the port and gives the socket to each new arx: see arx.socket in
 // install.sh. While arx does not run, no other program of the server can
 // take the port and get the password of the admin from the proxy. Without
-// systemd, or with ARX_ADDR, arx opens the socket itself.
+// a socket of systemd, arx opens one itself, at ARX_ADDR when it is set.
 func listen(getenv func(string) string) (net.Listener, error) {
 	addr := getenv("ARX_ADDR")
 	// systemd sets the variables for one process, and that process gives
 	// them to the programs that it starts, where the descriptor is another
 	// file. They are for arx only when LISTEN_PID names it. arx.socket has
 	// one socket.
-	if getenv("LISTEN_PID") == strconv.Itoa(os.Getpid()) && getenv("LISTEN_FDS") == "1" {
-		// arx serves on a copy. The descriptor closes here: it would stay
-		// open in the programs that arx starts, such as Docker and Git.
-		socket := os.NewFile(inherited, "the socket of systemd")
-		defer socket.Close()
-		if addr == "" {
-			return net.FileListener(socket)
-		}
+	if getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || getenv("LISTEN_FDS") != "1" {
+		// Only this machine can connect, unless the user sets another address.
+		return net.Listen("tcp", cmp.Or(addr, "127.0.0.1:8080"))
 	}
-	// Only this machine can connect, unless the user sets another address.
-	return net.Listen("tcp", cmp.Or(addr, "127.0.0.1:8080"))
+	// arx serves on a copy. The descriptor closes here: it would stay open
+	// in the programs that arx starts, such as Docker and Git.
+	socket := os.NewFile(inherited, "the socket of systemd")
+	defer socket.Close()
+	// The installer gives no socket to an arx with ARX_ADDR. It does not see
+	// the setting in every place, such as a file of EnvironmentFile: systemd
+	// would keep a port without use, and nothing the port of arx.
+	if addr != "" {
+		return nil, errors.New("arx got a socket from systemd and the setting ARX_ADDR, and it listens on one address only: " +
+			"set the address with 'systemctl edit arx.socket' and remove ARX_ADDR, " +
+			"or keep ARX_ADDR as an Environment line of 'systemctl edit arx' and run the installer again")
+	}
+	return net.FileListener(socket)
 }
 
 // notifyReady tells systemd that arx accepts connections. The socket is
