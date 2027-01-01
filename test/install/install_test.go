@@ -331,13 +331,15 @@ func TestInstall(t *testing.T) {
 			const since = "systemctl show -p ActiveEnterTimestampMonotonic --value arx.socket"
 			const status = "curl -sk -m 2 -o /dev/null -w '%{http_code}' "
 			const login404 = status + "https://" + ip + "/login; echo; " + status + "--resolve arx.example.com:443:127.0.0.1 https://arx.example.com/login"
+			// The proxy follows the routes that went a moment later, and some
+			// seconds later on a slow server. gone waits until it did.
+			const gone = "for i in $(seq 100); do [ \"$(" + status + "https://" + ip + "/login)\" = 404 ] && break; sleep 0.2; done"
 			// After a kill, arx stays down during the checks, and not for 5 seconds.
 			const slow = "mkdir -p /etc/systemd/system/arx.service.d && printf '[Service]\\nRestartSec=60\\n' > /etc/systemd/system/arx.service.d/slow.conf && systemctl daemon-reload"
 			const fast = "rm /etc/systemd/system/arx.service.d/slow.conf && systemctl daemon-reload && systemctl start arx"
 			kept := s.ok(t, since)
 			s.ok(t, slow+" && kill -KILL $(pidof arx)")
-			// The proxy follows the change a moment later.
-			s.want(t, "for i in $(seq 20); do [ \"$("+status+"https://"+ip+"/login)\" = 404 ] && break; sleep 0.2; done; "+login404, "404\n404")
+			s.want(t, gone+"; "+login404, "404\n404")
 			s.want(t, "ls /var/lib/arx-routes; "+holder(8080)+"; "+since, "root\n"+kept)
 			for _, address := range []string{"127.0.0.1:8080", "0.0.0.0:8080", "8080"} {
 				s.fails(t, "timeout 5 runuser -u guest -- systemd-socket-activate -l "+address+" true", "Address already in use")
@@ -406,7 +408,7 @@ func TestInstall(t *testing.T) {
 			// keeps no port. After a kill another user can take the port of arx,
 			// but the proxy sends nothing there: the routes are gone.
 			s.want(t, "systemctl is-active arx.socket; "+holder(8080)+"; "+holder(9090), "inactive\narx")
-			s.ok(t, slow+" && kill -KILL $(pidof arx); for i in $(seq 50); do [ -e /var/lib/arx-routes/dashboard.yml ] || break; sleep 0.1; done; sleep 0.5")
+			s.ok(t, slow+" && kill -KILL $(pidof arx); "+gone)
 			s.ok(t, "systemd-run --unit=thief --uid=guest systemd-socket-activate -l 127.0.0.1:9090 touch /tmp/stolen && sleep 0.5")
 			s.want(t, holder(9090)+"; "+login404+"; echo; ls /tmp/stolen 2>/dev/null", "guest\n404\n404")
 			s.ok(t, "systemctl stop thief && "+fast)
