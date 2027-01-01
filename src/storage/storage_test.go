@@ -854,3 +854,43 @@ func TestOpenKeepsTheHostPortsOfTheContainers(t *testing.T) {
 		t.Errorf("held ports after the deletion = %q, %v, want 8082", got, err)
 	}
 }
+
+// The update gives an older database the table of the webhook deliveries. Its
+// trigger keeps the newest delivery and the 4096 before it, and a copy of one
+// that it has changes nothing.
+func TestOpenKeepsTheLastDeliveries(t *testing.T) {
+	all := migrations
+	defer func() { migrations = all }()
+	migrations = all[:slices.Index(all, deliveries)]
+	path := filepath.Join(t.TempDir(), "arx.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO settings VALUES ('a', 'b')"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	older := len(migrations)
+	migrations = all
+	if db, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if version, settings := state(t, path+lastCopy); version != older || settings != "a" {
+		t.Errorf("the copy has version %d and the settings %q, want %d and a", version, settings, older)
+	}
+	if _, settings := state(t, path); settings != "a" {
+		t.Errorf("settings after the update = %q, want a", settings)
+	}
+	for range 2 {
+		if _, err := db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+			INSERT INTO deliveries(signature) SELECT cast(i AS BLOB) FROM n WHERE i>903 ON CONFLICT DO NOTHING`); err != nil {
+			t.Fatal(err)
+		}
+		var count, oldest int
+		if err := db.QueryRow("SELECT count(*), min(cast(cast(signature AS TEXT) AS INTEGER)) FROM deliveries").Scan(&count, &oldest); err != nil || count != 4097 || oldest != 904 {
+			t.Errorf("%d deliveries from %d, %v, want 4097 from 904", count, oldest, err)
+		}
+	}
+}

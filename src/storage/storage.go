@@ -160,6 +160,21 @@ const secondFactor = `
 	END
 `
 
+// The signed webhook deliveries that added a job: each one works one time,
+// also after a restart. Only a correct signature adds a row. The trigger
+// keeps the newest one and the 4096 before it: a limit of time would let an
+// old copy work again. The newest one goes away when it adds no job, and its
+// id is then free again: such deliveries cannot push out the others.
+const deliveries = `
+	CREATE TABLE deliveries (
+		id INTEGER PRIMARY KEY, -- without AUTOINCREMENT: the newest id + 1
+		signature BLOB NOT NULL UNIQUE -- SHA-256 of the signature
+	) STRICT;
+	CREATE TRIGGER deliveries_last AFTER INSERT ON deliveries BEGIN
+		DELETE FROM deliveries WHERE id < new.id - 4096;
+	END
+`
+
 // Each start runs the migrations that the database does not have. Never
 // change a migration that is in a release: add a new one at the end.
 var migrations = []string{
@@ -191,6 +206,7 @@ var migrations = []string{
 	"ALTER TABLE services ADD COLUMN health_path TEXT NOT NULL DEFAULT ''",
 	loginSuccesses,
 	secondFactor,
+	deliveries,
 }
 
 // lastCopy ends the name of the copy of the database from before its last

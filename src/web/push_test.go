@@ -135,8 +135,10 @@ func TestAppPushDeploysTheServicesOfTheRepository(t *testing.T) {
 		catalog.Service{Name: "Two", Source: "https://github.com/org/app2", Branch: "main", OnPush: true},
 		catalog.Service{Name: "Pre", Source: "https://github.com/xorg/app", Branch: "main", OnPush: true},
 	)
+	pushes := 0
 	push := func(repository, ref string) *httptest.ResponseRecorder {
-		return s.event("push", appPush(repository, ref, "Fix the bug\n\nThe details."))
+		pushes++ // Each push is another delivery.
+		return s.event("push", appPush(repository, ref, fmt.Sprintf("Fix the bug\n\nThe details %d.", pushes)))
 	}
 	s.deployed(t, "a push to main", push("org/app", "refs/heads/main"), "Web")
 	if job := s.wantJobs(t, 1); job.Note != "1234567 Fix the bug" {

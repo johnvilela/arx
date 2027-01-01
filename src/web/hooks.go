@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,12 +84,8 @@ type hooks struct {
 	record *journal
 	slots  chan struct{}
 
-	// The signatures of the last deliveries that added a job.
-	// shortcut: 256 of them, in memory: arx forgets them when it starts
-	// again. Keep them in the database when that matters.
-	mu   sync.Mutex
-	seen [256]string
-	next int
+	// One signed delivery after the other, see first.
+	mu sync.Mutex
 }
 
 func newHooks(db *sql.DB, jobs *runner.Runner, record *journal) *hooks {
@@ -157,11 +152,11 @@ func (h *hooks) service(w http.ResponseWriter, r *http.Request) {
 		note = push.note()
 	}
 	var job int64
-	var err error
-	if !h.first(signature, func() bool {
+	first, err := h.first(r.Context(), signature, func() (added bool, err error) {
 		job, err = h.jobs.Add(r.Context(), service.ID, "deploy", "webhook", note)
-		return err == nil
-	}) {
+		return err == nil, err
+	})
+	if !first {
 		io.WriteString(w, again)
 		return
 	}
@@ -197,9 +192,9 @@ func (h *hooks) app(w http.ResponseWriter, r *http.Request) {
 	count, waits, first := 0, false, true
 	var err error
 	if r.Header.Get("X-GitHub-Event") == "push" {
-		first = h.first(signature, func() bool {
+		first, err = h.first(r.Context(), signature, func() (added bool, err error) {
 			count, waits, err = h.push(r.Context(), push)
-			return err == nil && count > 0
+			return err == nil && count > 0, err
 		})
 	}
 	switch {
@@ -254,22 +249,36 @@ const again = "arx got this delivery before.\n"
 // delivery with the same signature before: somebody who saw a delivery of
 // GitHub cannot make arx deploy with it again. A caller that sent the secret
 // itself has no signature: nobody else can send its request.
-func (h *hooks) first(signature string, add func() bool) bool {
+// The caller must have checked the signature: only then can it add a row.
+func (h *hooks) first(ctx context.Context, signature string, add func() (added bool, err error)) (first bool, err error) {
 	if signature == "" {
-		add()
-		return true
+		_, err = add()
+		return true, err
 	}
-	// One delivery after the other: the same one cannot come two times at once.
+	// One delivery after the other: a copy waits until arx knows if this one
+	// added a job.
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if slices.Contains(h.seen[:], signature) {
-		return false
+	// A caller that goes away must not leave a delivery without its job.
+	ctx = context.WithoutCancel(ctx)
+	hash := sha256.Sum256([]byte(signature))
+	// The row comes before the job: when arx stops between them, the delivery
+	// is used and cannot deploy later. A known one adds no row.
+	result, err := h.db.ExecContext(ctx, "INSERT INTO deliveries(signature) VALUES (?) ON CONFLICT DO NOTHING", hash[:])
+	if err != nil {
+		return true, err
 	}
-	if add() {
-		h.seen[h.next] = signature
-		h.next = (h.next + 1) % len(h.seen)
+	if rows, _ := result.RowsAffected(); rows == 0 {
+		return false, nil
 	}
-	return true
+	added, err := add()
+	if !added {
+		// GitHub can send it again.
+		if _, failed := h.db.ExecContext(ctx, "DELETE FROM deliveries WHERE signature=?", hash[:]); failed != nil {
+			return true, failed
+		}
+	}
+	return true, err
 }
 
 // refuse counts a request that arx refused. Everybody can send these without

@@ -288,7 +288,7 @@ GitHub and GitLab need the public HTTPS address of arx. A secret is never a part
 
 A caller can still learn that an address has a webhook: arx reads the body of a request only then, and the network shows that. This tells nothing about the secret, and the address of a service webhook has a random number of 63 bits that nobody can guess.
 
-Arx deploys one time for each delivery that GitHub signed, so somebody who saw a delivery cannot use it again. For this, arx remembers the last 256 deliveries that it accepted, until it starts again. The **Redeliver** button of GitHub does nothing for these deliveries: use the **Deploy** button of the service.
+Arx deploys one time for each delivery that GitHub signed, so somebody who saw a delivery cannot use it again. For this, arx remembers the last 4096 deliveries that it accepted, also after a restart. The **Redeliver** button of GitHub does nothing for these deliveries: use the **Deploy** button of the service.
 
 Arx hears at most 8 webhook requests at the same time, and each one has 5 seconds to send its body. So requests without a secret cannot fill the memory of the server. While arx is busy, it answers 503: send the request again.
 
