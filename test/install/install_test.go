@@ -303,8 +303,10 @@ func TestInstall(t *testing.T) {
 			// Without a terminal nobody can answer, so the installer explains how to create the admin.
 			const newAdmin = "sudo runuser -u arx -- env ARX_DB=/var/lib/arx/arx.db /usr/local/bin/arx admin"
 			// The certificate does not come, like behind the firewall of a cloud: the
-			// installer explains it and shows the tunnel. The short sleep makes it give up soon.
-			s.ok(t, "systemctl stop pebble; printf '#!/bin/sh\\nexec /bin/sleep 0.3\\n' > /fake/sleep; printf '#!/bin/sh\\necho $0 $* >> /firewall; echo Status: active' > /fake/ufw; cp /fake/ufw /fake/firewall-cmd; chmod +x /fake/*; rm /fake/uname")
+			// installer explains it and shows the tunnel. The short sleep makes it
+			// give up soon, but not before the proxy says why: a new proxy first
+			// makes the key of its account, in 0.1 to 4 seconds on a busy machine.
+			s.ok(t, "systemctl stop pebble; printf '#!/bin/sh\\nexec /bin/sleep 1\\n' > /fake/sleep; printf '#!/bin/sh\\necho $0 $* >> /firewall; echo Status: active' > /fake/ufw; cp /fake/ufw /fake/firewall-cmd; chmod +x /fake/*; rm /fake/uname")
 			out := s.ok(t, "export PATH=/fake:$PATH; "+pipe)
 			s.ok(t, "docker compose version && docker buildx version && git --version")
 			for _, want := range []string{"ssh -L 8080:127.0.0.1:8080", newAdmin, "ports 80 and 443", "again", "ARX_PUBLIC_IP=", "Unable to obtain ACME certificate"} {
