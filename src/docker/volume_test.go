@@ -47,3 +47,26 @@ func TestVolumePath(t *testing.T) {
 		}
 	}
 }
+
+func TestUnusedVolumes(t *testing.T) {
+	socket := t.TempDir() + "/docker.sock"
+	if _, err := UnusedVolumes(t.Context(), socket, nil); err == nil {
+		t.Fatal("missing socket reported as empty")
+	}
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"Volumes":[
+			{"Name":"arx-s4_old","Labels":{"com.docker.compose.project":"arx-s4","com.docker.compose.volume":"old"},"UsageData":{"RefCount":0,"Size":54}},
+			{"Name":"arx-s5_old","Labels":{"com.docker.compose.project":"arx-s5","com.docker.compose.volume":"old"},"UsageData":{"Size":12}},
+			{"Name":"other_old","Labels":{"com.docker.compose.project":"other","com.docker.compose.volume":"old"},"UsageData":{"RefCount":0,"Size":1}}
+		]}`)
+	}))
+	unused, err := UnusedVolumes(t.Context(), socket, nil)
+	if err != nil || len(unused) != 1 || unused["arx-s4_old"] != 54 {
+		t.Fatalf("unused volumes = %v, %v", unused, err)
+	}
+}

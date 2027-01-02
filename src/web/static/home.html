@@ -48,6 +48,7 @@
         </section>
         <section class="panel" aria-labelledby="disk">
           <h2 id="disk">Disk</h2>
+          <a href="/storage">Review storage</a>
           {{with .Host}}
           <p class="value">{{.Disk.Percent}}%</p>
           <meter aria-labelledby="disk" max="100" low="70" high="90" optimum="0" value="{{.Disk.Percent}}"></meter>

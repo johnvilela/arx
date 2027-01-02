@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    {{template "head"}}
+    <title>Storage · arx</title>
+  </head>
+  <body>
+    {{template "header"}}
+    <main>
+      <div class="title"><h1><span>~/</span>Storage</h1></div>
+      <section class="panel">
+        <h2>Unused volumes</h2>
+        <p>These Arx volumes have no container and no saved service that uses them. They can still hold important data. Check their contents and make a backup before removing anything.</p>
+        {{if .Failed}}
+        <p class="problem">Cannot read volume usage from Docker. Try again later.</p>
+        {{else}}
+        <ul>
+          {{range $name, $size := .Unused}}
+          <li><code>{{$name}}</code> · {{if lt $size 0}}Unknown size{{else}}{{$size}} bytes{{end}}</li>
+          {{else}}<li>No unused volumes found.</li>{{end}}
+        </ul>
+        {{end}}
+      </section>
+      <section class="panel">
+        <h2>Manual cleanup</h2>
+        <p>On the server, run <code>sudo docker system df</code> to check disk use. These commands affect all projects on the server. Run them between deployments and review each prompt.</p>
+        <ul>
+          <li><code>sudo docker image prune</code> removes dangling images. Keep any images you need for rollback.</li>
+          <li><code>sudo docker builder prune</code> removes unused build cache. The next build can take longer.</li>
+        </ul>
+      </section>
+    </main>
+  </body>
+</html>

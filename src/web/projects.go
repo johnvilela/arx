@@ -20,17 +20,36 @@ import (
 const defaultMemory = "256"
 
 func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner, monitor *docker.Monitor, record *journal) {
-	mux.HandleFunc("GET /projects", func(w http.ResponseWriter, r *http.Request) {
+	show := func(w http.ResponseWriter, r *http.Request) {
 		projects, err := catalog.Projects(r.Context(), db)
 		if err != nil {
 			internalError(w, err)
+			return
+		}
+		if r.URL.Path == "/storage" {
+			saved := make(map[string]bool)
+			for _, p := range projects {
+				for _, s := range p.Services {
+					for line := range strings.SplitSeq(s.Volumes, "\n") {
+						name, _, _ := strings.Cut(line, ":")
+						saved[fmt.Sprintf("arx-s%d_%s", s.RunID, name)] = true
+					}
+				}
+			}
+			unused, err := docker.UnusedVolumes(r.Context(), monitor.Socket, saved)
+			pages.ExecuteTemplate(w, "storage.html", struct {
+				Unused map[string]int64
+				Failed bool
+			}{unused, err != nil})
 			return
 		}
 		pages.ExecuteTemplate(w, "projects.html", struct {
 			Projects   []catalog.Project
 			Containers snapshot
 		}{projects, monitor.List(r.Context(), 0)})
-	})
+	}
+	mux.HandleFunc("GET /projects", show)
+	mux.HandleFunc("GET /storage", show)
 	// One administrator and one Docker host. Never race an edit against a
 	// deletion.
 	var changes sync.Mutex

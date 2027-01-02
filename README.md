@@ -330,6 +330,10 @@ Arx deploys one time for each delivery that GitHub signed, so somebody who saw a
 
 Arx hears at most 8 webhook requests at the same time, at most 4 per IPv4 address or IPv6 /64 network. Each one has 5 seconds to send its body. So requests without a secret cannot fill the memory of the server. While arx is busy, it answers 503: send the request again.
 
+## Storage
+
+On the home page, open **Review storage**. Arx asks Docker for volume sizes only when you open this page. It lists Arx volumes with no container and no saved service using them. A deleted service can leave important data here. The page gives manual commands for dangling images and build cache. It never deletes volumes.
+
 ## Backups and recovery
 
 Run these commands on the VPS. Arx encrypts both kinds of backup with [age](https://age-encryption.org/) and a password. You do not need to install age. Set up a private password file **once**. The example uses OpenSSL and refuses to replace an existing file.

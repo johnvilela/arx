@@ -85,3 +85,39 @@ func TestServicePageAsksDockerOnlyForContainersThatItShows(t *testing.T) {
 		}
 	}
 }
+
+func TestStorage(t *testing.T) {
+	s := shop(t)
+	if got := request(s.db, "GET", "/storage"); got.Code != 303 || got.Header().Get("Location") != "/login" {
+		t.Fatal("public storage")
+	}
+	wantText(t, s.home(), `href="/storage"`)
+	if _, err := s.db.Exec("UPDATE services SET run_id=7,volumes='data:/db'"); err != nil {
+		t.Fatal(err)
+	}
+	s.socket = filepath.Join(t.TempDir(), "docker.sock")
+	_, body := s.get("/storage")
+	wantText(t, body, "Cannot read volume usage")
+	l, err := net.Listen("unix", s.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.RequestURI() != "/system/df?type=volume" {
+			t.Error(r.Method, r.URL)
+		}
+		fmt.Fprint(w, `{"Volumes":[
+			{"Name":"arx-s7_data","Labels":{"com.docker.compose.project":"arx-s7","com.docker.compose.volume":"data"},"UsageData":{"RefCount":0,"Size":100}},
+			{"Name":"arx-s7_old","Labels":{"com.docker.compose.project":"arx-s7","com.docker.compose.volume":"old"},"UsageData":{"RefCount":0,"Size":12345}},
+			{"Name":"arx-s9_busy","Labels":{"com.docker.compose.project":"arx-s9","com.docker.compose.volume":"busy"},"UsageData":{"RefCount":1}},
+			{"Name":"arx-s9_unknown","Labels":{"com.docker.compose.project":"arx-s9","com.docker.compose.volume":"unknown"}},
+			{"Name":"arx-s8_other","UsageData":{"RefCount":0}}
+		]}`)
+	}))
+	code, body := s.get("/storage")
+	wantText(t, body, "arx-s7_old", "12345 bytes", "docker image prune", "docker builder prune")
+	if code != 200 || strings.Count(body, "arx-s") != 1 || strings.Contains(body, "volume prune") {
+		t.Errorf("storage = %d %s", code, body)
+	}
+}

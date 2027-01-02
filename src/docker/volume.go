@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -59,4 +61,34 @@ func VolumePath(ctx context.Context, socket, project, name string, restore bool)
 		return "", errors.New("expected a local arx volume")
 	}
 	return dir, nil
+}
+
+// UnusedVolumes asks Docker for sizes only on demand. A stopped container
+// and a saved service that has no container yet both keep their volumes.
+func UnusedVolumes(ctx context.Context, socket string, saved map[string]bool) (map[string]int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var usage struct {
+		Volumes []struct {
+			Name      string
+			Labels    map[string]string
+			UsageData *struct {
+				RefCount, Size *int64
+			}
+		}
+	}
+	if err := get(ctx, socket, "/system/df", "type=volume", &usage); err != nil {
+		return nil, err
+	}
+	unused := make(map[string]int64)
+	for _, v := range usage.Volumes {
+		project, name := v.Labels["com.docker.compose.project"], v.Labels["com.docker.compose.volume"]
+		id, _ := strconv.ParseInt(strings.TrimPrefix(project, "arx-s"), 10, 64)
+		u := v.UsageData
+		if id > 0 && project == "arx-s"+strconv.FormatInt(id, 10) && name != "" && v.Name == project+"_"+name &&
+			!saved[v.Name] && u != nil && u.RefCount != nil && *u.RefCount == 0 && u.Size != nil {
+			unused[v.Name] = *u.Size
+		}
+	}
+	return unused, nil
 }
