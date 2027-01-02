@@ -537,6 +537,7 @@ ExecStopPost=/bin/rm -f $routes/dashboard.yml
 Environment=ARX_DB=/var/lib/arx/arx.db
 Environment=ARX_ROUTES=$routes
 Environment=ARX_PUBLIC_IP=$public_ip
+Environment=ARX_TRAEFIK_VERSION=$traefik_version
 Restart=on-failure
 RestartSec=5
 

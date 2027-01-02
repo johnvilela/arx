@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -27,19 +28,28 @@ var proxyAddress = "127.0.0.1:443"
 // The tests replace the folder.
 var procDir = "/proc"
 
+// The release build takes the expected version from install.sh.
+var expectedProxy string
+
+var buildVersion = func() string {
+	info, _ := debug.ReadBuildInfo()
+	return cmp.Or(info.Main.Version, "development")
+}()
+
 // homeData is what the home page shows.
 type homeData struct {
-	Name       string       // The name of the server.
-	Host       *host.Status // Nil when arx cannot read it.
-	Engine     string       // The version of Docker Engine, or empty when it does not answer.
-	OldEngine  bool         // Docker Engine opens the ports of the apps to the network of the server.
-	Proxy      bool
-	IP, Domain string
-	Here       bool // The visitor uses the domain now.
-	Ready      bool // HTTPS works for the domain.
-	Hint       string
-	App        *gitHubApp // Nil when arx is not connected to a GitHub App.
-	Logins     []auth.Login
+	Build, Traefik, Expected string
+	Name                     string       // The name of the server.
+	Host                     *host.Status // Nil when arx cannot read it.
+	Engine                   string       // The version of Docker Engine, or empty when it does not answer.
+	OldEngine                bool         // Docker Engine opens the ports of the apps to the network of the server.
+	Proxy                    bool
+	IP, Domain               string
+	Here                     bool // The visitor uses the domain now.
+	Ready                    bool // HTTPS works for the domain.
+	Hint                     string
+	App                      *gitHubApp // Nil when arx is not connected to a GitHub App.
+	Logins                   []auth.Login
 	// Where GitHub must send the pushes, or empty when arx has no HTTPS address.
 	HookAddress string
 	// The form that was refused.
@@ -106,6 +116,7 @@ func here(r *http.Request, domain string) bool {
 // refused form.
 func showHome(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.ResponseWriter, r *http.Request, status int, page homeData) {
 	page.Name, _ = os.Hostname()
+	page.Build = buildVersion
 	if status, err := host.Read(procDir, "/"); err != nil {
 		log.Print(err)
 	} else {
@@ -119,6 +130,7 @@ func showHome(db *sql.DB, dashboard *proxy.Dashboard, socket string, w http.Resp
 			internalError(w, err)
 			return
 		}
+		page.Traefik, page.Expected = os.Getenv("ARX_TRAEFIK_VERSION"), expectedProxy
 		page.Proxy, page.IP, page.Domain, page.Here = true, dashboard.IP, domain, here(r, domain)
 		if domain != "" {
 			page.Ready = httpsWorks(r.Context(), domain)

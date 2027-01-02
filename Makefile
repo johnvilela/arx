@@ -6,7 +6,7 @@ GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
 # A static binary: it runs on any Linux server of the same architecture.
 # The tag leaves HTTP/2 out, 0.6 MB: the proxy speaks HTTP/1.1 to arx, and
 # arx speaks it to GitHub.
-BUILD := CGO_ENABLED=0 go build -trimpath -tags nethttpomithttp2 -ldflags="-s -w"
+BUILD = CGO_ENABLED=0 go build -trimpath -tags nethttpomithttp2 -ldflags="-s -w -X arx/src/web.expectedProxy=$(TRAEFIK_VERSION)"
 
 # The archive of Traefik for the tests. install.sh has the version and the checksum.
 TRAEFIK_VERSION := $(shell sed -n 's/^traefik_version=//p' install.sh)

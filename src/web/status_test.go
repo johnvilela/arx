@@ -97,3 +97,17 @@ func TestStaticFilesAreCached(t *testing.T) {
 		t.Errorf("%s has no version", links[0][1])
 	}
 }
+
+func TestHomeShowsVersions(t *testing.T) {
+	defer func(old string) { expectedProxy = old }(expectedProxy)
+	expectedProxy = "v3.8.3"
+	s := newSite(t, ip)
+	t.Setenv("ARX_TRAEFIK_VERSION", "v3.7.0")
+	wantText(t, s.home(), "Arx build ", "Traefik v3.7.0", "Run the installer again")
+	t.Setenv("ARX_TRAEFIK_VERSION", "v3.8.3")
+	body := s.home()
+	wantText(t, body, "Traefik v3.8.3")
+	if strings.Contains(body, "Run the installer again") {
+		t.Error("warning for the pinned proxy")
+	}
+}
