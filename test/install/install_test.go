@@ -350,8 +350,9 @@ func TestInstall(t *testing.T) {
 			// A stop is a stop, like a new server: a connection does not start
 			// arx again. systemd keeps the port 5 seconds more and accepts
 			// nothing there, while the proxy follows the routes that went. Then
-			// it frees the port.
-			s.want(t, "systemctl stop arx; systemctl is-active arx arx.socket; "+holder(8080)+"; curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz", "inactive\ndeactivating\nroot\n000")
+			// it frees the port. Without -q, systemctl sometimes warns that the
+			// socket can start arx: it looks a moment before the socket stops.
+			s.want(t, "systemctl -q stop arx; systemctl is-active arx arx.socket; "+holder(8080)+"; curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz", "inactive\ndeactivating\nroot\n000")
 			s.want(t, "systemctl stop arx.socket; systemctl is-active arx arx.socket; "+holder(8080), "inactive\ninactive")
 			screen := s.inTerminal(t, pipe, [2]string{"Email: ", "admin@example.com"},
 				[2]string{"Password: ", "weak"}, [2]string{"Password: ", "gardenriverlantern"}, [2]string{"Repeat the password: ", "gardenriverlantern"})
