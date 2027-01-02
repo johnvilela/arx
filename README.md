@@ -199,6 +199,17 @@ ExecStartPre=-/usr/sbin/iptables -w 10 -I DOCKER-USER -s 172.20.0.0/16 -d 169.25
 
 `ADD <url>` in a Dockerfile runs in the Docker daemon, and no rule covers it: it still reaches the metadata service, so build only code that you trust.
 
+### Servers without local builds
+
+Docker can still contact local services and cloud metadata when it downloads a file or authenticates with a registry during a build. On a server that must avoid this risk, build elsewhere and deploy trusted images. Run `sudo systemctl edit arx` and add the following lines.
+
+```ini
+[Service]
+Environment=ARX_BUILD_POLICY=images
+```
+
+Run `sudo systemctl restart arx`. All Git deployment jobs, including automatic deployments, now fail before cloning. Existing containers keep running. Docker image and image-only Compose deployments still work. An unset policy or the exact value `trusted` permits local builds for trusted sources. Any other value blocks them.
+
 ## References in variables
 
 A variable can take the address or a variable of another service of the same project. Arx puts the values in when it deploys:

@@ -170,6 +170,11 @@ func (p project) up(ctx context.Context, socket string, id int64, token, dir str
 
 func (p project) run(ctx context.Context, socket string, id int64, token, dir string, out io.Writer) error {
 	if app := p.Services[p.main]; app.Build != "" {
+		// An unset policy keeps existing installations working. A typo in
+		// an explicit policy must never allow a build on the server.
+		if policy, set := os.LookupEnv("ARX_BUILD_POLICY"); set && policy != "trusted" {
+			return errors.New("ARX_BUILD_POLICY blocks local Git builds. Deploy a trusted image instead.")
+		}
 		// The folder of arx on the disk, for arx only: the temporary folder
 		// is memory on some distributions.
 		err := os.MkdirAll(dir, 0o700)

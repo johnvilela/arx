@@ -138,6 +138,7 @@ func local(t *testing.T, s Spec, address string) (string, error) {
 // A public repository and a private one go the same way: only the token is
 // not the same.
 func TestSource(t *testing.T) {
+	t.Setenv("ARX_BUILD_POLICY", "trusted")
 	for _, secret := range []string{"", token} {
 		record := fakeTools(t, `stat -c "%a %U" "$dest" "$dest/.."; mkdir "$dest/.git"; echo FROM scratch > "$dest/Dockerfile"; ln -s Dockerfile "$dest/link"`, `ls -A "$build"`)
 		var out strings.Builder
@@ -520,6 +521,7 @@ func TestPrivateSourceFailure(t *testing.T) {
 // Only a Git source has code to get: for the other ones Git does not run,
 // and Docker gets no token.
 func TestOnlyAGitSourceUsesGit(t *testing.T) {
+	t.Setenv("ARX_BUILD_POLICY", "images")
 	for _, s := range []Spec{
 		{ID: 7, Network: 9, Slug: "web", Kind: "image", Source: "nginx", Token: token},
 		{ID: 7, Network: 9, Slug: "web", Kind: "compose", Source: "services:\n  app:\n    image: nginx", Token: token},
@@ -576,4 +578,16 @@ func TestSlowPrivateSourceEndsTheHelpersOfGit(t *testing.T) {
 	}
 	syscall.Kill(pid, syscall.SIGKILL)
 	t.Error("the helper of Git still runs")
+}
+
+func TestImagesOnlyRefusesGitBeforeClone(t *testing.T) {
+	for _, policy := range []string{"images", "typo", ""} {
+		t.Setenv("ARX_BUILD_POLICY", policy)
+		s := private(t)
+		s.Dir = "/dev/null/build"
+		err := Up(t.Context(), "/missing.sock", s, nil)
+		if err == nil || !strings.Contains(err.Error(), "ARX_BUILD_POLICY") {
+			t.Fatalf("policy %q: %v", policy, err)
+		}
+	}
 }
