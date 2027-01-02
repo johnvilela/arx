@@ -18,6 +18,7 @@
 #   ARX_RELEASE_URL   Folder with the files of the release, for a mirror.
 #   ARX_VERSION       Exact signed release to install, for example v1.2.3.
 #   ARX_PROXY_URL     Folder with the archive of Traefik, for a mirror.
+#   ARX_AUTO_UPDATES Set to 1 to enable unattended upgrades on Debian or Ubuntu.
 #   ARX_PUBLIC_IP     Public IPv4 address, when the script finds a wrong one.
 #
 # Keep it POSIX: sh is dash on Debian and Ubuntu. The style is plain shell,
@@ -385,6 +386,18 @@ EOF
       return 1
       ;;
   esac
+}
+
+# Keep the distribution's allowed origins and reboot policy.
+enable_updates() {
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends unattended-upgrades
+  place 644 /etc/apt/apt.conf.d/90arx-updates <<'EOF'
+APT::Periodic::Enable "1";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+  systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 }
 
 create_users() {
@@ -831,6 +844,14 @@ main() {
   # Serialize the version check and install. Background steps close fd 9.
   exec 9>/run/arx-install.lock
   flock -n 9 || fail "an arx installer is already running"
+  case "${ARX_AUTO_UPDATES:-0}" in
+    0) ;;
+    1)
+      ( . /etc/os-release; [ "$ID" = debian ] || [ "$ID" = ubuntu ] ) ||
+        fail "ARX_AUTO_UPDATES needs Debian or Ubuntu"
+      ;;
+    *) fail "ARX_AUTO_UPDATES must be 0 or 1" ;;
+  esac
   [ -z "${ARX_PUBLIC_IP:-}" ] || is_ipv4 "$ARX_PUBLIC_IP" || fail "ARX_PUBLIC_IP is not an IPv4 address"
   check_ports
   # Before the first change: the installer installs Docker Engine, and never
@@ -853,6 +874,9 @@ main() {
     step "Download the proxy, Traefik $traefik_version" download_proxy
   fi
   step "Set up Docker Engine" set_up_docker
+  if [ "${ARX_AUTO_UPDATES:-0}" = 1 ]; then
+    step "Enable unattended upgrades" enable_updates
+  fi
   step "Create the users arx and arx-proxy" create_users
   step "Install the services" install_files
   if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then

@@ -307,7 +307,17 @@ func TestInstall(t *testing.T) {
 			// give up soon, but not before the proxy says why: a new proxy first
 			// makes the key of its account, in 0.1 to 4 seconds on a busy machine.
 			s.ok(t, "systemctl stop pebble; printf '#!/bin/sh\\nexec /bin/sleep 1\\n' > /fake/sleep; printf '#!/bin/sh\\necho $0 $* >> /firewall; echo Status: active' > /fake/ufw; cp /fake/ufw /fake/firewall-cmd; chmod +x /fake/*; rm /fake/uname")
-			out := s.ok(t, "export PATH=/fake:$PATH; "+pipe)
+			s.fails(t, "export ARX_AUTO_UPDATES=yes; "+pipe, "ARX_AUTO_UPDATES")
+			updates := "1"
+			if base == "rockylinux:9" {
+				s.fails(t, "export ARX_AUTO_UPDATES=1; "+pipe, "Debian or Ubuntu")
+				updates = "0"
+			}
+			out := s.ok(t, "export PATH=/fake:$PATH ARX_AUTO_UPDATES="+updates+"; "+pipe)
+			if updates == "1" {
+				s.ok(t, "command -v unattended-upgrade && systemctl is-active --quiet apt-daily.timer && systemctl is-active --quiet apt-daily-upgrade.timer")
+				s.want(t, "apt-config shell list APT::Periodic::Update-Package-Lists install APT::Periodic::Unattended-Upgrade", "list='1'\ninstall='1'")
+			}
 			s.ok(t, "docker compose version && docker buildx version && git --version")
 			for _, want := range []string{"ssh -L 8080:127.0.0.1:8080", newAdmin, "ports 80 and 443", "again", "ARX_PUBLIC_IP=", "Unable to obtain ACME certificate"} {
 				if !strings.Contains(out, want) {

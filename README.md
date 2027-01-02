@@ -63,6 +63,12 @@ An older arx does not start with the database of a newer one: it tells that the 
 3. Set the password again with [the command of the admin](#admin). The copy has the password from before the update, and the sessions that ended after it are valid again until they expire: the command ends them.
 4. Run `sudo systemctl start arx`.
 
+### Optional system updates
+
+On Debian and Ubuntu, set `ARX_AUTO_UPDATES=1` in the environment of the verified installer to enable daily package lists and unattended upgrades. This installs `unattended-upgrades`, writes `/etc/apt/apt.conf.d/90arx-updates` and starts the two APT timers. Omit the setting or use `0` to leave the current policy unchanged. Other distributions need their own update setup.
+
+Review the allowed origins and restart policy with `sudo unattended-upgrade --dry-run --debug`. Arx keeps the system's rules for package sources and reboots. Check Docker packages separately. Schedule restarts after kernel updates. Update Arx and Traefik together with the verified installer. The dashboard compares the version of Traefik recorded by that installer with the version expected by the Arx build. It does not check the internet for new releases.
+
 ### Open the dashboard
 
 After the install, open `https://` and the IP address of the server, for example `https://203.0.113.10`. The certificate is from [Let's Encrypt](https://letsencrypt.org), and you accept its terms when you install arx.
