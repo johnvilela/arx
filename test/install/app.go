@@ -3,6 +3,8 @@
 // The app of the installer tests. In a container, it answers every request
 // with one line. With an address, it is the registry that gives its own image
 // to Docker: Compose always pulls, and the tests never pull an external app.
+// With URLs, it asks each one and prints the answer. With dns, it is the name
+// server of a cloud: each name has the address 203.0.113.80.
 package main
 
 import (
@@ -10,13 +12,17 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path"
 	"runtime"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -25,6 +31,22 @@ func main() {
 		log.Fatal(http.ListenAndServe(":80", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, "hello from the app\n")
 		})))
+	}
+	if os.Args[1] == "dns" {
+		log.Fatal(serveDNS())
+	}
+	if strings.HasPrefix(os.Args[1], "http") {
+		client := http.Client{Timeout: 5 * time.Second}
+		for _, url := range os.Args[1:] {
+			if res, err := client.Get(url); errors.Is(err, syscall.ECONNREFUSED) {
+				fmt.Println("answer refused")
+			} else if err != nil {
+				fmt.Println("answer", err)
+			} else {
+				fmt.Println("answer", res.StatusCode)
+			}
+		}
+		return
 	}
 	// The image has one layer with one file: this program.
 	program, err := os.ReadFile("/proc/self/exe")
@@ -66,4 +88,25 @@ func main() {
 		w.Header().Set("Docker-Content-Digest", digest)
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(parts[digest]))
 	})))
+}
+
+func serveDNS() error {
+	conn, err := net.ListenPacket("udp", "169.254.169.254:53")
+	if err != nil {
+		return err
+	}
+	for query := make([]byte, 512); ; {
+		n, from, err := conn.ReadFrom(query)
+		if err != nil {
+			return err
+		}
+		// After the header of 12 bytes: the name, a zero, the type and the class.
+		end := 12 + bytes.IndexByte(query[12:n], 0) + 5
+		answer := append([]byte{query[0], query[1], 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0}, query[12:end]...)
+		if query[end-3] == 1 { // type A: IPv4
+			answer[7] = 1
+			answer = append(answer, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 203, 0, 113, 80)
+		}
+		conn.WriteTo(answer, from)
+	}
 }

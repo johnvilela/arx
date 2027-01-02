@@ -275,10 +275,55 @@ set_up_docker() {
   if ! command -v dockerd; then
     install_docker "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin git"
     check_docker
-  elif ! docker compose version || ! docker buildx version || ! command -v git; then
+  fi
+  # Before the first change of a Docker that the server already had.
+  block_metadata
+  if ! docker compose version || ! docker buildx version || ! command -v git; then
     install_docker "docker-buildx-plugin docker-compose-plugin git"
   fi
-  systemctl enable --now docker
+  # A Docker that did not run shows only now if it uses the chain.
+  systemctl start docker
+  block_metadata
+  systemctl enable docker
+}
+
+# The metadata service of a cloud can give the passwords of the server to each
+# program that asks. Docker sends the traffic of the containers and of the
+# steps of a build through DOCKER-USER, when it uses iptables.
+block_metadata() {
+  write_firewall >"$temporary/arx-firewall"
+  command -v iptables && command -v ip6tables &&
+  { ! systemctl is-active --quiet docker || iptables -w 10 -C FORWARD -j DOCKER-USER; } &&
+    sh "$temporary/arx-firewall" ||
+    fail "arx cannot keep the apps away from the metadata service of a cloud, 169.254.169.254: it needs the commands iptables and ip6tables, and a Docker Engine that uses them. Remove 'iptables' and 'firewall-backend' from /etc/docker/daemon.json, restart Docker and run the installer again"
+}
+
+write_firewall() {
+  cat <<'EOF'
+#!/bin/sh
+# install.sh writes this file again on each update.
+# docker.service runs it before each start, because a reboot removes the rules:
+# no container and no step of a build reaches the metadata service of a cloud.
+set -eu
+
+# rule COMMAND RULE... adds the rule when it is missing.
+rule() {
+  command=$1
+  shift
+  "$command" -w 10 -C DOCKER-USER "$@" 2>/dev/null || "$command" -w 10 -I DOCKER-USER "$@"
+}
+
+# Docker keeps a chain that exists. Port 53 stays open: the name server of
+# Google Cloud and of Amazon has a link-local address too.
+iptables -w 10 -N DOCKER-USER 2>/dev/null || true
+rule iptables -d 169.254.0.0/16 -p tcp ! --dport 53 -j REJECT
+rule iptables -d 169.254.0.0/16 -p udp ! --dport 53 -j REJECT
+# A kernel without IPv6 has no such file, and needs no rule.
+if [ -e /proc/net/if_inet6 ]; then
+  ip6tables -w 10 -N DOCKER-USER 2>/dev/null || true
+  rule ip6tables -d fd00:ec2::254 -j REJECT
+fi
+EOF
 }
 
 # docker_key CHECKSUM FILE downloads the key that signs the packages of
@@ -378,6 +423,15 @@ install_files() {
   esac
   write_unit | place 644 "$unit"
   write_socket | place 644 "$socket_unit"
+  write_firewall | place 755 /usr/local/sbin/arx-firewall
+  # The - starts Docker also when the script fails: the apps must not stay
+  # offline for it. 'journalctl -u docker' shows the failure.
+  mkdir -p /etc/systemd/system/docker.service.d
+  place 644 /etc/systemd/system/docker.service.d/arx.conf <<'EOF'
+# install.sh writes this file again on each update.
+[Service]
+ExecStartPre=-/usr/local/sbin/arx-firewall
+EOF
   install_backups
   # arx writes the routes here, and the proxy can only read them.
   install -d -o arx -g arx-proxy -m 2750 "$routes"

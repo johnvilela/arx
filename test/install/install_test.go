@@ -202,7 +202,74 @@ func (s server) waitForBoot(t *testing.T) {
 	t.Fatal("the server did not start")
 }
 
+// buildApp builds the app that the servers deploy: see app.go.
+func buildApp(t *testing.T) string {
+	t.Helper()
+	app := filepath.Join(t.TempDir(), "app")
+	build := exec.Command("go", "build", "-o", app, "app.go")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the app: %v\n%s", err, out)
+	}
+	return app
+}
+
+// The metadata service of a cloud and another address of the same machine,
+// by IPv4 and by IPv6.
+const cloud4, cloud6 = " http://169.254.169.254/ http://203.0.113.80/", " http://[fd00:ec2::254]/ http://[2001:db8:1::80]/"
+
+// rules counts the rules of the installer in the chain of Docker.
+const rules = "iptables -S DOCKER-USER | grep -c 169.254.0.0/16; ip6tables -S DOCKER-USER | grep -c fd00:ec2::254"
+
+// startCloud gives the server a cloud: another machine, here a network
+// namespace, that has the metadata address. So the server forwards the
+// requests of the containers to it, as on a real cloud. A reboot removes it.
+func (s server) startCloud(t *testing.T, app string) {
+	t.Helper()
+	docker(t, "cp", app, s.id+":/app")
+	s.ok(t, `set -e
+	command -v ip || if command -v apt-get; then apt-get install -y iproute2; else dnf install -y iproute; fi
+	systemctl stop cloud cloud-dns 2>/dev/null || true
+	! ip netns | grep cloud || ip netns del cloud
+	echo 0 | tee /proc/sys/net/ipv6/conf/all/disable_ipv6 /proc/sys/net/ipv6/conf/default/disable_ipv6
+	ip netns add cloud
+	ip link add cloud0 type veth peer name eth0 netns cloud
+	ip addr add 203.0.113.1/24 dev cloud0
+	ip addr add 2001:db8:1::1/64 dev cloud0 nodad
+	ip link set cloud0 up
+	ip route add 169.254.169.254 dev cloud0
+	ip route add fd00:ec2::254 dev cloud0
+	ip -n cloud link set lo up
+	ip -n cloud addr add 203.0.113.80/24 dev eth0
+	ip -n cloud addr add 2001:db8:1::80/64 dev eth0 nodad
+	ip -n cloud addr add 169.254.169.254/32 dev eth0
+	ip -n cloud addr add fd00:ec2::254/128 dev eth0 nodad
+	ip -n cloud link set eth0 up
+	systemd-run -G --unit=cloud -p NetworkNamespacePath=/run/netns/cloud /app :80
+	systemd-run -G --unit=cloud-dns -p NetworkNamespacePath=/run/netns/cloud /app dns
+	tar -C / -c app | docker import -c 'ENTRYPOINT ["/app"]' - probe
+	docker network inspect probe || docker network create --ipv6 --subnet fd00:a::/64 probe`)
+	// The server itself reaches each address.
+	s.want(t, "for i in $(seq 50); do out=$(/app"+cloud4+cloud6+"); [ $(echo \"$out\" | grep -c 200) = 4 ] && break; sleep 0.1; done; echo \"$out\"", "answer 200\nanswer 200\nanswer 200\nanswer 200")
+}
+
+// metadata checks what a container and a step of a build get from the
+// metadata service: "200" or "refused". They always reach the other address
+// of the cloud, and a name server with a link-local address, as Google Cloud
+// and Amazon have: without it the apps would find no name.
+func (s server) metadata(t *testing.T, want string) {
+	t.Helper()
+	pair := "answer " + want + "\nanswer 200"
+	s.want(t, "docker run --rm --network probe probe"+cloud4+cloud6, pair+"\n"+pair)
+	s.want(t, "docker run --rm probe"+cloud4, pair)
+	s.want(t, `printf 'FROM probe\nRUN ["/app", "http://169.254.169.254/", "http://203.0.113.80/"]\n' | docker build --no-cache --progress=plain - 2>&1 | grep -o 'answer.*'`, pair)
+	for _, network := range []string{"probe", "bridge"} {
+		s.want(t, "docker run --rm --dns 169.254.169.254 --network "+network+" probe http://cloud.example.com/", "answer 200")
+	}
+}
+
 func TestInstall(t *testing.T) {
+	app := buildApp(t)
 	for _, base := range []string{"debian:12", "ubuntu:24.04", "rockylinux:9"} {
 		t.Run(base, func(t *testing.T) {
 			t.Parallel()
@@ -246,6 +313,32 @@ func TestInstall(t *testing.T) {
 				t.Errorf("the output shows an address that does not work, or has colors:\n%s", out)
 			}
 			s.ok(t, "grep 'ufw allow 80/tcp' /firewall && grep 'ufw allow 443/tcp' /firewall && grep 'firewall-cmd --permanent .*http.*https' /firewall && grep 'firewall-cmd --add.*http.*https' /firewall")
+
+			// No app reaches the metadata service of the cloud: the installer
+			// added the rules to the Docker that it installed.
+			s.startCloud(t, app)
+			s.metadata(t, "refused")
+			s.want(t, rules, "2\n1")
+			// A Docker that was there before the installer. The installer cannot
+			// add the rules: it stops before it changes this Docker.
+			s.ok(t, "rm /usr/local/sbin/arx-firewall /etc/systemd/system/docker.service.d/arx.conf && iptables -F DOCKER-USER && ip6tables -F DOCKER-USER && systemctl daemon-reload")
+			s.metadata(t, "200")
+			const noRule = "arx cannot keep the apps away from the metadata service of a cloud"
+			untouched := "pidof dockerd; " + rules + "; ls /usr/local/sbin/arx-firewall /etc/systemd/system/docker.service.d/arx.conf 2>/dev/null"
+			docker1 := s.ok(t, "pidof dockerd")
+			for _, tool := range []string{"iptables", "ip6tables"} {
+				s.ok(t, "mv $(command -v "+tool+") /hidden")
+				s.fails(t, pipe, noRule)
+				s.ok(t, "mv /hidden /usr/sbin/"+tool)
+			}
+			s.want(t, untouched, docker1+"\n0\n0")
+			// Docker does not use the chain when it has no iptables.
+			s.ok(t, `mkdir -p /etc/docker && echo '{"iptables": false}' > /etc/docker/daemon.json && iptables -D FORWARD -j DOCKER-USER && systemctl restart docker`)
+			docker1 = s.ok(t, "pidof dockerd")
+			s.fails(t, pipe, noRule)
+			s.want(t, untouched, docker1+"\n0\n0")
+			s.ok(t, "rm /etc/docker/daemon.json && systemctl restart docker")
+
 			// Start Pebble with a wrong DNS record that fails immediately.
 			s.ok(t, "rm -r /fake && cp /etc/hosts /hosts.good && sed '/arx.example.com/s/^127[.]0[.]0[.]1/255.255.255.255/' /hosts.good > /etc/hosts && systemctl start pebble")
 			const login = "curl -s -o /dev/null -w '%{http_code}' -d 'email=admin@example.com&password=gardenriverlantern' http://127.0.0.1:8080/login"
@@ -414,6 +507,21 @@ func TestInstall(t *testing.T) {
 			s.ok(t, "systemctl stop thief && "+fast)
 			s.want(t, holder(9090)+"; curl -fsS http://127.0.0.1:9090/healthz", "arx\nok")
 
+			// Many runs of the installer leave each rule one time. The rules stay
+			// after a restart of Docker, and Docker starts also without the
+			// script or when it fails. systemd refuses many starts in a short
+			// time: reset-failed sets its counter to zero.
+			s.want(t, rules, "2\n1")
+			s.metadata(t, "refused")
+			s.ok(t, "systemctl restart docker")
+			s.want(t, rules, "2\n1")
+			s.metadata(t, "refused")
+			s.ok(t, "systemctl reset-failed docker && iptables -F DOCKER-USER && mv /usr/local/sbin/arx-firewall /hidden && systemctl restart docker")
+			s.want(t, rules, "0\n1")
+			s.ok(t, "printf '#!/bin/sh\\nexit 1\\n' > /usr/local/sbin/arx-firewall && chmod 755 /usr/local/sbin/arx-firewall && systemctl restart docker && systemctl status docker | grep 'arx-firewall.*status=1'")
+			s.ok(t, "mv /hidden /usr/local/sbin/arx-firewall && systemctl reset-failed docker && systemctl restart docker")
+			s.want(t, rules, "2\n1")
+
 			// The installer starts a Docker that is installed and stopped.
 			s.ok(t, "systemctl disable --now docker.service docker.socket")
 			// In a terminal, the steps have a spinner and the cursor comes back.
@@ -470,6 +578,9 @@ func TestInstall(t *testing.T) {
 			}
 			s.want(t, "curl -fsS http://127.0.0.1:9090/healthz; ls /var/lib/arx/keep", "ok\n/var/lib/arx/keep")
 			s.want(t, home("9090"), "Log out")
+			s.want(t, rules, "2\n1")
+			s.startCloud(t, app)
+			s.metadata(t, "refused")
 
 			// The certificate expired while the renewal was not possible, like behind a
 			// closed firewall. The installer repairs it.
@@ -497,13 +608,7 @@ func TestInstall(t *testing.T) {
 // 'make app-test'. 'docker kill arx-app-test' removes the server.
 func TestApp(t *testing.T) {
 	t.Parallel()
-	// The app that the server deploys: see app.go.
-	app := filepath.Join(t.TempDir(), "app")
-	build := exec.Command("go", "build", "-o", app, "app.go")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the app: %v\n%s", err, out)
-	}
+	app := buildApp(t)
 	s := server{"arx-app-test"}
 	if _, alive := s.sh("true"); !alive {
 		exec.Command("docker", "rm", "-f", s.id).Run()
@@ -550,6 +655,10 @@ func TestApp(t *testing.T) {
 	job("deploy")
 	answers("hello from the app")
 	s.ok(t, visit+" -v 2>&1 | grep 'issuer:.*Pebble'")
+	// The app is on the network of its project, and does not reach the metadata
+	// service of the cloud.
+	s.startCloud(t, app)
+	s.want(t, "docker exec $(docker ps -q --filter label=com.docker.compose.project) /app"+cloud4, "answer refused\nanswer 200")
 	s.want(t, byIP+"/healthz; "+byDomain+"/healthz", "ok\nok")
 	// The app cannot take the domain of arx, and arx cannot take the domain of
 	// the app: each file of the routes keeps its own domain.

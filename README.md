@@ -188,6 +188,17 @@ For example, a service named `My DB` is available at `my-db.internal` on its con
 
 In a Compose stack, only `app` joins the project network. The sidecars stay on the stack network. A stack with multiple containers and no `app` stays private to that stack. Deleting the last service keeps the project network until you delete the project. If the network is missing, deploy again to create it.
 
+### Metadata service of the cloud
+
+Many clouds give each server a metadata service at `169.254.169.254`, sometimes with passwords or tokens of the server. The installer blocks it for the apps and for the `RUN` steps of a build: they cannot reach `169.254.0.0/16`, except for DNS on port 53, or `fd00:ec2::254`. The server itself still can. A script adds the rules before each start of Docker: see them with `sudo iptables -S DOCKER-USER` and `sudo ip6tables -S DOCKER-USER`. When they are missing, `sudo journalctl -u docker` tells why, because Docker starts also without them; `sudo /usr/local/sbin/arx-firewall` adds them again. If an app really needs the service, run `sudo systemctl edit docker`, add these lines with the subnet of the network of the app, and run `sudo systemctl restart docker`, which stops the apps for a moment:
+
+```ini
+[Service]
+ExecStartPre=-/usr/sbin/iptables -w 10 -I DOCKER-USER -s 172.20.0.0/16 -d 169.254.169.254 -j RETURN
+```
+
+`ADD <url>` in a Dockerfile runs in the Docker daemon, and no rule covers it: it still reaches the metadata service, so build only code that you trust.
+
 ## References in variables
 
 A variable can take the address or a variable of another service of the same project. Arx puts the values in when it deploys:
