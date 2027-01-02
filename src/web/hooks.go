@@ -416,8 +416,9 @@ func (p push) note() string {
 	if last := len(p.Commits) - 1; message == "" && last >= 0 {
 		message = p.Commits[last].Message
 	}
-	line, _, _ := strings.Cut(message, "\n")
-	return short(strings.TrimSpace(short(p.commit(), 7)+" "+line), 80)
+	note := short(p.commit(), 7) + " " + message
+	line, _, _ := strings.Cut(string(new(runner.Plain).Text([]byte(note))), "\n")
+	return short(strings.TrimSpace(line), 80)
 }
 
 // short returns the first characters of a text.

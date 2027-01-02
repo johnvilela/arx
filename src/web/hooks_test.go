@@ -336,6 +336,10 @@ func TestWebhookNoteIsPlainText(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if note := push(githubPush("refs/heads/main", "\x1b[31mFix\u202e now\u2028hidden")); note != "1234567 Fix now" {
+		t.Errorf("control characters in note = %q", note)
+	}
+
 	// At most 80 characters, and never a part of one.
 	if note := push(githubPush("refs/heads/main", strings.Repeat("é", 200))); note != "1234567 "+strings.Repeat("é", 72) {
 		t.Errorf("long note = %q", note)
