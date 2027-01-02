@@ -114,11 +114,11 @@ func TestWebhookCallers(t *testing.T) {
 		code, text := deliver(t, address, push(message))
 		s.deployed(t, name, &httptest.ResponseRecorder{Code: code, Body: bytes.NewBufferString(text)}, "Web")
 	}
-	// hear opens 8 callers that say that a body comes: arx asks each one
+	// hear opens 4 callers that say that a body comes: arx asks each one
 	// for the body, and waits.
 	hear := func(t *testing.T, size int, headers ...string) (heard []*caller) {
 		t.Helper()
-		for i := range 8 {
+		for i := range 4 {
 			c := connect(t, address)
 			c.send(head([]string{"/hooks/github", path}[i%2], size, headers...))
 			if code, header, text := c.answer(); code != http.StatusContinue {
@@ -139,7 +139,7 @@ func TestWebhookCallers(t *testing.T) {
 		}
 	}
 
-	t.Run("arx hears 8 at the same time", func(t *testing.T) {
+	t.Run("arx hears four from one address", func(t *testing.T) {
 		body := push("one")
 		heard := hear(t, len(body))
 		// arx refuses every other caller at once, before a read: the same
@@ -147,13 +147,13 @@ func TestWebhookCallers(t *testing.T) {
 		var busy http.Header
 		for _, target := range []string{"/hooks/github", path, "/hooks/1", "/hooks/abc", "/hooks/github", path} {
 			c := connect(t, address)
-			c.send(head(target, len(body), "Authorization", "Bearer "+secret, "X-Hub-Signature-256", signed(appSecret, body)))
+			c.send(head(target, len(body), "X-Real-IP", "192.0.2.8", "Authorization", "Bearer "+secret, "X-Hub-Signature-256", signed(appSecret, body)))
 			code, header, text := c.answer()
 			if busy == nil {
 				busy = header
 			}
 			if code != http.StatusServiceUnavailable || text != "arx is busy. Send the request again.\n" || header.Get("Retry-After") != "5" || !reflect.DeepEqual(header, busy) {
-				t.Errorf("caller 9 and later of %s = %d %q %v, want 503 with %v", target, code, text, header, busy)
+				t.Errorf("caller 5 and later of %s = %d %q %v, want 503 with %v", target, code, text, header, busy)
 			}
 		}
 		// GitHub has to send its push again later.
@@ -161,7 +161,7 @@ func TestWebhookCallers(t *testing.T) {
 			t.Errorf("a push while arx is busy = %d %q, want 503", code, text)
 		}
 		s.deployed(t, "the callers and the push while arx is busy", s.event("ping", "{}"))
-		// After the callers, arx hears GitHub again, and 8 callers again.
+		// After the callers, arx hears GitHub again, and 4 callers again.
 		end(t, heard, body)
 		deployed(t, "a push after the callers", "one")
 		end(t, hear(t, len(body)), body)
@@ -251,4 +251,38 @@ func TestWebhookRefusesABigBodyBeforeItReadsIt(t *testing.T) {
 		refused(t, "a body of 1 MiB and 1 byte without a size for "+target, rec, unknown)
 	}
 	s.deployed(t, "the big bodies", s.event("ping", "{}"))
+}
+
+func TestWebhookSharesSlots(t *testing.T) {
+	h := newHooks(nil, nil, new(journal))
+	var call func(int)
+	call = func(i int) {
+		req := httptest.NewRequest("POST", "/hooks/github", nil)
+		req.RemoteAddr = fmt.Sprintf("[2001:db8::%d]:443", i)
+		if i > 4 {
+			req.RemoteAddr = "192.0.2.1:443"
+		}
+		if i == 9 {
+			req.RemoteAddr = "192.0.2.2:443"
+		}
+		rec := httptest.NewRecorder()
+		h.limit(func(http.ResponseWriter, *http.Request) {
+			if i == 4 || i == 9 {
+				t.Fatalf("accepted caller %d", i)
+			}
+			call(i + 1)
+		})(rec, req)
+		if i == 4 || i == 9 {
+			if rec.Code != 503 {
+				t.Fatalf("caller %d got %d", i, rec.Code)
+			}
+			if i == 4 {
+				call(5)
+			}
+		} else if rec.Code != 200 {
+			t.Fatalf("caller %d got %d", i, rec.Code)
+		}
+	}
+	call(0)
+	call(0)
 }

@@ -328,7 +328,7 @@ A caller can still learn that an address has a webhook: arx reads the body of a 
 
 Arx deploys one time for each delivery that GitHub signed, so somebody who saw a delivery cannot use it again. For this, arx remembers the last 4096 deliveries that it accepted, also after a restart. The **Redeliver** button of GitHub does nothing for these deliveries: use the **Deploy** button of the service.
 
-Arx hears at most 8 webhook requests at the same time, and each one has 5 seconds to send its body. So requests without a secret cannot fill the memory of the server. While arx is busy, it answers 503: send the request again.
+Arx hears at most 8 webhook requests at the same time, at most 4 per IPv4 address or IPv6 /64 network. Each one has 5 seconds to send its body. So requests without a secret cannot fill the memory of the server. While arx is busy, it answers 503: send the request again.
 
 ## Backups and recovery
 

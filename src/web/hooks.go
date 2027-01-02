@@ -79,19 +79,37 @@ var hookWait = 5 * time.Second
 // slots, so their bodies cannot fill the memory. The journal counts the
 // requests that arx refused.
 type hooks struct {
-	db     *sql.DB
-	jobs   *runner.Runner
-	record *journal
-	slots  chan struct{}
+	db      *sql.DB
+	jobs    *runner.Runner
+	record  *journal
+	slotsMu sync.Mutex
+	slots   [8]string
 
 	// One signed delivery after the other, see first.
 	mu sync.Mutex
 }
 
 func newHooks(db *sql.DB, jobs *runner.Runner, record *journal) *hooks {
-	// shortcut: 8 callers at the same time, and slow ones can take all slots
-	// for a short time. Count the callers of one address when that happens.
-	return &hooks{db: db, jobs: jobs, record: record, slots: make(chan struct{}, 8)}
+	return &hooks{db: db, jobs: jobs, record: record}
+}
+
+// Reserve at most half the slots for one IPv4 address or IPv6 network.
+func (h *hooks) reserve(address string) int {
+	h.slotsMu.Lock()
+	defer h.slotsMu.Unlock()
+	free, used := -1, 0
+	for i, owner := range h.slots {
+		if owner == "" {
+			free = i
+		} else if owner == address {
+			used++
+		}
+	}
+	if free < 0 || used >= len(h.slots)/2 {
+		return -1
+	}
+	h.slots[free] = address
+	return free
 }
 
 // limit refuses a body that is too big, and a caller that comes while all
@@ -104,16 +122,20 @@ func (h *hooks) limit(next http.HandlerFunc) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		select {
-		case h.slots <- struct{}{}:
-			defer func() { <-h.slots }()
-			next(w, r)
-		default:
+		slot := h.reserve(visitor(r))
+		if slot < 0 {
 			// GitHub shows a delivery that failed: the admin sends it again.
 			h.refuse()
 			w.Header().Set("Retry-After", "5")
 			http.Error(w, "arx is busy. Send the request again.", http.StatusServiceUnavailable)
+			return
 		}
+		defer func() {
+			h.slotsMu.Lock()
+			h.slots[slot] = ""
+			h.slotsMu.Unlock()
+		}()
+		next(w, r)
 	}
 }
 

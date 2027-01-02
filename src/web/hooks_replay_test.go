@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"arx/src/catalog"
@@ -24,8 +25,10 @@ import (
 // does one time: this server remembers the deliveries that it accepted.
 func (s *site) server() func(path, body string, headers ...string) *httptest.ResponseRecorder {
 	handler := NewServer(s.db, s.proxy, s.socket, s.jobs).Handler
+	var caller atomic.Uint32
 	return func(path, body string, headers ...string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.RemoteAddr = "192.0.2." + strconv.Itoa(int(caller.Add(1)%8)+1) + ":443"
 		for i := 0; i < len(headers); i += 2 {
 			req.Header.Set(headers[i], headers[i+1])
 		}

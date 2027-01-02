@@ -286,8 +286,8 @@ func TestJournalCountsTheWebhooksWhileArxIsBusy(t *testing.T) {
 	events := hear(t)
 	record := new(journal)
 	h := newHooks(db, runner.New(db, "missing.sock", "missing"), record)
-	for range cap(h.slots) {
-		h.slots <- struct{}{}
+	for i := range h.slots {
+		h.slots[i] = "192.0.2.1"
 	}
 	for range 3 {
 		rec := httptest.NewRecorder()
