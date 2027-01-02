@@ -86,7 +86,7 @@
     <p class="git">Optional. Blank builds the default branch.</p>
     <label class="git"><input type="checkbox" name="on_push"{{if or .OnPush (not .ID)}} checked{{end}}> Deploy on push</label>
     <p class="git">With the GitHub App, a push to this branch on GitHub deploys the service.</p>
-    <div class="compose">Use images only. Settings apply to app or the only service.
+    <div class="compose">Use images only. Settings apply to app or the only service. For a stack without either, clear the memory limit.
       <pre>services:
   app:
     image: nginx:alpine</pre>

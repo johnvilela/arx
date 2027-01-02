@@ -55,10 +55,10 @@ func TestProjects(t *testing.T) {
 	post(422, "unknown", "0")
 	post(303, "project", "0", "name", "Demo")
 	post(303, "project", "1", "name", "Shop")
-	page("Shop", "New service")
+	page("Shop", "New service", `name="memory" value="256"`)
 	post(303, "service", "0", "project", "1", "name", "Web", "kind", "image", "source", "nginx", "env", "TOKEN=sensitive", "volumes", "data:/app", "ports", "8081:80")
 	// The list has a link to the page of the service, which has its settings.
-	list := page(`<a href="/services/1">Web</a>`, "nginx", "Draft", ">1 service<", "trusted sources", "<code>127.0.0.1:8081</code>")
+	list := page(`<a href="/services/1">Web</a>`, "nginx", "Draft", "max 256 MB", ">1 service<", "trusted sources", "<code>127.0.0.1:8081</code>")
 	for _, moved := range []string{"TOKEN", "data:/app", `value="deploy"`, "delete-service"} {
 		if strings.Contains(list, moved) {
 			t.Errorf("the list has %q of the service page", moved)

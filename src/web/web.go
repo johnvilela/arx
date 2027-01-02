@@ -31,7 +31,7 @@ var static embed.FS
 
 var (
 	pages = template.Must(template.New("").Funcs(template.FuncMap{
-		"newService": func(id int64) catalog.Service { return catalog.Service{ProjectID: id} },
+		"newService": func(id int64) catalog.Service { return catalog.Service{ProjectID: id, Memory: defaultMemory} },
 		"version":    func() string { return version },
 		// The port of the server in a mapping such as 8081:80.
 		"hostPort": func(ports string) string { port, _, _ := strings.Cut(ports, ":"); return port },

@@ -17,6 +17,8 @@ import (
 	"arx/src/runner"
 )
 
+const defaultMemory = "256"
+
 func registerProjects(mux *http.ServeMux, db *sql.DB, jobs *runner.Runner, monitor *docker.Monitor, record *journal) {
 	mux.HandleFunc("GET /projects", func(w http.ResponseWriter, r *http.Request) {
 		projects, err := catalog.Projects(r.Context(), db)
@@ -135,6 +137,10 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 			record.print("%s deleted the project %q", visitor(r), name)
 		}
 	case "service":
+		memory := field("memory")
+		if id == 0 && !r.PostForm.Has("memory") && field("kind") != "compose" {
+			memory = defaultMemory
+		}
 		if err := jobs.CheckPort(field("ports")); err != nil {
 			return 0, err
 		}
@@ -164,7 +170,7 @@ func changeProject(w http.ResponseWriter, r *http.Request, db *sql.DB, jobs *run
 				HealthPath: field("health_path"), Domain: domain, ID: id, ProjectID: project, Name: field("name"),
 				Kind: field("kind"), Source: field("source"), Branch: field("branch"),
 				Env: field("env"), Volumes: field("volumes"), Ports: field("ports"),
-				CPUs: field("cpus"), Memory: field("memory"),
+				CPUs: field("cpus"), Memory: memory,
 				OnPush: r.PostForm.Has("on_push"), // A box without a mark sends nothing.
 			}, routes)
 		})
