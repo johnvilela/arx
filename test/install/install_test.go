@@ -230,6 +230,9 @@ func (s server) startCloud(t *testing.T, app string) {
 	s.ok(t, `set -e
 	command -v ip || if command -v apt-get; then apt-get install -y iproute2; else dnf install -y iproute; fi
 	systemctl stop cloud cloud-dns 2>/dev/null || true
+	# The kernel removes the link of a deleted namespace a moment later, and
+	# a new link with the same name fails until then: remove it here.
+	ip link del cloud0 2>/dev/null || true
 	! ip netns | grep cloud || ip netns del cloud
 	echo 0 | tee /proc/sys/net/ipv6/conf/all/disable_ipv6 /proc/sys/net/ipv6/conf/default/disable_ipv6
 	ip netns add cloud
